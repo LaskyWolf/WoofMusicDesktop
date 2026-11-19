@@ -1123,6 +1123,15 @@ impl App {
                 ])
             }
             Message::Download(message) => self.update_download(message),
+            // The sidebar's + opens the name field, which lives on the Library page.
+            Message::PlaylistEdit(playlist_edit::Msg::NewPlaylist)
+                if self.route() != &Route::Library =>
+            {
+                Task::batch([
+                    self.update(Message::Tab(Route::Library)),
+                    self.update_playlist_edit(playlist_edit::Msg::NewPlaylist),
+                ])
+            }
             Message::PlaylistEdit(message) => self.update_playlist_edit(message),
             Message::Pages(message) => self.update_collections(message),
             Message::Account(result) => {
@@ -3555,6 +3564,9 @@ mod tests {
 
     #[test]
     fn typing_in_the_top_bar_opens_search_once() {
+        // Typing waits on a tokio timer before asking for suggestions.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
         let mut app = app();
         let _ = app.update(Message::SearchFor("d".into()));
         let _ = app.update(Message::SearchFor("da".into()));
@@ -3581,6 +3593,14 @@ mod tests {
         assert_eq!(Route::Home.title(), Some("Home"));
         assert_eq!(Route::Activity.title(), Some("New Releases"));
         assert_eq!(Route::Album("x".into()).title(), None);
+    }
+
+    #[test]
+    fn the_sidebar_plus_opens_the_library_name_field() {
+        let mut app = app();
+        let _ = app.update(Message::PlaylistEdit(playlist_edit::Msg::NewPlaylist));
+        assert_eq!(*app.route(), Route::Library);
+        assert_eq!(app.playlist_edit.new_name.as_deref(), Some(""));
     }
 
     #[test]

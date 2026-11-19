@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use iced::font::Weight;
+use iced::gradient::Linear;
 use iced::widget::{
     Space, button, column, container, mouse_area, opaque, row, scrollable, stack, svg, text,
     text_input,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians};
 use trop::networking::models::yt_item::YTItem;
 
 use crate::pages::LibraryFilter;
@@ -90,8 +91,8 @@ impl App {
             head,
             nav(icons::HOME, "Home", Route::Home),
             nav(icons::EXPLORE, "Explore", Route::Explore),
-            Space::new().height(12),
-            self.library_heading(folded, *root == Route::Library),
+            divider(),
+            self.library_head(folded),
             self.library_list(folded),
             nav(icons::SETTINGS, "Settings", Route::Settings),
         ]
@@ -117,89 +118,101 @@ impl App {
         .into()
     }
 
-    /// "Library", which opens the whole Library page, and its filter chips.
-    fn library_heading(&self, folded: bool, selected: bool) -> Element<'_, Message> {
-        let heading = nav_item(
-            icons::LIBRARY,
-            "Library",
-            selected,
-            folded,
-            Message::Tab(Route::Library),
-        );
-        let (Session::SignedIn(_), Some(Load::Loaded(library)), false) =
-            (&self.session, &self.library, folded)
+    /// Liked Songs, My Top 100 and Downloads as cards, then the filter chips
+    /// over the saved items. Nothing for a guest: the list says how to sign in.
+    fn library_head(&self, folded: bool) -> Element<'_, Message> {
+        let (Session::SignedIn(_), Some(Load::Loaded(library))) = (&self.session, &self.library)
         else {
-            return heading;
+            return Space::new().into();
         };
-        // Only the kinds the library has: an empty filter shows nothing.
-        let chips = row(LibraryFilter::ALL
-            .into_iter()
-            .filter(|(chip, _)| !items_of(library, *chip).is_empty())
-            .map(|(chip, label)| {
-                small_chip(
-                    label,
-                    self.library_filter == Some(chip),
-                    Message::LibraryFilter(chip),
-                )
-            }))
-        .spacing(6);
-        column![
-            heading,
-            scrollable(container(chips).padding(Padding {
+        let songs = |n: i64| format!("{n} song{}", if n == 1 { "" } else { "s" });
+        let current = self.route();
+        let cards = [
+            (
+                "Liked Songs",
+                songs(library.liked_count),
+                crate::icons::HEART,
+                Color::from_rgb8(0xFF, 0x2D, 0x55),
+                Route::LikedSongs,
+            ),
+            (
+                "My Top 100",
+                "Most played".to_owned(),
+                crate::icons::TROPHY,
+                Color::from_rgb8(0xFF, 0x95, 0x00),
+                Route::TopSongs,
+            ),
+            (
+                "Downloads",
+                match library.downloaded_count {
+                    0 => "Offline".to_owned(),
+                    n => songs(n),
+                },
+                crate::downloads::icons::DOWNLOAD,
+                Color::from_rgb8(0x2F, 0x6F, 0xDB),
+                Route::Downloads,
+            ),
+        ]
+        .map(|(title, subtitle, glyph, tint, route)| {
+            let selected = current == &route;
+            shortcut_card(
+                title,
+                subtitle,
+                glyph,
+                tint,
+                folded,
+                selected,
+                Message::Tab(route),
+            )
+        });
+        let mut head = column(cards).spacing(6).push(divider());
+        let plus = icon_button(
+            crate::playlist_edit::icons::PLUS,
+            Message::PlaylistEdit(crate::playlist_edit::Msg::NewPlaylist),
+            "New Playlist",
+        );
+        if folded {
+            head = head.push(container(plus).center_x(Length::Fill));
+        } else {
+            // Only the kinds the library has: an empty filter shows nothing.
+            let chips = row(LibraryFilter::ALL
+                .into_iter()
+                .filter(|(chip, _)| !items_of(library, *chip).is_empty())
+                .map(|(chip, label)| {
+                    small_chip(
+                        label,
+                        self.library_filter == Some(chip),
+                        Message::LibraryFilter(chip),
+                    )
+                }))
+            .spacing(6);
+            let chips = scrollable(container(chips).padding(Padding {
                 left: 4.0,
-                bottom: 8.0,
                 ..Padding::ZERO
             }))
             .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(0).scroller_width(0)
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
             ))
-            .width(Length::Fill),
-        ]
-        .spacing(6)
-        .into()
+            .width(Length::Fill);
+            head = head.push(
+                container(row![chips, plus].spacing(4).align_y(Alignment::Center)).padding(
+                    Padding {
+                        bottom: 6.0,
+                        ..Padding::ZERO
+                    },
+                ),
+            );
+        }
+        head.into()
     }
 
-    /// Liked Songs, My Top 100, Downloads, then the saved items, scrolling.
-    /// A guest sees how to sign in.
+    /// The saved playlists, albums, artists and podcasts, scrolling. A guest
+    /// sees how to sign in.
     fn library_list(&self, folded: bool) -> Element<'_, Message> {
         let list: Element<'_, Message> = match (&self.session, &self.library) {
             (Session::SignedIn(_), Some(Load::Loaded(library))) => {
-                let songs = |n: i64| format!("{n} song{}", if n == 1 { "" } else { "s" });
-                let shortcuts = [
-                    (
-                        "Liked Songs",
-                        songs(library.liked_count),
-                        crate::icons::HEART,
-                        Color::from_rgb8(0xFF, 0x2D, 0x55),
-                        Route::LikedSongs,
-                    ),
-                    (
-                        "My Top 100",
-                        "Most played".to_owned(),
-                        crate::icons::TROPHY,
-                        Color::from_rgb8(0xFF, 0x95, 0x00),
-                        Route::TopSongs,
-                    ),
-                    (
-                        "Downloads",
-                        match library.downloaded_count {
-                            0 => "Offline".to_owned(),
-                            n => songs(n),
-                        },
-                        crate::downloads::icons::DOWNLOAD,
-                        Color::from_rgb8(0x2F, 0x6F, 0xDB),
-                        Route::Downloads,
-                    ),
-                ];
                 let current = self.route();
-                let mut rows: Vec<Element<'_, Message>> = shortcuts
-                    .into_iter()
-                    .map(|(label, subtitle, glyph, color, route)| {
-                        let selected = current == &route;
-                        let open = Message::Tab(route);
-                        shortcut_row(label, subtitle, glyph, color, folded, selected, open)
-                    })
-                    .collect();
+                let mut rows: Vec<Element<'_, Message>> = Vec::new();
                 let no_songs = Arc::new(Vec::new());
                 for (kind, _) in LibraryFilter::ALL {
                     if self.library_filter.is_some_and(|filter| filter != kind) {
@@ -227,9 +240,15 @@ impl App {
             .into(),
             _ => Space::new().into(),
         };
+        // Folded, the wheel scrolls it: a scrollbar would squeeze the covers.
+        let bar = if folded {
+            scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(0).scroller_width(0))
+        } else {
+            theme::scrollbar()
+        };
         scrollable(list)
             .id(LIBRARY_SCROLL)
-            .direction(theme::scrollbar())
+            .direction(bar)
             .style(theme::scroll_style)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -433,7 +452,8 @@ fn nav_item<'a>(
     } else {
         theme::SECONDARY
     };
-    let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
+    let glyph = ui::icon(glyph, if folded { 24.0 } else { 20.0 })
+        .style(move |_, _| svg::Style { color: Some(tint) });
     let content: Element<'a, Message> = if folded {
         container(glyph).center_x(Length::Fill).into()
     } else {
@@ -449,7 +469,7 @@ fn nav_item<'a>(
         .into()
     };
     let item = button(content)
-        .padding([8, 12])
+        .padding(if folded { [12, 12] } else { [8, 12] })
         .width(Length::Fill)
         .on_press(message)
         .style(move |_, status| row_style(selected, status));
@@ -460,31 +480,72 @@ fn nav_item<'a>(
     }
 }
 
-/// Liked Songs, My Top 100, Downloads: the glyph on its colour.
-fn shortcut_row<'a>(
-    label: &'a str,
+/// Liked Songs, My Top 100 or Downloads: a card in its colour with the
+/// title inside, as on the Library page. Folded, the glyph alone.
+fn shortcut_card<'a>(
+    title: &'a str,
     subtitle: String,
     glyph: &'static [u8],
-    color: Color,
+    tint: Color,
     folded: bool,
     selected: bool,
     message: Message,
 ) -> Element<'a, Message> {
-    let tile = container(ui::icon(glyph, 18.0))
-        .center(ROW_ART)
+    const RADIUS: f32 = 12.0;
+    let darker = Color::from_rgb(tint.r * 0.7, tint.g * 0.7, tint.b * 0.7);
+    let fill = Linear::new(Radians(2.4))
+        .add_stop(0.0, tint)
+        .add_stop(1.0, darker);
+    let card: Element<'a, Message> = if folded {
+        container(ui::icon(glyph, 22.0))
+            .center(art_size(true))
+            .into()
+    } else {
+        let words = column![
+            text(title).size(14).font(theme::weight(Weight::Bold)),
+            text(subtitle)
+                .size(12)
+                .font(theme::weight(Weight::Medium))
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
+        ]
+        .spacing(1)
+        .width(Length::Fill);
+        row![words, ui::icon(glyph, 26.0).opacity(0.45_f32)]
+            .align_y(Alignment::Center)
+            .padding([9, 12])
+            .into()
+    };
+    let card = container(card)
+        .width(if folded { Length::Shrink } else { Length::Fill })
         .style(move |_| container::Style {
-            background: Some(Background::Color(color)),
-            border: Border::default().rounded(8),
+            background: Some(Background::Gradient(Gradient::Linear(fill))),
+            border: Border::default().rounded(RADIUS),
             ..container::Style::default()
         });
-    list_button(
-        tile.into(),
-        label,
-        Some(subtitle),
-        folded,
-        selected,
-        Some(message),
-    )
+    let ring = move |status| {
+        if selected {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.7)
+        } else if status == button::Status::Hovered {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.35)
+        } else {
+            Color::TRANSPARENT
+        }
+    };
+    let card = button(card)
+        .padding(0)
+        .on_press(message)
+        .style(move |_, status| button::Style {
+            border: Border::default()
+                .rounded(RADIUS)
+                .width(2)
+                .color(ring(status)),
+            ..button::Style::default()
+        });
+    if folded {
+        crate::downloads::hint(container(card).center_x(Length::Fill), title.to_owned())
+    } else {
+        card.into()
+    }
 }
 
 /// A saved playlist, album, artist or podcast.
@@ -500,8 +561,8 @@ fn library_row<'a>(
     let art = ui::cover(
         covers,
         item.thumbnail_url(),
-        ROW_ART,
-        if round { ROW_ART / 2.0 } else { 8.0 },
+        art_size(folded),
+        if round { art_size(folded) / 2.0 } else { 8.0 },
     );
     let subtitle = match (subtitle, item) {
         ("", YTItem::Playlist(_)) => "Playlist",
@@ -521,6 +582,16 @@ fn library_row<'a>(
 }
 
 const ROW_ART: f32 = 40.0;
+
+/// A cover in the list: larger when it stands alone in the folded sidebar.
+/// It fits the folded sidebar's inner width with the row's padding.
+const fn art_size(folded: bool) -> f32 {
+    if folded {
+        theme::SIDEBAR_FOLDED - 20.0 - 2.0 * 4.0 - 8.0
+    } else {
+        ROW_ART
+    }
+}
 
 fn list_button<'a>(
     art: Element<'a, Message>,
@@ -555,7 +626,7 @@ fn list_button<'a>(
             .into()
     };
     let item = button(content)
-        .padding([4, 8])
+        .padding(if folded { [4, 4] } else { [4, 8] })
         .width(Length::Fill)
         .on_press_maybe(message)
         .style(move |_, status| row_style(selected, status));
@@ -633,6 +704,18 @@ fn items_of(library: &crate::services::Library, kind: LibraryFilter) -> &[(YTIte
     }
 }
 
+/// A hairline between the sidebar's groups.
+fn divider<'a>() -> Element<'a, Message> {
+    container(
+        container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style {
+            background: Some(Background::Color(theme::PRESSED)),
+            ..container::Style::default()
+        }),
+    )
+    .padding([8, 8])
+    .into()
+}
+
 fn note<'a>(line: &'a str) -> Element<'a, Message> {
     container(text(line).size(13).color(theme::SECONDARY))
         .padding([6, 12])
@@ -644,8 +727,6 @@ pub(crate) mod icons {
     pub const HOME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 10.4 12 4l8 6.4V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>"##;
     /// A compass.
     pub const EXPLORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#fff" stroke-width="2"/><path d="M15.4 8.6l-1.9 4.9-4.9 1.9 1.9-4.9z" fill="#fff" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>"##;
-    /// Two books and a third leaning on them.
-    pub const LIBRARY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v16M9.5 4v16"/><path d="M14 5.3l3.5-1 3.2 14.5-3.5 1z"/></g></svg>"##;
     /// Two sliders.
     pub const SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 7.5h9.5M18.5 7.5H20M4 16.5h1.5M10.5 16.5H20"/><circle cx="16" cy="7.5" r="2.5"/><circle cx="8" cy="16.5" r="2.5"/></g></svg>"##;
     pub const BELL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></g></svg>"##;

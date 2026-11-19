@@ -34,7 +34,7 @@ const ADD_LIMIT: usize = 30;
 #[derive(Default)]
 pub struct State {
     /// The Library's New playlist field; `None` while closed.
-    new_name: Option<String>,
+    pub(crate) new_name: Option<String>,
     creating: bool,
     create_error: Option<String>,
     page: Page,
@@ -963,7 +963,7 @@ fn error_text(error: &str) -> Element<'_, Message> {
 }
 
 /// Glyphs, filled or stroked white; `ui::icon` tints them.
-mod icons {
+pub mod icons {
     pub const PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
     pub const EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M4 12h10M4 17h6"/><path d="M18 9l2.5 3L18 15" stroke-linejoin="round"/></g></svg>"##;
     pub const IMAGE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M4 17l5-5 4 4 2.5-2.5L20 18"/></g><circle cx="15.5" cy="9" r="1.6" fill="#fff"/></svg>"##;
