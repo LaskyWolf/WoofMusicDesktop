@@ -38,7 +38,7 @@ pub fn update<T: Send + 'static>(message: Message) -> Task<T> {
 }
 
 /// Height of the strip at the top of the window that moves it.
-pub const HEIGHT: f32 = 48.0;
+pub const HEIGHT: f32 = 52.0;
 
 /// An empty area that moves the window when dragged and maximizes it on double click.
 pub fn drag_area<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

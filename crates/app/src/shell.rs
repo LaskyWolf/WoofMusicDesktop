@@ -21,6 +21,12 @@ const LIBRARY_SCROLL: &str = "sidebar-library";
 const SEARCH_WIDTH: f32 = 440.0;
 /// Width of the profile popup.
 const PROFILE_WIDTH: f32 = 440.0;
+/// Height of the top bar's search field and account badge, as its round buttons.
+const CONTROL: f32 = 34.0;
+/// Widest the account name in the badge gets.
+const NAME_WIDTH: f32 = 140.0;
+/// How long the profile popup takes to grow out of its badge.
+pub(crate) const POP: std::time::Duration = std::time::Duration::from_millis(240);
 
 impl Route {
     /// The title the shell shows over a top-level page. Pages with a header
@@ -29,7 +35,6 @@ impl Route {
         match self {
             Route::Home => Some("Home"),
             Route::Explore => Some("Explore"),
-            Route::Library => Some("Library"),
             Route::Search => Some("Search"),
             Route::History => Some("History"),
             Route::Activity => Some("New Releases"),
@@ -41,57 +46,18 @@ impl Route {
 }
 
 impl App {
-    /// The sidebar: Home and Explore, then the library, then Settings.
-    /// Folded, it keeps the icons and the covers.
+    /// The sidebar under the top bar: Home and Explore, then the library,
+    /// then Settings. Folded, it keeps the icons and the covers.
     pub(crate) fn sidebar(&self) -> Element<'_, Message> {
         let folded = self.defaults.sidebar_folded;
         let root = &self.stack[0].route;
         let nav = |glyph, label, route: Route| {
             nav_item(glyph, label, *root == route, folded, Message::Tab(route))
         };
-        let fold = icon_button(
-            icons::SIDEBAR,
-            Message::FoldSidebar,
-            if folded {
-                "Show Sidebar"
-            } else {
-                "Hide Sidebar"
-            },
-        );
-        let head: Element<'_, Message> = if folded {
-            container(fold)
-                .center_x(Length::Fill)
-                .center_y(title_bar::HEIGHT - 8.0)
-                .into()
-        } else {
-            let brand = row![
-                svg(svg::Handle::from_memory(
-                    include_bytes!("../assets/woofmusic.svg").as_slice()
-                ))
-                .width(22)
-                .height(22),
-                text("WoofMusic").size(15).font(theme::weight(Weight::Bold)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            row![
-                title_bar::drag_area(
-                    container(brand)
-                        .padding([0, 6])
-                        .width(Length::Fill)
-                        .center_y(title_bar::HEIGHT - 8.0)
-                )
-                .map(Message::TitleBar),
-                fold,
-            ]
-            .align_y(Alignment::Center)
-            .into()
-        };
         let content = column![
-            head,
             nav(icons::HOME, "Home", Route::Home),
             nav(icons::EXPLORE, "Explore", Route::Explore),
-            divider(),
+            Space::new().height(8),
             self.library_head(folded),
             self.library_list(folded),
             nav(icons::SETTINGS, "Settings", Route::Settings),
@@ -110,7 +76,7 @@ impl App {
             content,
         ))
         .padding(Padding {
-            top: theme::INSET,
+            top: title_bar::HEIGHT,
             bottom: theme::INSET,
             left: theme::INSET,
             right: 0.0,
@@ -165,12 +131,12 @@ impl App {
                 Message::Tab(route),
             )
         });
-        let mut head = column(cards).spacing(6).push(divider());
-        let plus = icon_button(
-            crate::playlist_edit::icons::PLUS,
-            Message::PlaylistEdit(crate::playlist_edit::Msg::NewPlaylist),
-            "New Playlist",
-        );
+        let mut head = column(cards).spacing(6);
+        if !folded && let Some(card) = crate::downloads::library_card() {
+            head = head.push(card);
+        }
+        head = head.push(divider());
+        let plus = plus_chip();
         if folded {
             head = head.push(container(plus).center_x(Length::Fill));
         } else {
@@ -194,15 +160,9 @@ impl App {
                 scrollable::Scrollbar::new().width(0).scroller_width(0),
             ))
             .width(Length::Fill);
-            head = head.push(
-                container(row![chips, plus].spacing(4).align_y(Alignment::Center)).padding(
-                    Padding {
-                        bottom: 6.0,
-                        ..Padding::ZERO
-                    },
-                ),
-            );
+            head = head.push(row![chips, plus].spacing(6).align_y(Alignment::Center));
         }
+        head = head.push(Space::new().height(6));
         head.into()
     }
 
@@ -212,20 +172,34 @@ impl App {
         let list: Element<'_, Message> = match (&self.session, &self.library) {
             (Session::SignedIn(_), Some(Load::Loaded(library))) => {
                 let current = self.route();
-                let mut rows: Vec<Element<'_, Message>> = Vec::new();
                 let no_songs = Arc::new(Vec::new());
-                for (kind, _) in LibraryFilter::ALL {
-                    if self.library_filter.is_some_and(|filter| filter != kind) {
-                        continue;
-                    }
-                    rows.extend(items_of(library, kind).iter().map(|(item, subtitle)| {
-                        let selected =
-                            crate::collections::route_of(item).is_some_and(|r| &r == current);
-                        let open = ui::open(item, &no_songs);
-                        library_row(&self.covers, item, subtitle, folded, selected, open)
-                    }));
+                // Playlists, albums, artists and podcasts each in a group,
+                // a gap between them.
+                let groups = LibraryFilter::ALL
+                    .into_iter()
+                    .filter(|(kind, _)| self.library_filter.is_none_or(|filter| filter == *kind))
+                    .map(|(kind, _)| items_of(library, kind))
+                    .filter(|items| !items.is_empty())
+                    .map(|items| {
+                        column(items.iter().map(|(item, subtitle)| {
+                            let selected =
+                                crate::collections::route_of(item).is_some_and(|r| &r == current);
+                            let open = ui::open(item, &no_songs);
+                            library_row(&self.covers, item, subtitle, folded, selected, open)
+                        }))
+                        .spacing(2)
+                        .into()
+                    });
+                let groups: Vec<Element<'_, Message>> = groups.collect();
+                if groups.is_empty() && !folded {
+                    note(if self.syncing {
+                        "Syncing your library…"
+                    } else {
+                        "Saved playlists, albums and artists show up here."
+                    })
+                } else {
+                    column(groups).spacing(16).into()
                 }
-                column(rows).spacing(2).into()
             }
             (Session::SignedIn(_), Some(Load::Failed(_))) if !folded => {
                 note("Your library couldn't load.")
@@ -255,9 +229,53 @@ impl App {
             .into()
     }
 
-    /// Back, the search field, New Releases, History, the account and the
-    /// window buttons. The empty parts move the window.
+    /// Across the window: the sidebar button and the brand over the
+    /// sidebar, then Back, the search field, New Releases, History, the
+    /// account and the window buttons. The empty parts move the window.
     pub(crate) fn top_bar(&self, can_go_back: bool) -> Element<'_, Message> {
+        let folded = self.defaults.sidebar_folded;
+        let drag = |content: Element<'static, title_bar::Message>| {
+            title_bar::drag_area(content).map(Message::TitleBar)
+        };
+        let fold = icon_button(
+            icons::SIDEBAR,
+            Message::FoldSidebar,
+            if folded {
+                "Show Sidebar"
+            } else {
+                "Hide Sidebar"
+            },
+        );
+        let mut brand = row![
+            svg(svg::Handle::from_memory(
+                include_bytes!("../assets/woofmusic.svg").as_slice()
+            ))
+            .width(22)
+            .height(22)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        // Folded, the name doesn't fit over the sidebar.
+        if !folded {
+            brand = brand.push(text("WoofMusic").size(15).font(theme::weight(Weight::Bold)));
+        }
+        let brand = row![
+            fold,
+            drag(
+                container(brand)
+                    .padding([0, 6])
+                    .width(Length::Fill)
+                    .center_y(title_bar::HEIGHT)
+                    .into()
+            ),
+        ]
+        .align_y(Alignment::Center)
+        .padding(Padding {
+            // The sidebar button's glyph over the sidebar's icons.
+            left: theme::INSET + 10.0 + 12.0 - 7.0,
+            ..Padding::ZERO
+        })
+        .width(theme::sidebar_edge(folded));
         let back: Element<'_, Message> = if can_go_back {
             icon_button(crate::icons::BACK, Message::Back, "Back")
         } else {
@@ -269,8 +287,8 @@ impl App {
             .on_submit(Message::Search(search::Msg::Submit))
             .size(14)
             .padding(Padding {
-                top: 9.0,
-                bottom: 9.0,
+                top: 8.0,
+                bottom: 8.0,
                 left: 38.0,
                 right: 14.0,
             })
@@ -285,7 +303,7 @@ impl App {
             ..Padding::ZERO
         })
         .center_y(Length::Fill);
-        let mut search = row![stack![field, glyph].height(38)]
+        let mut search = row![stack![field, glyph].height(CONTROL)]
             .spacing(6)
             .align_y(Alignment::Center);
         if *self.route() == Route::Search {
@@ -295,9 +313,13 @@ impl App {
         let search = container(search)
             .width(Length::FillPortion(6))
             .max_width(SEARCH_WIDTH);
-        let drag = || {
-            title_bar::drag_area(Space::new().width(Length::Fill).height(title_bar::HEIGHT))
-                .map(Message::TitleBar)
+        let space = || {
+            drag(
+                Space::new()
+                    .width(Length::Fill)
+                    .height(title_bar::HEIGHT)
+                    .into(),
+            )
         };
         let unseen = self.feeds.unseen();
         let bell = stack![icon_button(
@@ -321,11 +343,12 @@ impl App {
             bell
         };
         row![
+            brand,
             Space::new().width(theme::GUTTER - 6.0),
             back,
-            drag(),
+            space(),
             search,
-            drag(),
+            space(),
             row![
                 bell,
                 icon_button(
@@ -346,37 +369,57 @@ impl App {
         .into()
     }
 
-    /// The account's photo, or a person glyph for a guest. Opens the profile.
+    /// The account's photo and name in a glass capsule, or a person glyph
+    /// for a guest. Opens the profile.
     fn profile_badge(&self) -> Element<'_, Message> {
-        const SIZE: f32 = 30.0;
-        let photo = match &self.session {
-            Session::SignedIn(Some(Ok(info))) => info.thumbnail_url.as_deref(),
-            _ => None,
+        const FACE: f32 = CONTROL - 8.0;
+        let (photo, name) = match &self.session {
+            Session::SignedIn(Some(Ok(info))) => {
+                (info.thumbnail_url.as_deref(), info.name.as_str())
+            }
+            Session::SignedIn(_) => (None, "Profile"),
+            Session::SigningIn => (None, "Signing in…"),
+            Session::Guest => (None, "Guest"),
         };
         let face: Element<'_, Message> = match photo.filter(|url| self.covers.contains_key(*url)) {
-            Some(url) => ui::cover(&self.covers, Some(url), SIZE, SIZE / 2.0),
-            None => container(ui::icon(icons::PERSON, 18.0))
-                .center(SIZE)
+            Some(url) => ui::cover(&self.covers, Some(url), FACE, FACE / 2.0),
+            None => container(ui::icon(icons::PERSON, 16.0))
+                .center(FACE)
                 .style(|_| container::Style {
                     background: Some(Background::Color(theme::PRESSED)),
-                    border: Border::default().rounded(SIZE / 2.0),
+                    border: Border::default().rounded(FACE / 2.0),
                     ..container::Style::default()
                 })
                 .into(),
         };
-        let open = self.profile_open;
-        crate::downloads::hint(
-            button(face)
-                .padding(3)
-                .on_press(Message::ToggleProfile)
-                .style(move |_, status| button::Style {
-                    background: (open || status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::HOVER)),
-                    border: Border::default().rounded(SIZE),
-                    ..button::Style::default()
-                }),
-            "Profile".to_owned(),
+        let open = self.profile_open.is_some();
+        let badge = button(
+            row![
+                face,
+                text(ui::fit(name, NAME_WIDTH, 13.0))
+                    .size(13)
+                    .font(theme::weight(Weight::Medium))
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         )
+        .padding(Padding {
+            top: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+            right: 14.0,
+        })
+        .height(CONTROL)
+        .on_press(Message::ToggleProfile)
+        .style(move |_, status| button::Style {
+            background: (open || status == button::Status::Hovered)
+                .then_some(Background::Color(theme::HOVER)),
+            border: Border::default().rounded(CONTROL / 2.0),
+            text_color: theme::TEXT,
+            ..button::Style::default()
+        });
+        ui::glass_hug(8, CONTROL / 2.0, badge)
     }
 
     /// The page's title under the top bar, if it has one.
@@ -395,11 +438,10 @@ impl App {
         .into()
     }
 
-    /// The profile, in a glass popup under its badge. A click outside closes it.
+    /// The profile, in a glass popup that grows out of its badge. A click
+    /// outside closes it.
     pub(crate) fn profile_popup(&self) -> Option<Element<'_, Message>> {
-        if !self.profile_open {
-            return None;
-        }
+        let opened = self.profile_open?;
         let body = self.profile.view(
             &self.covers,
             &self.session,
@@ -407,18 +449,36 @@ impl App {
             &self.profiles,
             self.changing_account(),
         );
-        let height =
+        let full =
             (self.window.height - title_bar::HEIGHT - theme::PLAYER_HEIGHT - 3.0 * theme::INSET)
                 .clamp(240.0, 760.0);
-        let panel = ui::glass_panel(
-            3,
-            22.0,
-            Length::Fixed(PROFILE_WIDTH),
-            Length::Fixed(height),
+        // Ease out from the badge's size to the popup's.
+        let t = (opened.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
+        let t = 1.0 - (1.0 - t).powi(3);
+        let width = CONTROL * 3.0 + (PROFILE_WIDTH - CONTROL * 3.0) * t;
+        let height = CONTROL + (full - CONTROL) * t;
+        let radius = 22.0_f32.min(height / 2.0);
+        // From the badge's top down to under the top bar.
+        let top = (title_bar::HEIGHT - CONTROL) / 2.0;
+        let top = top + (title_bar::HEIGHT - top) * t;
+        // The body keeps its full size and is uncovered as the glass grows.
+        let content = container(
             scrollable(container(body).padding([24, 24]))
                 .direction(theme::scrollbar())
                 .style(theme::scroll_style)
-                .height(Length::Fill),
+                .width(PROFILE_WIDTH)
+                .height(full),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_right(Length::Fill)
+        .clip(true);
+        let panel = ui::glass_panel(
+            7,
+            radius,
+            Length::Fixed(width),
+            Length::Fixed(height),
+            content,
         );
         let outside = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
             .on_press(Message::ToggleProfile);
@@ -427,8 +487,8 @@ impl App {
                 outside,
                 container(opaque(panel))
                     .padding(Padding {
-                        top: title_bar::HEIGHT,
-                        // Its right edge under the badge's: past the window buttons.
+                        // Its right edge at the badge's.
+                        top,
                         right: title_bar::BUTTONS_WIDTH + 20.0,
                         ..Padding::ZERO
                     })
@@ -674,6 +734,27 @@ fn small_chip<'a>(label: &'a str, selected: bool, message: Message) -> Element<'
             ..button::Style::default()
         })
         .into()
+}
+
+/// The sidebar's New Playlist button, looking like a filter chip.
+fn plus_chip<'a>() -> Element<'a, Message> {
+    crate::downloads::hint(
+        button(ui::icon(crate::playlist_edit::icons::PLUS, 16.0))
+            .padding([5, 9])
+            .on_press(Message::PlaylistEdit(
+                crate::playlist_edit::Msg::NewPlaylist,
+            ))
+            .style(|_, status| button::Style {
+                background: Some(Background::Color(if status == button::Status::Hovered {
+                    theme::PRESSED
+                } else {
+                    theme::HOVER
+                })),
+                border: Border::default().rounded(14),
+                ..button::Style::default()
+            }),
+        "New Playlist".to_owned(),
+    )
 }
 
 /// A round glyph button with a tooltip.

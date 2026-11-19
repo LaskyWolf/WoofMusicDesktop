@@ -1,7 +1,7 @@
 //! Playlist editing (Swift `PlaylistActionsMenu`, `PlaylistEditSheet`,
 //! `AddSongToPlaylistView`, `PlaylistPeopleChip`, `NewPlaylistSheet`): the
 //! actions under the playlist header, the song rows' edit controls and the
-//! Library's New playlist field. `trop::services::playlist_*` does the work.
+//! New Playlist popup. `trop::services::playlist_*` does the work.
 //!
 //! Desktop differences: actions are pills instead of a "⋯" menu, rename and
 //! delete confirm inline instead of in sheets and alerts, a picked cover is
@@ -33,7 +33,7 @@ const ADD_LIMIT: usize = 30;
 
 #[derive(Default)]
 pub struct State {
-    /// The Library's New playlist field; `None` while closed.
+    /// The New Playlist popup's name; `None` while closed.
     pub(crate) new_name: Option<String>,
     creating: bool,
     create_error: Option<String>,
@@ -533,48 +533,63 @@ fn square_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
 
 // MARK: - Views
 
-/// The Library's New playlist button, or its name field.
-pub fn new_playlist(state: &State) -> Element<'_, Message> {
-    let Some(name) = &state.new_name else {
-        return pill(
-            "New playlist",
-            Some(icons::PLUS),
-            Some(msg(Msg::NewPlaylist)),
-            false,
-        );
-    };
+/// The New Playlist popup, opened by the sidebar's + chip. A click outside
+/// closes it.
+pub fn new_playlist(state: &State) -> Option<Element<'_, Message>> {
+    let name = state.new_name.as_ref()?;
     let ready = !name.trim().is_empty() && !state.creating;
-    let mut field = row![
+    let mut body = column![
+        text("New Playlist")
+            .size(18)
+            .font(theme::weight(Weight::Bold)),
         text_input("Playlist name", name)
             .id(NEW_PLAYLIST_INPUT)
             .on_input(|name| msg(Msg::NewName(name)))
             .on_submit(msg(Msg::Create))
             .size(14)
             .padding([9, 14])
-            .width(280)
             .style(ui::field_style),
-        ui::accent_button(
-            if state.creating {
-                "Creating…"
-            } else {
-                "Create"
-            },
-            None,
-            ready.then(|| msg(Msg::Create)),
-        ),
-        pill(
-            "Cancel",
-            None,
-            (!state.creating).then(|| msg(Msg::Cancel)),
-            false
-        ),
     ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    .spacing(14);
     if let Some(error) = &state.create_error {
-        field = field.push(error_text(error));
+        body = body.push(error_text(error));
     }
-    field.into()
+    body = body.push(
+        row![
+            iced::widget::Space::new().width(Length::Fill),
+            pill(
+                "Cancel",
+                None,
+                (!state.creating).then(|| msg(Msg::Cancel)),
+                false
+            ),
+            ui::accent_button(
+                if state.creating {
+                    "Creating…"
+                } else {
+                    "Create"
+                },
+                None,
+                ready.then(|| msg(Msg::Create)),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+    let card = ui::glass_hug(6, 22.0, container(body).padding(22).width(360));
+    let outside = iced::widget::mouse_area(
+        iced::widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(msg(Msg::Cancel));
+    Some(
+        iced::widget::stack![
+            outside,
+            container(iced::widget::opaque(card)).center(Length::Fill)
+        ]
+        .into(),
+    )
 }
 
 /// The pills under the playlist header and whatever they opened.

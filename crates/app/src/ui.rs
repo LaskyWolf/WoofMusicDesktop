@@ -614,6 +614,17 @@ pub fn glass_panel<'a>(
         .into()
 }
 
+/// Glass sized to `content`: the content lays out first, the glass under it.
+pub fn glass_hug<'a>(
+    id: u64,
+    radius: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    stack![content.into()]
+        .push_under(glass::glass(id, radius, theme::GLASS_TINT))
+        .into()
+}
+
 /// The fade at the top of a scrolled page, under its title (iOS 26 scroll edge).
 pub fn scroll_edge<'a>() -> Element<'a, Message> {
     let fade = Linear::new(Radians(std::f32::consts::PI))

@@ -6,6 +6,8 @@ mod backdrop;
 mod collections;
 mod comments;
 mod corners;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod downloads;
 mod equalizer;
 mod feeds;
@@ -91,6 +93,8 @@ pub fn main() -> iced::Result {
     }
     // RUST_LOG=info shows the player's and the crossfade's log.
     problems::init();
+    #[cfg(target_os = "linux")]
+    desktop_entry::ensure();
     iced::application(App::new, App::update, App::view)
         .title("WoofMusic")
         .subscription(App::subscription)
@@ -120,7 +124,6 @@ pub fn main() -> iced::Result {
 pub enum Route {
     Home,
     Explore,
-    Library,
     Search,
     Album(String),
     Artist(String),
@@ -163,7 +166,6 @@ impl Route {
             Route::Similar(id) => Some(format!("similar:{id}")),
             Route::Home
             | Route::Explore
-            | Route::Library
             | Route::Search
             | Route::Settings
             | Route::Equalizer
@@ -295,8 +297,8 @@ struct App {
     profiles: Registry,
     /// An account is being added or opened.
     switching: bool,
-    /// The profile popup under the account badge.
-    profile_open: bool,
+    /// When the profile popup under the account badge opened; `None` while closed.
+    profile_open: Option<Instant>,
     maximized: bool,
     /// Never empty: the last entry is the page on screen.
     stack: Vec<Entry>,
@@ -591,7 +593,7 @@ impl App {
         let mut app = Self {
             profiles: Registry::load(),
             switching: false,
-            profile_open: false,
+            profile_open: None,
             services: services.clone(),
             maximized: false,
             stack,
@@ -932,8 +934,11 @@ impl App {
                 self.save_defaults()
             }
             Message::ToggleProfile => {
-                self.profile_open = !self.profile_open;
-                if self.profile_open {
+                self.profile_open = match self.profile_open {
+                    Some(_) => None,
+                    None => Some(Instant::now()),
+                };
+                if self.profile_open.is_some() {
                     let cx = self.profile_cx();
                     return self.profile.enter(&cx);
                 }
@@ -941,7 +946,7 @@ impl App {
             }
             // The profile is a popup now, wherever a link asks for its page.
             Message::Navigate(Route::Profile) | Message::Tab(Route::Profile) => {
-                if self.profile_open {
+                if self.profile_open.is_some() {
                     return Task::none();
                 }
                 self.update(Message::ToggleProfile)
@@ -1104,6 +1109,9 @@ impl App {
                         self.sync(),
                         Task::perform(self.services.clone().load_library(), Message::LibraryLoaded),
                     ])
+                } else if std::env::var("WOOF_SIGNED_IN").is_ok() {
+                    // Dev aid: the sidebar shows the saved library without a session.
+                    Task::perform(self.services.clone().load_library(), Message::LibraryLoaded)
                 } else {
                     Task::none()
                 };
@@ -1123,15 +1131,6 @@ impl App {
                 ])
             }
             Message::Download(message) => self.update_download(message),
-            // The sidebar's + opens the name field, which lives on the Library page.
-            Message::PlaylistEdit(playlist_edit::Msg::NewPlaylist)
-                if self.route() != &Route::Library =>
-            {
-                Task::batch([
-                    self.update(Message::Tab(Route::Library)),
-                    self.update_playlist_edit(playlist_edit::Msg::NewPlaylist),
-                ])
-            }
             Message::PlaylistEdit(message) => self.update_playlist_edit(message),
             Message::Pages(message) => self.update_collections(message),
             Message::Account(result) => {
@@ -1505,9 +1504,11 @@ impl App {
                     Task::none()
                 } else if self.profile.is_open() {
                     self.update(Message::Profile(profile::Msg::Close))
-                } else if self.profile_open {
-                    self.profile_open = false;
+                } else if self.profile_open.is_some() {
+                    self.profile_open = None;
                     Task::none()
+                } else if self.playlist_edit.new_name.is_some() {
+                    self.update(Message::PlaylistEdit(playlist_edit::Msg::Cancel))
                 } else if self.lyrics_extras.close_sheet() {
                     Task::none()
                 } else if self.menu.is_some() {
@@ -1695,17 +1696,6 @@ impl App {
                 self.feeds.enter_activity(&self.services)
             }
             Route::Activity => Task::none(),
-            // Read on every visit: sync and bookmarks change it.
-            Route::Library if matches!(self.session, Session::SignedIn(_)) => {
-                if matches!(self.library, Some(Load::Failed(_))) {
-                    self.library = None;
-                }
-                Task::batch([
-                    Task::perform(self.services.clone().load_library(), Message::LibraryLoaded),
-                    self.sync(),
-                ])
-            }
-            Route::Library => Task::none(),
             Route::Search => focus(search::INPUT),
             Route::Settings => Task::batch([settings::load(), self.settings.stats(&self.services)]),
             Route::Equalizer => Task::none(),
@@ -1780,7 +1770,7 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Swift `SyncBridge.checkAndSyncIfStale`, at sign-in and when Library opens.
+    /// Swift `SyncBridge.checkAndSyncIfStale`, at sign-in.
     fn sync(&mut self) -> Task<Message> {
         if self.syncing {
             return Task::none();
@@ -2552,6 +2542,13 @@ impl App {
         subscriptions.push(self.lyrics_extras.subscription(self.showing_lyrics()));
         subscriptions.push(self.profile.subscription());
         subscriptions.push(self.skip.subscription());
+        // Frames while the profile popup grows.
+        if self
+            .profile_open
+            .is_some_and(|opened| opened.elapsed() < shell::POP)
+        {
+            subscriptions.push(window::frames().map(Message::LooksFrame));
+        }
         subscriptions.push(self.looks.subscription(self.sleep.left(Instant::now())));
         if let Some(studio) = &self.studio {
             subscriptions.push(studio.subscription());
@@ -2633,11 +2630,13 @@ impl App {
                     .into()
             }
         };
-        let mut header = column![self.top_bar(self.stack.len() > 1 || now_playing.is_some())];
+        let mut main = stack![page];
         if let Some(title) = title {
-            header = header.push(self.page_title(title));
+            main = main.push(column![
+                Space::new().height(title_bar::HEIGHT),
+                self.page_title(title)
+            ]);
         }
-        let mut main = stack![page, header];
         if self.comments.open && self.player.song().is_some() {
             main = main.push(
                 self.comments
@@ -2665,7 +2664,8 @@ impl App {
             ]
         ]
         .width(Length::Fill)
-        .height(Length::Fill);
+        .height(Length::Fill)
+        .push(self.top_bar(self.stack.len() > 1 || now_playing.is_some()));
         if now_playing.is_some()
             && let Some(sky) = self.looks.overlay(
                 Instant::now(),
@@ -2727,6 +2727,9 @@ impl App {
         if let Some(popup) = self.profile_popup() {
             layers = layers.push(popup);
         }
+        if let Some(popup) = playlist_edit::new_playlist(&self.playlist_edit) {
+            layers = layers.push(popup);
+        }
         if let Some(profile) = self.profile.overlay(&self.covers) {
             layers = layers.push(profile);
         }
@@ -2770,25 +2773,6 @@ impl App {
         };
         match self.route() {
             Route::Home => home::view(self),
-            Route::Library => match &self.session {
-                Session::SignedIn(_) => match &self.library {
-                    Some(Load::Loaded(library)) => pages::library(
-                        covers,
-                        library,
-                        self.library_filter,
-                        self.syncing,
-                        &self.playlist_edit,
-                        self.settings.prefs.library_layout,
-                    ),
-                    Some(Load::Failed(error)) => ui::status(Some(error), Message::Retry),
-                    _ => ui::status(None, Message::Retry),
-                },
-                session => pages::sign_in(
-                    matches!(session, Session::SigningIn),
-                    &self.cookie_header,
-                    self.sign_in_error,
-                ),
-            },
             Route::Search => self.search.view(covers, &self.settings.prefs, playing),
             Route::Settings => self.settings.view(
                 self.transitions.as_ref().map(|t| &t.settings),
@@ -3179,7 +3163,7 @@ fn explore_covers(sections: &[ExploreSection]) -> Vec<String> {
         .collect()
 }
 
-/// Dev aid: WOOF_PAGE opens a page over Home at start: `library`, `explore`,
+/// Dev aid: WOOF_PAGE opens a page over Home at start: `explore`,
 /// `search`, `settings`, `liked`, `top100`, `downloads`, `album:ID`, `artist:ID`,
 /// `playlist:ID` or `podcast:ID`.
 fn dev_route() -> Option<Route> {
@@ -3190,7 +3174,6 @@ fn dev_route() -> Option<Route> {
         Some(("playlist", id)) => Some(Route::Playlist(id.to_owned())),
         Some(("podcast", id)) => Some(Route::Podcast(id.to_owned())),
         _ => match page.as_str() {
-            "library" => Some(Route::Library),
             "liked" => Some(Route::LikedSongs),
             "top100" => Some(Route::TopSongs),
             "downloads" => Some(Route::Downloads),
@@ -3391,7 +3374,7 @@ mod tests {
         App {
             profiles: Registry::default(),
             switching: false,
-            profile_open: false,
+            profile_open: None,
             settings: settings::State::new(&services),
             lyrics_extras: lyrics::State::new(&services),
             services,
@@ -3579,13 +3562,13 @@ mod tests {
     fn the_profile_opens_as_a_popup_over_the_page() {
         let mut app = app();
         let _ = app.update(Message::Tab(Route::Profile));
-        assert!(app.profile_open);
+        assert!(app.profile_open.is_some());
         assert_eq!(*app.route(), Route::Home);
         let _ = app.update(Message::Dismiss);
-        assert!(!app.profile_open);
+        assert!(app.profile_open.is_none());
         let _ = app.update(Message::ToggleProfile);
         let _ = app.update(Message::ToggleProfile);
-        assert!(!app.profile_open);
+        assert!(app.profile_open.is_none());
     }
 
     #[test]
@@ -3593,14 +3576,6 @@ mod tests {
         assert_eq!(Route::Home.title(), Some("Home"));
         assert_eq!(Route::Activity.title(), Some("New Releases"));
         assert_eq!(Route::Album("x".into()).title(), None);
-    }
-
-    #[test]
-    fn the_sidebar_plus_opens_the_library_name_field() {
-        let mut app = app();
-        let _ = app.update(Message::PlaylistEdit(playlist_edit::Msg::NewPlaylist));
-        assert_eq!(*app.route(), Route::Library);
-        assert_eq!(app.playlist_edit.new_name.as_deref(), Some(""));
     }
 
     #[test]
@@ -3849,31 +3824,6 @@ mod tests {
         let _ = app.pin(pinned, false);
         let _ = app.pin(song("never-pinned"), false);
         assert_eq!(app.home.pins.len(), 1);
-    }
-
-    #[test]
-    fn a_mix_radio_for_a_replaced_queue_adds_nothing_and_empty_mixes_do_not_play() {
-        let mut app = app();
-        let _ = app.update(Message::Home(home::Msg::PlayMix(0)));
-        assert!(app.player.queue.songs.is_empty());
-        play(&mut app, "A");
-        let _ = app.update(Message::Home(home::Msg::MixRadio(
-            "gone".into(),
-            Ok((vec![song("R")], 0)),
-        )));
-        assert_eq!(app.player.queue.songs.len(), 1);
-        let _ = app.update(Message::Home(home::Msg::MixRadio(
-            "A".into(),
-            Ok((vec![song("A"), song("R"), song("R")], 0)),
-        )));
-        let ids: Vec<_> = app
-            .player
-            .queue
-            .songs
-            .iter()
-            .map(|s| &*s.video_id)
-            .collect();
-        assert_eq!(ids, ["A", "R"]);
     }
 
     #[tokio::test]

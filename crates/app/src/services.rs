@@ -39,7 +39,6 @@ use trop::detail::playlist_detail_parser::PlaylistDetailParser;
 use trop::detail::podcast_detail_parser::PodcastDetailParser;
 use trop::explore::explore_view_model::ExploreViewModel;
 use trop::home::home_view_model::{HomeViewModel, SavedHome};
-use trop::home::mixes::Mix;
 use trop::networking::models::home_page::{ExploreSection, HomePageChip, HomeSection};
 use trop::networking::models::yt_item::{
     AlbumItem, ArtistItem, PlaylistItem, PodcastItem, SongItem, YTArtist, YTItem,
@@ -531,7 +530,6 @@ impl Services {
             }
             Route::Home
             | Route::Explore
-            | Route::Library
             | Route::Search
             | Route::Settings
             | Route::Equalizer
@@ -1296,14 +1294,13 @@ fn webview(mode: &str, input: Option<&AuthState>) -> Option<AuthState> {
 /// Swift `QuickPicksSize.count`: how many songs Quick Picks holds.
 pub const QUICK_PICKS_COUNT: usize = 18;
 
-/// What Home shows: the sections in order, the mood chips and the mixes.
+/// What Home shows: the sections in order and the mood chips.
 #[derive(Debug, Clone, Default)]
 pub struct HomeFeed {
     pub sections: Vec<HomeSection>,
     pub chips: Vec<HomePageChip>,
     /// The open mood chip's title.
     pub chip: Option<String>,
-    pub mixes: Vec<Mix>,
     /// A YouTube page (fetched or saved) is in, not only the library's sections.
     pub has_page: bool,
     /// YouTube has another page of shelves.
@@ -1320,7 +1317,6 @@ impl HomeFeed {
             sections: home.home_sections(),
             chips: page.map(|p| p.chips.clone()).unwrap_or_default(),
             chip: home.selected_chip.as_ref().map(|c| c.title.clone()),
-            mixes: home.mixes.clone(),
             has_page: page.is_some(),
             has_more: page.is_some_and(|p| p.continuation.is_some()),
             chip_loading: false,

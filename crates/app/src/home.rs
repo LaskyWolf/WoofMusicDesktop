@@ -17,10 +17,8 @@ use iced::{
     Subscription, Task,
 };
 use trop::audio::player_controller::player_controller::State as PlayState;
-use trop::home::mixes::{Mix, MixKind};
 use trop::networking::models::home_page::{HomePageChip, HomeSection};
 use trop::networking::models::yt_item::{PodcastItem, SongItem, YTItem};
-use trop::services::personalization_service::RadioOptions;
 use trop::settings::settings_store::QuickPicksSize;
 
 use crate::services::{HomeFeed, QUICK_PICKS_COUNT, Services};
@@ -58,9 +56,6 @@ pub enum Msg {
     Chip(HomePageChip),
     Scrolled(scrollable::Viewport),
     ToggleKeepListening,
-    PlayMix(usize),
-    /// The radio that follows a mix's songs, after the mix's first song.
-    MixRadio(String, Result<(Vec<SongItem>, usize), String>),
     /// A podcast tile's play button: the show's episodes.
     PlayShow(String),
     ShowLoaded(Result<Arc<Vec<SongItem>>, String>),
@@ -127,48 +122,6 @@ impl App {
             }
             Msg::ToggleKeepListening => {
                 self.home.spread = !self.home.spread;
-                Task::none()
-            }
-            Msg::PlayMix(index) => {
-                let Load::Loaded(feed) = &self.home.feed else {
-                    return Task::none();
-                };
-                let Some(mix) = feed.mixes.get(index) else {
-                    return Task::none();
-                };
-                let songs = Arc::new(mix.songs.clone());
-                let seed = songs
-                    .iter()
-                    .find(|song| song.is_available())
-                    .map(|song| song.video_id.clone());
-                let play = self.play(songs, 0);
-                let Some(seed) = seed else {
-                    return play;
-                };
-                let radio = Task::perform(
-                    self.services
-                        .clone()
-                        .radio(seed.clone(), RadioOptions::default()),
-                    move |result| Message::Home(Msg::MixRadio(seed, result)),
-                );
-                Task::batch([play, radio])
-            }
-            Msg::MixRadio(seed, Ok((songs, _))) => {
-                let queue = &self.player.queue.songs;
-                // The queue was replaced while the radio loaded: leave it alone.
-                if !queue.iter().any(|song| song.video_id == seed) {
-                    return Task::none();
-                }
-                let mut known: HashSet<String> = queue.iter().map(|s| s.video_id.clone()).collect();
-                let more: Vec<SongItem> = songs
-                    .into_iter()
-                    .filter(|song| known.insert(song.video_id.clone()))
-                    .collect();
-                self.player.queue.append(&more);
-                Task::none()
-            }
-            Msg::MixRadio(_, Err(error)) => {
-                log::warn!("The mix's radio did not load: {error}");
                 Task::none()
             }
             Msg::PlayShow(browse_id) => Task::perform(
@@ -280,9 +233,6 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                     if !has_recap {
                         sections.push(keep_listening(covers, items, app.home.spread));
                     }
-                    if !feed.mixes.is_empty() {
-                        sections.push(mixes(&feed.mixes));
-                    }
                 }
                 section
                     if section
@@ -316,9 +266,13 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                 Message::Home(Msg::Chip(chip.clone())),
             )
         }))
-        .spacing(8)
-        .wrap()
-        .vertical_spacing(8);
+        .spacing(8);
+        // One line that scrolls sideways, its scrollbar hidden.
+        let chips = scrollable(chips)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
+            ))
+            .width(Length::Fill);
         // Close above the first section, like Swift's chips under the title.
         let mut top = column![chips].spacing(20);
         if !sections.is_empty() {
@@ -605,90 +559,6 @@ fn keep_cover<'a>(covers: &'a Covers, item: &YTItem, tilt: f32) -> Element<'a, M
         10.0
     };
     art(covers, item.thumbnail_url(), KEEP_COVER, radius, tilt, true)
-}
-
-// MARK: - Your Mixes
-
-/// Swift `MixesRow`: a coloured card per mix; a click plays it.
-fn mixes(mixes: &[Mix]) -> Element<'_, Message> {
-    column![
-        ui::section_title("Your Mixes"),
-        Row::with_children(
-            mixes
-                .iter()
-                .enumerate()
-                .map(|(index, mix)| mix_card(index, mix))
-        )
-        .spacing(12)
-        .wrap()
-        .vertical_spacing(12),
-    ]
-    .spacing(14)
-    .into()
-}
-
-/// Swift `MoodCard`: the mix's colour, its symbol large and faint at the
-/// right, the play symbol in the corner.
-fn mix_card(index: usize, mix: &Mix) -> Element<'_, Message> {
-    const WIDTH: f32 = 168.0;
-    const HEIGHT: f32 = 104.0;
-    let [r, g, b] = mix.color;
-    let tint = Color::from_rgb(r, g, b);
-    let darker = Color::from_rgb(r * 0.7, g * 0.7, b * 0.7);
-    let fill = Linear::new(Radians(2.4))
-        .add_stop(0.0, tint)
-        .add_stop(1.0, darker);
-    let symbol = match mix.kind {
-        MixKind::Flow => icons::WAVEFORM,
-        MixKind::OnRepeat => crate::song_menu::icons::REPEAT,
-        MixKind::Rewind => icons::REWIND,
-        MixKind::Artist => crate::song_menu::icons::ARTIST,
-    };
-    let mark = container(
-        ui::icon(symbol, 64.0)
-            .opacity(0.3_f32)
-            .rotation(Radians((-18.0_f32).to_radians())),
-    )
-    .align_right(Length::Fill)
-    .align_bottom(Length::Fill);
-    let play =
-        container(ui::icon(crate::icons::PLAY, 18.0).opacity(0.9_f32)).align_right(Length::Fill);
-    let content = column![
-        Space::new().height(Length::Fill),
-        text(ui::fit(&mix.title, WIDTH - 48.0, 15.0))
-            .size(15)
-            .font(theme::weight(Weight::Bold))
-            .wrapping(text::Wrapping::None),
-        text(&mix.subtitle)
-            .size(12)
-            .font(theme::weight(Weight::Semibold))
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-    ]
-    .spacing(1);
-    let card = container(stack![mark, play, content])
-        .padding(12)
-        .width(WIDTH)
-        .height(HEIGHT)
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(fill))),
-            border: Border::default().rounded(14),
-            ..container::Style::default()
-        });
-    button(card)
-        .padding(0)
-        .on_press(Message::Home(Msg::PlayMix(index)))
-        .style(|_, status| button::Style {
-            border: Border::default().rounded(14).width(2).color(
-                if status == button::Status::Hovered {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.35)
-                } else {
-                    Color::TRANSPARENT
-                },
-            ),
-            text_color: theme::TEXT,
-            ..button::Style::default()
-        })
-        .into()
 }
 
 // MARK: - Podcast shelves
@@ -1040,8 +910,4 @@ pub mod icons {
     pub const PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3h7a1 1 0 0 1 .8 1.6L15 6.5v3.8l2.6 2.6a1 1 0 0 1 .4.8V15a1 1 0 0 1-1 1h-4v5l-1 1.5L11 21v-5H7a1 1 0 0 1-1-1v-1.3a1 1 0 0 1 .3-.7L9 10.3V6.5L7.7 4.6A1 1 0 0 1 8.5 3z" fill="#fff"/></svg>"##;
     /// `pin.slash`.
     pub const PIN_SLASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3h7a1 1 0 0 1 .8 1.6L15 6.5v3.8l2.6 2.6a1 1 0 0 1 .4.8V15a1 1 0 0 1-1 1h-4v5l-1 1.5L11 21v-5H7a1 1 0 0 1-1-1v-1.3a1 1 0 0 1 .3-.7L9 10.3V6.5L7.7 4.6A1 1 0 0 1 8.5 3z" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/><path d="M4 4l16 16" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>"##;
-    /// `waveform`.
-    pub const WAVEFORM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 10.5v3M7 7v10M11 3.5v17M15 6.5v11M19 9v6M22 11v2" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
-    /// `backward.end.fill`.
-    pub const REWIND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 5v14" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><path d="M19 5.8v12.4a.8.8 0 0 1-1.2.7l-9.3-6.2a.8.8 0 0 1 0-1.4l9.3-6.2a.8.8 0 0 1 1.2.7z" fill="#fff"/></svg>"##;
 }

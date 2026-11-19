@@ -3,9 +3,8 @@
 use std::sync::Arc;
 
 use iced::font::Weight;
-use iced::gradient::Linear;
 use iced::widget::{Space, button, column, container, row, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Radians};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 use trop::detail::detail_models::{
     AlbumDetailInfo, ArtistDetailInfo, PlaylistDetailInfo, PodcastDetailInfo,
 };
@@ -16,11 +15,9 @@ use trop::playback::episode_playback_store::EpisodePlaybackStore;
 
 use crate::collections::{self, Caps, Ctx};
 use crate::playlist_edit;
-use crate::services::Library;
 use crate::settings;
 use crate::ui::{self, Covers};
 use crate::{Message, Route, theme};
-use trop::settings::settings_store::LibraryLayout;
 
 /// Explore feed, or a mood's page: shelves of rows and cards, mood chips.
 pub fn explore<'a>(
@@ -600,231 +597,6 @@ impl LibraryFilter {
         (LibraryFilter::Artists, "Artists"),
         (LibraryFilter::Podcasts, "Podcasts"),
     ];
-}
-
-/// Swift `LibraryView`: filter chips, the Liked Songs, My Top 100 and Downloads cards,
-/// then playlists, albums, artists and podcasts.
-pub fn library<'a>(
-    covers: &'a Covers,
-    library: &'a Library,
-    filter: Option<LibraryFilter>,
-    syncing: bool,
-    edit: &'a playlist_edit::State,
-    layout: LibraryLayout,
-) -> Element<'a, Message> {
-    let chips = row(LibraryFilter::ALL
-        .map(|(chip, label)| ui::chip(label, filter == Some(chip), Message::LibraryFilter(chip))))
-    .spacing(8)
-    .push(Space::new().width(Length::Fill))
-    .push(playlist_edit::new_playlist(edit));
-    let shortcuts = row![
-        shortcut(
-            covers,
-            "Liked Songs",
-            count(library.liked_count, "song"),
-            &library.liked_covers,
-            crate::icons::HEART,
-            Color::from_rgb8(0xFF, 0x2D, 0x55),
-            Route::LikedSongs,
-        ),
-        shortcut(
-            covers,
-            "My Top 100",
-            "Most played".to_owned(),
-            &library.top_covers,
-            crate::icons::TROPHY,
-            Color::from_rgb8(0xFF, 0x95, 0x00),
-            Route::TopSongs,
-        ),
-        shortcut(
-            covers,
-            "Downloads",
-            match library.downloaded_count {
-                0 => "Offline".to_owned(),
-                n => count(n, "song"),
-            },
-            &library.downloaded_covers,
-            crate::downloads::icons::DOWNLOAD,
-            Color::from_rgb8(0x2F, 0x6F, 0xDB),
-            Route::Downloads,
-        ),
-    ]
-    .spacing(12)
-    .wrap()
-    .vertical_spacing(12);
-    let mut head = column![chips, shortcuts].spacing(20);
-    if let Some(card) = crate::downloads::library_card() {
-        head = head.push(card);
-    }
-    let mut page = vec![head.into()];
-    let sections = [
-        (LibraryFilter::Playlists, "Playlists", &library.playlists),
-        (LibraryFilter::Albums, "Albums", &library.albums),
-        (LibraryFilter::Artists, "Artists", &library.artists),
-        (LibraryFilter::Podcasts, "Podcasts", &library.podcasts),
-    ];
-    for (kind, title, items) in sections {
-        if filter.is_none_or(|filter| filter == kind) && !items.is_empty() {
-            page.push(library_section(covers, title, items, layout));
-        }
-    }
-    if page.len() == 1 {
-        page.push(
-            text(if syncing {
-                "Syncing your library…"
-            } else {
-                "Nothing here yet. Save playlists, albums and artists in YouTube Music and they show up here."
-            })
-                .size(15)
-                .color(theme::SECONDARY)
-                .into(),
-        );
-    }
-    ui::scroll_page(page)
-}
-
-fn library_section<'a>(
-    covers: &'a Covers,
-    title: &'a str,
-    items: &'a [(YTItem, String)],
-    layout: LibraryLayout,
-) -> Element<'a, Message> {
-    let no_songs = Arc::new(Vec::new());
-    let tiles = items.iter().map(|(item, subtitle)| match layout {
-        LibraryLayout::Grid => ui::tile(covers, item, subtitle.clone(), &no_songs, false),
-        LibraryLayout::List => list_row(covers, item, subtitle, &no_songs),
-    });
-    let (spacing, vertical) = match layout {
-        LibraryLayout::Grid => (20, 24),
-        LibraryLayout::List => (12, 4),
-    };
-    column![
-        row![
-            ui::section_title(title),
-            Space::new().width(Length::Fill),
-            text(items.len()).size(15).color(theme::SECONDARY),
-        ]
-        .align_y(Alignment::Center),
-        iced::widget::Row::with_children(tiles)
-            .spacing(spacing)
-            .wrap()
-            .vertical_spacing(vertical),
-    ]
-    .spacing(14)
-    .into()
-}
-
-/// Swift `MediaListRow` in the Library's List layout: a small cover, the
-/// title and its subtitle. Rows wrap into columns on a wide window.
-fn list_row<'a>(
-    covers: &'a Covers,
-    item: &'a YTItem,
-    subtitle: &str,
-    songs: &Arc<Vec<SongItem>>,
-) -> Element<'a, Message> {
-    const WIDTH: f32 = 340.0;
-    const ART: f32 = 52.0;
-    let round = matches!(item, YTItem::Artist(_));
-    let text_width = WIDTH - ART - 14.0 - 16.0;
-    // Swift names the kind when the library stores nothing else.
-    let subtitle = match (subtitle, item) {
-        ("", YTItem::Playlist(_)) => "Playlist",
-        ("", YTItem::Album(_)) => "Album",
-        ("", YTItem::Artist(_)) => "Artist",
-        ("", YTItem::Podcast(_)) => "Podcast",
-        (subtitle, _) => subtitle,
-    };
-    let content = row![
-        ui::cover(
-            covers,
-            item.thumbnail_url(),
-            ART,
-            if round { ART / 2.0 } else { 8.0 }
-        ),
-        column![
-            text(ui::fit(item.title(), text_width, 15.0))
-                .size(15)
-                .font(theme::weight(Weight::Medium))
-                .wrapping(text::Wrapping::None),
-            text(ui::fit(subtitle, text_width, 13.0))
-                .size(13)
-                .color(theme::SECONDARY)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(2),
-    ]
-    .spacing(14)
-    .align_y(Alignment::Center)
-    .width(WIDTH - 16.0);
-    ui::clickable(content, ui::open(item, songs), 8.0)
-}
-
-/// Swift `shortcutTile`: a card in the list's colour, its first two covers
-/// overlapping at the top and a large faint symbol in the corner.
-fn shortcut<'a>(
-    covers: &'a Covers,
-    title: &'a str,
-    subtitle: String,
-    urls: &'a [String],
-    symbol: &'static [u8],
-    tint: Color,
-    route: Route,
-) -> Element<'a, Message> {
-    const COVER: f32 = 42.0;
-    const RADIUS: f32 = 14.0;
-    let darker = Color::from_rgb(tint.r * 0.7, tint.g * 0.7, tint.b * 0.7);
-    let fill = Linear::new(Radians(2.4))
-        .add_stop(0.0, tint)
-        .add_stop(1.0, darker);
-    // The second cover sits over the first, ringed in the card's colour.
-    let mut fan = iced::widget::Stack::new();
-    for (index, url) in urls.iter().take(2).enumerate() {
-        let ringed = container(ui::cover(covers, Some(url), COVER, 7.0))
-            .padding(2)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(tint)),
-                border: Border::default().rounded(9),
-                ..container::Style::default()
-            });
-        fan =
-            fan.push(container(ringed).padding(iced::Padding::ZERO.left(index as f32 * 24.0_f32)));
-    }
-    let content = column![
-        fan,
-        Space::new().height(Length::Fill),
-        text(title).size(15).font(theme::weight(Weight::Bold)),
-        text(subtitle)
-            .size(12)
-            .font(theme::weight(Weight::Medium))
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-    ]
-    .spacing(1);
-    let mark = container(ui::icon(symbol, 64.0).opacity(0.3_f32))
-        .align_right(Length::Fill)
-        .align_bottom(Length::Fill);
-    let card = container(iced::widget::stack![mark, content])
-        .padding(12)
-        .width(240)
-        .height(116)
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(fill))),
-            border: Border::default().rounded(RADIUS),
-            ..container::Style::default()
-        });
-    button(card)
-        .padding(0)
-        .on_press(Message::Navigate(route))
-        .style(|_, status| button::Style {
-            border: Border::default().rounded(RADIUS).width(2).color(
-                if status == button::Status::Hovered {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.35)
-                } else {
-                    Color::TRANSPARENT
-                },
-            ),
-            ..button::Style::default()
-        })
-        .into()
 }
 
 /// Liked Songs or My Top 100, from the database.

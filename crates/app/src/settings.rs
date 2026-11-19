@@ -18,8 +18,8 @@ use trop::discord::discord_template_renderer::DiscordTemplateRenderer;
 use trop::last_fm::last_fm_defaults::LastFMSettings;
 use trop::odesli::odesli_defaults::OdesliDefaults;
 use trop::settings::settings_store::{
-    AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LibraryLayout, LyricsAlignment,
-    PlayerBackgroundStyle, QuickPicksSize, SettingsStore,
+    AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LyricsAlignment, PlayerBackgroundStyle,
+    QuickPicksSize, SettingsStore,
 };
 
 use crate::integrations::{self, Action, Status};
@@ -215,7 +215,6 @@ impl State {
     /// The sidebar page the app opens on (Swift `defaultTab`).
     pub fn start_route(&self) -> Route {
         match self.prefs.default_tab {
-            1 => Route::Library,
             2 => Route::Explore,
             3 => Route::Search,
             _ => Route::Home,
@@ -529,20 +528,6 @@ impl State {
                 )]),
             ),
             (
-                "Library",
-                "",
-                group(vec![plain(
-                    "Library Layout",
-                    segmented(LibraryLayout::ALL.map(|layout| {
-                        (
-                            layout.display_name(),
-                            prefs.library_layout == layout,
-                            self.set(|p| p.library_layout = layout),
-                        )
-                    })),
-                )]),
-            ),
-            (
                 "Lyrics",
                 "",
                 group(vec![plain(
@@ -562,15 +547,20 @@ impl State {
                 group(vec![setting(
                     "Start Page",
                     caption("The page WoofMusic opens on."),
-                    Some(segmented(DEFAULT_TABS.iter().enumerate().map(
-                        |(index, label)| {
-                            (
-                                *label,
-                                prefs.default_tab == index,
-                                self.set(|p| p.default_tab = index),
-                            )
-                        },
-                    ))),
+                    // Library lives in the sidebar: it is no page to open on.
+                    Some(segmented(
+                        DEFAULT_TABS
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| *index != 1)
+                            .map(|(index, label)| {
+                                (
+                                    *label,
+                                    prefs.default_tab == index,
+                                    self.set(|p| p.default_tab = index),
+                                )
+                            }),
+                    )),
                 )]),
             ),
         ])
