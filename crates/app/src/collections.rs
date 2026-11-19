@@ -168,7 +168,7 @@ pub fn collapsed(description: &str, limit: usize) -> Option<String> {
     })
 }
 
-fn route_of(item: &YTItem) -> Option<Route> {
+pub fn route_of(item: &YTItem) -> Option<Route> {
     match item {
         YTItem::Album(album) => Some(Route::Album(album.browse_id.clone())),
         YTItem::Artist(artist) => Some(Route::Artist(artist.browse_id.clone())),

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use iced::font::Weight;
-use iced::widget::{Space, button, column, container, pick_list, row, text, text_input};
+use iced::widget::{Space, button, column, container, pick_list, row, text};
 use iced::{Alignment, Background, Border, Element, Length, Task};
 use trop::search::search_parser::SearchSection;
 use trop::search::search_view_model::{self as model, Hero, SearchSort};
@@ -278,17 +278,8 @@ impl State {
         prefs: &'a SettingsStore,
         playing: Option<&str>,
     ) -> Element<'a, Message> {
-        let field = text_input("Songs, artists, albums", &self.query)
-            .id(INPUT)
-            .on_input(|query| wrap(Msg::Input(query)))
-            .on_submit(wrap(Msg::Submit))
-            .size(16)
-            .padding([12, 16])
-            .style(ui::field_style);
-        let header = row![field, incognito_button(prefs.is_incognito),]
-            .spacing(8)
-            .align_y(Alignment::Center);
-        let mut page = vec![container(header).max_width(700).into()];
+        // The field is the shell's, in the top bar.
+        let mut page = Vec::new();
         match &self.results {
             None => page.push(self.idle(prefs)),
             Some(Load::Loading) => page.push(note("Searching…")),
@@ -479,7 +470,7 @@ impl State {
 }
 
 /// Swift `TabHeaderView`'s glasses: teal while incognito is on.
-fn incognito_button<'a>(on: bool) -> Element<'a, Message> {
+pub fn incognito_button<'a>(on: bool) -> Element<'a, Message> {
     let glyph = ui::icon(icons::GLASSES, 22.0).style(move |_, _| iced::widget::svg::Style {
         color: Some(if on {
             theme::accent()
@@ -599,7 +590,7 @@ fn empty<'a>(title: &'a str, line: Option<String>) -> Element<'a, Message> {
 }
 
 /// Glyphs, white; `ui::icon` tints them.
-mod icons {
+pub mod icons {
     /// `magnifyingglass`.
     pub const SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></g></svg>"##;
     /// A clock with an arrow running back round it: an earlier search.

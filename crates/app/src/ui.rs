@@ -13,7 +13,7 @@ use iced::{
 };
 use trop::networking::models::yt_item::{EpisodeItem, SongItem, YTArtist, YTItem};
 
-use crate::{Message, Route, glass, theme, title_bar};
+use crate::{Message, Route, glass, theme};
 
 /// Cover sizes, logical px. Covers are fetched at twice the size for HiDPI.
 pub const TILE: f32 = 168.0;
@@ -24,13 +24,13 @@ pub const SONG_TEXT: f32 = 236.0;
 /// Downloaded covers by their original URL.
 pub type Covers = HashMap<String, image::Handle>;
 
-/// Space around the scrolling content: below the title strip, left of the
-/// sidebar, above the player bar.
+/// Space around the scrolling content, inside the area the shell gives a
+/// page (right of the sidebar, under the top bar and title): above the player bar.
 pub const CONTENT_PADDING: Padding = Padding {
-    top: title_bar::HEIGHT + 8.0,
+    top: 8.0,
     right: theme::CONTENT_RIGHT,
     bottom: theme::PLAYER_HEIGHT + 2.0 * theme::INSET + 32.0,
-    left: theme::CONTENT_LEFT,
+    left: theme::GUTTER,
 };
 
 /// Id of the page scrollable: navigation saves and restores its offset.
@@ -614,20 +614,20 @@ pub fn glass_panel<'a>(
         .into()
 }
 
-/// The fade under the top strip while a page is scrolled (iOS 26 scroll edge).
+/// The fade at the top of a scrolled page, under its title (iOS 26 scroll edge).
 pub fn scroll_edge<'a>() -> Element<'a, Message> {
     let fade = Linear::new(Radians(std::f32::consts::PI))
         .add_stop(
             0.0,
             Color {
-                a: 0.9,
+                a: 0.45,
                 ..theme::BACKGROUND
             },
         )
         .add_stop(
             0.55,
             Color {
-                a: 0.6,
+                a: 0.2,
                 ..theme::BACKGROUND
             },
         )
@@ -635,16 +635,12 @@ pub fn scroll_edge<'a>() -> Element<'a, Message> {
     container(
         container(Space::new())
             .width(Length::Fill)
-            .height(title_bar::HEIGHT + 24.0)
+            .height(24.0)
             .style(move |_| container::Style {
                 background: Some(Background::Gradient(Gradient::Linear(fade))),
                 ..container::Style::default()
             }),
     )
-    .padding(Padding {
-        left: theme::INSET + theme::SIDEBAR_WIDTH,
-        ..Padding::ZERO
-    })
     .into()
 }
 

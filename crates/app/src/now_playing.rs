@@ -159,7 +159,7 @@ pub fn view<'a>(
                 theme::CONTENT_RIGHT
             },
             bottom: theme::PLAYER_HEIGHT + 2.0 * theme::INSET + 24.0,
-            left: theme::CONTENT_LEFT,
+            left: theme::GUTTER,
         })
         .into()
 }

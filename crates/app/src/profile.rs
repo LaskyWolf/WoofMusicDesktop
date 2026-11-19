@@ -552,9 +552,7 @@ impl Profile {
             settings::caption("Badges come from what this account played on this computer."),
         ];
 
-        let page = column![
-            text("Profile").size(32).font(theme::weight(Weight::Bold)),
-            Space::new().height(24),
+        column![
             header,
             Space::new().height(28),
             account,
@@ -564,8 +562,7 @@ impl Profile {
             Space::new().height(32),
             badges,
         ]
-        .max_width(720);
-        ui::scroll_page(vec![page.into()])
+        .into()
     }
 
     /// The badge sheet or the story, over everything.

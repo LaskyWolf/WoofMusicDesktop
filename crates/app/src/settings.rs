@@ -455,14 +455,7 @@ impl State {
             Tab::Integrations => self.integrations(),
             Tab::Diagnostics => self.diagnostics(services, session),
         };
-        let page = column![
-            text("Settings").size(32).font(theme::weight(Weight::Bold)),
-            Space::new().height(16),
-            tabs,
-            Space::new().height(28),
-            body,
-        ]
-        .max_width(720);
+        let page = column![tabs, Space::new().height(28), body,].max_width(720);
         ui::scroll_page(vec![page.into()])
     }
 

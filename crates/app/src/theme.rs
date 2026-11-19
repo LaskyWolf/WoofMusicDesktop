@@ -59,8 +59,13 @@ pub const PLACEHOLDER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.06);
 pub const GLASS_TINT: Color = Color::from_rgba(0.08, 0.08, 0.09, 0.55);
 
 pub const INSET: f32 = 12.0;
-pub const SIDEBAR_WIDTH: f32 = 232.0;
-pub const CONTENT_LEFT: f32 = INSET + SIDEBAR_WIDTH + 28.0;
+/// The sidebar open, and folded down to its icons.
+pub const SIDEBAR_WIDTH: f32 = 264.0;
+pub const SIDEBAR_FOLDED: f32 = 68.0;
+/// Space between the sidebar and a page's content.
+pub const GUTTER: f32 = 28.0;
+/// Height of a top-level page's title, under the top bar.
+pub const TITLE_HEIGHT: f32 = 52.0;
 pub const CONTENT_RIGHT: f32 = 32.0;
 pub const PLAYER_HEIGHT: f32 = 72.0;
 
@@ -116,4 +121,14 @@ pub fn scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::St
         },
     };
     style
+}
+
+/// Window x where the area right of the sidebar begins.
+pub const fn sidebar_edge(folded: bool) -> f32 {
+    INSET
+        + if folded {
+            SIDEBAR_FOLDED
+        } else {
+            SIDEBAR_WIDTH
+        }
 }

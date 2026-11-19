@@ -594,7 +594,7 @@ pub enum LibraryFilter {
 }
 
 impl LibraryFilter {
-    const ALL: [(LibraryFilter, &'static str); 4] = [
+    pub const ALL: [(LibraryFilter, &'static str); 4] = [
         (LibraryFilter::Playlists, "Playlists"),
         (LibraryFilter::Albums, "Albums"),
         (LibraryFilter::Artists, "Artists"),
@@ -649,7 +649,9 @@ pub fn library<'a>(
             Route::Downloads,
         ),
     ]
-    .spacing(12);
+    .spacing(12)
+    .wrap()
+    .vertical_spacing(12);
     let mut head = column![chips, shortcuts].spacing(20);
     if let Some(card) = crate::downloads::library_card() {
         head = head.push(card);
@@ -875,10 +877,7 @@ pub fn history<'a>(
         .size(16)
         .padding([12, 16])
         .style(ui::field_style);
-    let mut page = vec![
-        page_title("History"),
-        container(field).max_width(640).into(),
-    ];
+    let mut page = vec![container(field).max_width(640).into()];
     let selecting = cx.state.selecting;
     let history = &feeds.history;
     let days = history.filtered(&feeds.query);
@@ -978,7 +977,7 @@ pub fn activity<'a>(
     covers: &'a Covers,
     items: Option<&'a [trop::activity::activity_store::ActivityItem]>,
 ) -> Element<'a, Message> {
-    let mut page = vec![page_title("New releases")];
+    let mut page = Vec::new();
     match items {
         None => page.push(
             text("Checking the artists you follow…")
@@ -1032,13 +1031,6 @@ pub fn activity<'a>(
         ),
     }
     ui::scroll_page(page)
-}
-
-fn page_title(title: &str) -> Element<'_, Message> {
-    text(title)
-        .size(28)
-        .font(theme::weight(Weight::Bold))
-        .into()
 }
 
 /// What an empty list says: a title and one line under it.

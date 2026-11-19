@@ -58,6 +58,9 @@ fn double_click(now: Instant) -> bool {
     double
 }
 
+/// Width of `buttons`: three 36 px buttons 4 px apart.
+pub const BUTTONS_WIDTH: f32 = 3.0 * 36.0 + 2.0 * 4.0;
+
 /// Minimize, maximize/restore and close.
 pub fn buttons<'a>(maximized: bool) -> Element<'a, Message> {
     row![

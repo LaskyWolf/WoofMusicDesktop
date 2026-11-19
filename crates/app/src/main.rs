@@ -26,6 +26,7 @@ mod search;
 mod services;
 mod settings;
 mod share_card;
+mod shell;
 mod skip_glyph;
 mod song_menu;
 mod theme;
@@ -144,13 +145,6 @@ pub enum Route {
 }
 
 impl Route {
-    const TABS: [(Route, &'static str); 4] = [
-        (Route::Home, "Home"),
-        (Route::Explore, "Explore"),
-        (Route::Library, "Library"),
-        (Route::Search, "Search"),
-    ];
-
     /// Cache key of a detail page's data; `None` for the tabs.
     fn key(&self) -> Option<String> {
         match self {
@@ -301,6 +295,8 @@ struct App {
     profiles: Registry,
     /// An account is being added or opened.
     switching: bool,
+    /// The profile popup under the account badge.
+    profile_open: bool,
     maximized: bool,
     /// Never empty: the last entry is the page on screen.
     stack: Vec<Entry>,
@@ -440,6 +436,12 @@ pub enum Message {
     ArtistFound(Route, String),
     /// A sidebar tab: start over from that page.
     Tab(Route),
+    /// Show the sidebar's icons only, or all of it.
+    FoldSidebar,
+    ToggleProfile,
+    /// Typed in the top bar's search field: opens Search.
+    SearchFor(String),
+    FocusSearch,
     Back,
     PageScrolled(f32),
     LibraryLoaded(Result<Library, String>),
@@ -579,7 +581,9 @@ impl App {
             route: settings.start_route(),
             offset: 0.0,
         }];
-        match dev_route() {
+        // The profile is a popup over Home.
+        let profile_popup = dev_route() == Some(Route::Profile);
+        match dev_route().filter(|route| *route != Route::Profile) {
             Some(route) if route.key().is_none() => stack[0].route = route,
             Some(route) => stack.push(Entry { route, offset: 0.0 }),
             None => {}
@@ -587,6 +591,7 @@ impl App {
         let mut app = Self {
             profiles: Registry::load(),
             switching: false,
+            profile_open: false,
             services: services.clone(),
             maximized: false,
             stack,
@@ -716,6 +721,11 @@ impl App {
                 stats,
                 profile::dev_open(),
                 backdrop::apply(),
+                if profile_popup {
+                    Task::done(Message::ToggleProfile)
+                } else {
+                    Task::none()
+                },
             ]),
         )
     }
@@ -917,6 +927,37 @@ impl App {
                 backdrop::shape(self.window, maximized);
                 Task::none()
             }
+            Message::FoldSidebar => {
+                self.defaults.sidebar_folded = !self.defaults.sidebar_folded;
+                self.save_defaults()
+            }
+            Message::ToggleProfile => {
+                self.profile_open = !self.profile_open;
+                if self.profile_open {
+                    let cx = self.profile_cx();
+                    return self.profile.enter(&cx);
+                }
+                Task::none()
+            }
+            // The profile is a popup now, wherever a link asks for its page.
+            Message::Navigate(Route::Profile) | Message::Tab(Route::Profile) => {
+                if self.profile_open {
+                    return Task::none();
+                }
+                self.update(Message::ToggleProfile)
+            }
+            Message::SearchFor(query) => {
+                let open = if *self.route() == Route::Search {
+                    Task::none()
+                } else {
+                    self.update(Message::Navigate(Route::Search))
+                };
+                Task::batch([
+                    open,
+                    self.update(Message::Search(search::Msg::Input(query))),
+                ])
+            }
+            Message::FocusSearch => focus(search::INPUT),
             Message::Navigate(route) => {
                 // A link in Now Playing (artist, album) opens over the page below.
                 let closed = self.close_now_playing();
@@ -1058,7 +1099,14 @@ impl App {
                 self.details.clear();
                 self.library = None;
                 self.feeds.reset();
-                let sync = if signed_in { self.sync() } else { Task::none() };
+                let sync = if signed_in {
+                    Task::batch([
+                        self.sync(),
+                        Task::perform(self.services.clone().load_library(), Message::LibraryLoaded),
+                    ])
+                } else {
+                    Task::none()
+                };
                 // Loaded at start, so the sidebar can count new releases (Swift `ActivityNotifier`).
                 let activity = if signed_in {
                     self.feeds.refresh_activity(&self.services)
@@ -1109,13 +1157,9 @@ impl App {
                 // Liked Songs and My Top 100 read the database: open them fresh.
                 self.details.remove("liked");
                 self.details.remove("top100");
-                // Only the data: `enter` would start another sync.
-                let library = match self.route() {
-                    Route::Library => {
-                        Task::perform(self.services.clone().load_library(), Message::LibraryLoaded)
-                    }
-                    _ => Task::none(),
-                };
+                // Only the data: `enter` would start another sync. The sidebar lists it.
+                let library =
+                    Task::perform(self.services.clone().load_library(), Message::LibraryLoaded);
                 Task::batch([library, self.load_likes(), self.refresh_collections()])
             }
             Message::LibraryFilter(filter) => {
@@ -1452,6 +1496,9 @@ impl App {
                     Task::none()
                 } else if self.profile.is_open() {
                     self.update(Message::Profile(profile::Msg::Close))
+                } else if self.profile_open {
+                    self.profile_open = false;
+                    Task::none()
                 } else if self.lyrics_extras.close_sheet() {
                     Task::none()
                 } else if self.menu.is_some() {
@@ -2553,26 +2600,43 @@ impl App {
             ),
             None => (ui::wash(), self.page()),
         };
-        let mut layers = stack![backdrop, page];
-        // Scrolled content fades out under the back and window buttons.
-        let scrolled = self.stack.last().map_or(0.0, |entry| entry.offset) > 0.0;
-        if now_playing.is_none() && scrolled {
-            layers = layers.push(ui::scroll_edge());
+        // Right of the sidebar: the page under the top bar and its title,
+        // the side panels, the player bar.
+        let title = now_playing
+            .is_none()
+            .then(|| self.route().title())
+            .flatten();
+        let page = match (now_playing, title) {
+            (Some(_), _) => page,
+            (None, title) => {
+                let top = title_bar::HEIGHT + title.map_or(0.0, |_| theme::TITLE_HEIGHT);
+                let scrolled = self.stack.last().map_or(0.0, |entry| entry.offset) > 0.0;
+                let mut area = stack![page];
+                // Scrolled content fades out under the title.
+                if scrolled {
+                    area = area.push(ui::scroll_edge());
+                }
+                container(area)
+                    .padding(Padding {
+                        top,
+                        ..Padding::ZERO
+                    })
+                    .into()
+            }
+        };
+        let mut header = column![self.top_bar(self.stack.len() > 1 || now_playing.is_some())];
+        if let Some(title) = title {
+            header = header.push(self.page_title(title));
         }
-        let mut layers = layers.push(sidebar(
-            &self.stack[0].route,
-            &self.covers,
-            &self.session,
-            self.feeds.unseen(),
-        ));
+        let mut main = stack![page, header];
         if self.comments.open && self.player.song().is_some() {
-            layers = layers.push(
+            main = main.push(
                 self.comments
                     .view(&self.covers, matches!(self.session, Session::SignedIn(_))),
             );
         }
         if self.queue_open && self.player.song().is_some() {
-            layers = layers.push(now_playing::queue(
+            main = main.push(now_playing::queue(
                 &self.covers,
                 &self.queue_list,
                 &self.player.queue.songs,
@@ -2580,19 +2644,25 @@ impl App {
                 self.queue_drag,
             ));
         }
-        let mut layers = layers
-            .push(self.player_bar())
-            .push(top_strip(
-                self.maximized,
-                self.stack.len() > 1 || now_playing.is_some(),
-            ))
-            .width(Length::Fill)
-            .height(Length::Fill);
+        main = main.push(self.player_bar());
+        if let Some((_, notice)) = &self.notice {
+            main = main.push(notice_view(notice));
+        }
+        let mut layers = stack![
+            backdrop,
+            row![
+                self.sidebar(),
+                main.width(Length::Fill).height(Length::Fill)
+            ]
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
         if now_playing.is_some()
             && let Some(sky) = self.looks.overlay(
                 Instant::now(),
                 &looks::Scene {
                     window: self.window,
+                    left: theme::sidebar_edge(self.defaults.sidebar_folded) + theme::GUTTER,
                     queue_open: self.queue_open,
                     lyrics_open: self.lyrics_open,
                     covers: &self.covers,
@@ -2612,9 +2682,6 @@ impl App {
                 self.player.state == PlayState::Playing,
                 self.window,
             ));
-        }
-        if let Some((_, notice)) = &self.notice {
-            layers = layers.push(notice_view(notice));
         }
         if let Some(menu) = &self.menu {
             let context = song_menu::Context {
@@ -2647,6 +2714,9 @@ impl App {
             .filter(|_| self.studio.is_none())
         {
             layers = layers.push(composer);
+        }
+        if let Some(popup) = self.profile_popup() {
+            layers = layers.push(popup);
         }
         if let Some(profile) = self.profile.overlay(&self.covers) {
             layers = layers.push(profile);
@@ -3017,7 +3087,7 @@ impl App {
             top: 0.0,
             right: theme::INSET,
             bottom: theme::INSET,
-            left: theme::INSET + theme::SIDEBAR_WIDTH + theme::INSET,
+            left: theme::INSET,
         })
         .align_bottom(Length::Fill)
         .into()
@@ -3042,6 +3112,7 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         keyboard::Key::Named(Named::Space) => Some(Message::TogglePlay),
         keyboard::Key::Named(Named::Escape) => Some(Message::Dismiss),
         keyboard::Key::Named(Named::ArrowLeft) if modifiers.alt() => Some(Message::Back),
+        keyboard::Key::Character("k" | "f") if modifiers.command() => Some(Message::FocusSearch),
         _ => None,
     }
 }
@@ -3097,69 +3168,6 @@ fn explore_covers(sections: &[ExploreSection]) -> Vec<String> {
         .flat_map(|section| section.items.iter().take(12))
         .filter_map(|item| item.thumbnail_url().map(str::to_owned))
         .collect()
-}
-
-/// The sidebar's foot: the account, which opens Profile, and Sign out or Sign in.
-fn account<'a>(covers: &'a ui::Covers, session: &'a Session) -> Element<'a, Message> {
-    const PHOTO: f32 = 32.0;
-    const NAME: f32 = theme::SIDEBAR_WIDTH - 20.0 - 24.0 - PHOTO - 10.0;
-    let sign_out = ("Sign out", Some(Message::SignOut));
-    let (name, photo, error, (link, action)) = match session {
-        Session::SignedIn(Some(Ok(info))) => (
-            info.name.as_str(),
-            info.thumbnail_url.as_deref(),
-            None,
-            sign_out,
-        ),
-        Session::SignedIn(Some(Err(error))) => {
-            ("Account unavailable", None, Some(error.as_str()), sign_out)
-        }
-        Session::SignedIn(None) => ("Signed in", None, None, sign_out),
-        // Quiet here: Library carries the teal Sign in.
-        Session::SigningIn => ("Not Signed In", None, None, ("Signing in…", None)),
-        Session::Guest => (
-            "Not Signed In",
-            None,
-            None,
-            ("Sign in", Some(Message::SignIn)),
-        ),
-    };
-    let quiet = |_: &iced::Theme, status| button::Style {
-        text_color: if status == button::Status::Hovered {
-            theme::TEXT
-        } else {
-            theme::SECONDARY
-        },
-        ..button::Style::default()
-    };
-    let mut details = column![
-        text(ui::fit(name, NAME, 14.0))
-            .size(14)
-            .font(theme::weight(Weight::Medium))
-            .wrapping(text::Wrapping::None),
-    ];
-    if let Some(error) = error {
-        details = details.push(text(error).size(11).color(theme::SECONDARY));
-    }
-    let profile = button(
-        row![ui::cover(covers, photo, PHOTO, PHOTO / 2.0), details]
-            .spacing(10)
-            .align_y(Alignment::Center),
-    )
-    .padding(0)
-    .on_press(Message::Tab(Route::Profile))
-    .style(|_, _| button::Style {
-        text_color: theme::TEXT,
-        ..button::Style::default()
-    });
-    let link = button(text(link).size(12))
-        .padding(iced::Padding {
-            left: PHOTO + 10.0,
-            ..iced::Padding::ZERO
-        })
-        .on_press_maybe(action)
-        .style(quiet);
-    column![profile, link].spacing(2).padding([8, 12]).into()
 }
 
 /// Dev aid: WOOF_PAGE opens a page over Home at start: `library`, `explore`,
@@ -3304,7 +3312,6 @@ fn notice_view(notice: &str) -> Element<'_, Message> {
     .align_bottom(Length::Fill)
     .padding(Padding {
         bottom: theme::PLAYER_HEIGHT + 2.0 * theme::INSET + 8.0,
-        left: theme::SIDEBAR_WIDTH + theme::INSET,
         ..Padding::ZERO
     })
     .into()
@@ -3334,132 +3341,6 @@ fn transport_content<'a>(
             border: Border::default().rounded(22),
             ..button::Style::default()
         })
-}
-
-fn sidebar<'a>(
-    root: &Route,
-    covers: &'a ui::Covers,
-    session: &'a Session,
-    unseen: usize,
-) -> Element<'a, Message> {
-    let item = |(route, label): (Route, &'static str)| {
-        let selected = *root == route;
-        // New releases not seen yet (the iOS notification badge).
-        let badge = (route == Route::Activity && unseen > 0).then(|| {
-            container(
-                text(unseen.min(99).to_string())
-                    .size(11)
-                    .font(theme::weight(Weight::Bold))
-                    .color(theme::BACKGROUND),
-            )
-            .padding([1, 7])
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::accent())),
-                border: Border::default().rounded(9),
-                ..container::Style::default()
-            })
-        });
-        button(
-            row![
-                text(label)
-                    .size(15)
-                    .font(theme::weight(Weight::Medium))
-                    .color(if selected {
-                        theme::TEXT
-                    } else {
-                        theme::SECONDARY
-                    })
-                    .width(Length::Fill),
-            ]
-            .push(badge)
-            .align_y(Alignment::Center),
-        )
-        .padding([8, 12])
-        .width(Length::Fill)
-        .on_press(Message::Tab(route))
-        .style(move |_, status| button::Style {
-            background: if selected {
-                Some(Background::Color(theme::PRESSED))
-            } else if status == button::Status::Hovered {
-                Some(Background::Color(theme::HOVER))
-            } else {
-                None
-            },
-            border: Border::default().rounded(10),
-            text_color: theme::TEXT,
-            ..button::Style::default()
-        })
-    };
-    let brand = row![
-        svg(svg::Handle::from_memory(
-            include_bytes!("../assets/woofmusic.svg").as_slice()
-        ))
-        .width(22)
-        .height(22),
-        text("WoofMusic").size(15).font(theme::weight(Weight::Bold)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let content = column![
-        title_bar::drag_area(
-            container(brand)
-                .padding([0, 6])
-                .center_y(title_bar::HEIGHT - 8.0)
-        )
-        .map(Message::TitleBar),
-    ]
-    .extend(Route::TABS.map(item).map(Element::from))
-    .push(Space::new().height(14))
-    .push(item((Route::History, "History")))
-    .push(item((Route::Activity, "New releases")))
-    .push(Space::new().height(Length::Fill))
-    .push(item((Route::Settings, "Settings")))
-    .push(account(covers, session))
-    .spacing(2)
-    .padding(10);
-    container(ui::glass_panel(
-        1,
-        22.0,
-        Length::Fixed(theme::SIDEBAR_WIDTH),
-        Length::Fill,
-        content,
-    ))
-    .padding(theme::INSET)
-    .into()
-}
-
-/// The top strip right of the sidebar: the back button, the window drag
-/// area and the window buttons.
-fn top_strip<'a>(maximized: bool, can_go_back: bool) -> Element<'a, Message> {
-    // The back glyph lines up with the page content below it.
-    const BACK_PAD: f32 = 6.0;
-    let back: Element<'a, Message> = if can_go_back {
-        button(ui::icon(icons::BACK, 20.0))
-            .padding(BACK_PAD)
-            .on_press(Message::Back)
-            .style(|_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(Background::Color(theme::HOVER)),
-                    button::Status::Pressed => Some(Background::Color(theme::PRESSED)),
-                    _ => None,
-                },
-                border: Border::default().rounded(16),
-                ..button::Style::default()
-            })
-            .into()
-    } else {
-        Space::new().into()
-    };
-    row![
-        Space::new().width(theme::CONTENT_LEFT - BACK_PAD),
-        container(back).center_y(title_bar::HEIGHT),
-        title_bar::drag_area(Space::new().width(Length::Fill).height(title_bar::HEIGHT))
-            .map(Message::TitleBar),
-        container(title_bar::buttons(maximized).map(Message::TitleBar)).center_y(title_bar::HEIGHT),
-        Space::new().width(10),
-    ]
-    .height(title_bar::HEIGHT)
-    .into()
 }
 
 fn save_png(path: &str, shot: &window::Screenshot) -> Result<(), Box<dyn std::error::Error>> {
@@ -3501,6 +3382,7 @@ mod tests {
         App {
             profiles: Registry::default(),
             switching: false,
+            profile_open: false,
             settings: settings::State::new(&services),
             lyrics_extras: lyrics::State::new(&services),
             services,
@@ -3669,6 +3551,36 @@ mod tests {
             let _ = app.update(Message::MenuAction(action));
         }
         assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn typing_in_the_top_bar_opens_search_once() {
+        let mut app = app();
+        let _ = app.update(Message::SearchFor("d".into()));
+        let _ = app.update(Message::SearchFor("da".into()));
+        assert_eq!(*app.route(), Route::Search);
+        assert_eq!(app.stack.len(), 2);
+        assert_eq!(app.search.query, "da");
+    }
+
+    #[test]
+    fn the_profile_opens_as_a_popup_over_the_page() {
+        let mut app = app();
+        let _ = app.update(Message::Tab(Route::Profile));
+        assert!(app.profile_open);
+        assert_eq!(*app.route(), Route::Home);
+        let _ = app.update(Message::Dismiss);
+        assert!(!app.profile_open);
+        let _ = app.update(Message::ToggleProfile);
+        let _ = app.update(Message::ToggleProfile);
+        assert!(!app.profile_open);
+    }
+
+    #[test]
+    fn top_level_pages_have_titles_and_detail_pages_none() {
+        assert_eq!(Route::Home.title(), Some("Home"));
+        assert_eq!(Route::Activity.title(), Some("New Releases"));
+        assert_eq!(Route::Album("x".into()).title(), None);
     }
 
     #[test]

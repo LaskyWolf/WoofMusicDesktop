@@ -61,6 +61,8 @@ struct Loaded {
 /// What `overlay` reads from the app.
 pub struct Scene<'a> {
     pub window: Size,
+    /// Window x where the player's content begins, right of the sidebar.
+    pub left: f32,
     pub queue_open: bool,
     pub lyrics_open: bool,
     pub covers: &'a ui::Covers,
@@ -216,14 +218,11 @@ fn cover_rect(scene: &Scene<'_>) -> Rectangle {
         theme::CONTENT_RIGHT
     };
     let bottom = theme::PLAYER_HEIGHT + 2.0 * theme::INSET + 24.0;
-    let area = Size::new(w - theme::CONTENT_LEFT - right, h - top - bottom);
+    let area = Size::new(w - scene.left - right, h - top - bottom);
     let (width, left) = if scene.lyrics_open && area.width >= now_playing::SPLIT_MIN {
-        (
-            (area.width - now_playing::SPLIT_GAP) * 0.42,
-            theme::CONTENT_LEFT,
-        )
+        ((area.width - now_playing::SPLIT_GAP) * 0.42, scene.left)
     } else {
-        (area.width, theme::CONTENT_LEFT)
+        (area.width, scene.left)
     };
     let side = (area.height - now_playing::INFO_HEIGHT)
         .min(width)

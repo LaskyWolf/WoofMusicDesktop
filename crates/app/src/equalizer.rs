@@ -1,7 +1,6 @@
 //! The Equalizer page (Swift `EqualizerView`): on/off, a slider per band
 //! from −12 to +12 dB, and the presets. Settings → Equalizer opens it.
 
-use iced::font::Weight;
 use iced::widget::{Space, button, column, container, row, svg, text, vertical_slider};
 use iced::{Alignment, Background, Border, Element, Length};
 use trop::audio::equalizer::{CUSTOM, FREQUENCIES, MAX_GAIN, MIN_GAIN, PRESETS};
@@ -75,8 +74,6 @@ pub fn view(defaults: &PlayerDefaults) -> Element<'_, Message> {
         )
     }));
     let page = column![
-        text("Equalizer").size(32).font(theme::weight(Weight::Bold)),
-        Space::new().height(20),
         group(vec![switch, bands.into()]),
         Space::new().height(6),
         scale,
