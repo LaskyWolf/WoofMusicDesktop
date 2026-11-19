@@ -18,10 +18,11 @@ fn allowed() -> bool {
 pub fn transparent() -> bool {
     static ANSWER: OnceLock<bool> = OnceLock::new();
     *ANSWER.get_or_init(|| {
-        let answer = allowed() && (cfg!(windows) || compositor_blurs());
+        // Linux: see-through even without a blur, for the rounded corners.
+        let answer = allowed() && (cfg!(windows) || cfg!(target_os = "linux"));
         log::info!(
             "Window background: {}",
-            if answer { "blur offered" } else { "black" }
+            if answer { "see-through" } else { "black" }
         );
         answer
     })
@@ -44,9 +45,11 @@ pub fn color() -> Color {
 #[cfg(target_os = "linux")]
 mod wayland {
     use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+    use std::sync::{Mutex, PoisonError};
     use wayland_backend::client::{Backend, ObjectId};
     use wayland_client::globals::{GlobalListContents, registry_queue_init};
     use wayland_client::protocol::{wl_compositor, wl_region, wl_registry, wl_surface};
+
     use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
     use wayland_protocols::ext::background_effect::v1::client::{
         ext_background_effect_manager_v1::{self as manager, ExtBackgroundEffectManagerV1},
@@ -110,14 +113,6 @@ mod wayland {
         state.blur.then_some((manager, globals, queue, state))
     }
 
-    /// A separate connection to the compositor, before the window opens.
-    pub fn offers_blur() -> bool {
-        Connection::connect_to_env()
-            .ok()
-            .and_then(|connection| manager(&connection))
-            .is_some()
-    }
-
     /// Asks for the blur behind the whole of the window's surface, on
     /// winit's own connection. The window's next frame applies it.
     pub fn blur(window: &dyn iced::window::Window) -> bool {
@@ -153,29 +148,50 @@ mod wayland {
         else {
             return false;
         };
-        // The region is clipped to the surface, so one this big covers any window size.
-        let region = compositor.create_region(&handle, ());
-        region.add(0, 0, i32::MAX, i32::MAX);
-        manager
-            .get_background_effect(&surface, &handle, ())
-            .set_blur_region(Some(&region));
-        region.destroy();
-        let flushed = connection.flush().is_ok();
+        let blur = Blur {
+            effect: manager.get_background_effect(&surface, &handle, ()),
+            compositor,
+            handle,
+            connection,
+        };
+        // The window's first size arrives as a resize; until then, all of it.
+        blur.set(&[(0, 0, i32::MAX, i32::MAX)]);
+        let flushed = blur.connection.flush().is_ok();
+        *BLUR.lock().unwrap_or_else(PoisonError::into_inner) = Some(blur);
         // ponytail: the queue stays alive with the window (the compositor
         // may still send capabilities); it is never read again.
         std::mem::forget(queue);
         flushed
     }
-}
 
-#[cfg(target_os = "linux")]
-fn compositor_blurs() -> bool {
-    wayland::offers_blur()
-}
+    /// The blur's objects, kept to reshape it when the window changes size.
+    struct Blur {
+        effect: ExtBackgroundEffectSurfaceV1,
+        compositor: wl_compositor::WlCompositor,
+        handle: QueueHandle<State>,
+        connection: Connection,
+    }
 
-#[cfg(not(target_os = "linux"))]
-fn compositor_blurs() -> bool {
-    false
+    static BLUR: Mutex<Option<Blur>> = Mutex::new(None);
+
+    impl Blur {
+        fn set(&self, rows: &[(i32, i32, i32, i32)]) {
+            let region = self.compositor.create_region(&self.handle, ());
+            for &(x, y, width, height) in rows {
+                region.add(x, y, width, height);
+            }
+            self.effect.set_blur_region(Some(&region));
+            region.destroy();
+        }
+    }
+
+    /// Blurs the rounded rectangle `rows` from now on. The window's next frame applies it.
+    pub fn reshape(rows: &[(i32, i32, i32, i32)]) {
+        if let Some(blur) = BLUR.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            blur.set(rows);
+            let _ = blur.connection.flush();
+        }
+    }
 }
 
 /// Asks for the blur once the window exists: the compositor on Wayland, DWM
@@ -198,6 +214,7 @@ pub fn apply<T: Send + 'static>() -> Task<T> {
         return iced::window::latest()
             .and_then(|id| {
                 iced::window::run(id, |window| {
+                    round_corners(window);
                     let applied = window_vibrancy::apply_mica(window, Some(true)).is_ok();
                     BLURRED.store(applied, Ordering::Relaxed);
                 })
@@ -205,4 +222,47 @@ pub fn apply<T: Send + 'static>() -> Task<T> {
             .discard();
     }
     Task::none()
+}
+
+/// The window's shape: rounded unless it fills the screen. Linux reshapes the
+/// blur behind it; the corners themselves are cut by `corners::layer`.
+pub fn shape(size: iced::Size, maximized: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        let radius = if maximized {
+            0.0
+        } else {
+            crate::corners::RADIUS
+        };
+        wayland::reshape(&crate::corners::region(
+            size.width.ceil() as i32,
+            size.height.ceil() as i32,
+            radius as i32,
+        ));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (size, maximized);
+}
+
+/// Windows 11 rounds a window without a title bar only when asked.
+#[cfg(windows)]
+fn round_corners(window: &dyn iced::window::Window) {
+    use iced::window::raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::Win32(handle) = handle.as_raw()
+    {
+        let preference = DWMWCP_ROUND;
+        // Safety: a live window handle from winit and a 4-byte value, as the call expects.
+        unsafe {
+            DwmSetWindowAttribute(
+                handle.hwnd.get() as _,
+                DWMWA_WINDOW_CORNER_PREFERENCE as _,
+                std::ptr::from_ref(&preference).cast(),
+                size_of_val(&preference) as u32,
+            );
+        }
+    }
 }

@@ -5,6 +5,7 @@
 mod backdrop;
 mod collections;
 mod comments;
+mod corners;
 mod downloads;
 mod equalizer;
 mod feeds;
@@ -913,6 +914,7 @@ impl App {
             }
             Message::Maximized(maximized) => {
                 self.maximized = maximized;
+                backdrop::shape(self.window, maximized);
                 Task::none()
             }
             Message::Navigate(route) => {
@@ -2670,6 +2672,10 @@ impl App {
         }
         if !self.maximized {
             layers = layers.push(title_bar::resize_edges().map(Message::TitleBar));
+            // Windows rounds its own corners.
+            if cfg!(target_os = "linux") && backdrop::transparent() {
+                layers = layers.push(corners::layer());
+            }
         }
         song_menu::root(layers)
     }

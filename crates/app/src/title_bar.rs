@@ -2,6 +2,9 @@
 //! The system title bar is off (`decorations: false`) on every platform.
 
 use iced::widget::{Space, button, container, mouse_area, row, svg};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use iced::window::Direction;
 use iced::{Background, Border, Element, Length, Task, mouse, window};
 
@@ -16,9 +19,16 @@ pub enum Message {
     Resize(Direction),
 }
 
+/// Two presses this close together are a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
 pub fn update<T: Send + 'static>(message: Message) -> Task<T> {
     let latest = window::latest();
     match message {
+        // The second press of a double click maximizes and doesn't move: a
+        // move started with it would carry the maximized window along, half
+        // on one screen and half on the other.
+        Message::Drag if double_click(Instant::now()) => latest.and_then(window::toggle_maximize),
         Message::Drag => latest.and_then(window::drag),
         Message::ToggleMaximize => latest.and_then(window::toggle_maximize),
         Message::Minimize => latest.and_then(|id| window::minimize(id, true)),
@@ -32,10 +42,20 @@ pub const HEIGHT: f32 = 48.0;
 
 /// An empty area that moves the window when dragged and maximizes it on double click.
 pub fn drag_area<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    mouse_area(content)
-        .on_press(Message::Drag)
-        .on_double_click(Message::ToggleMaximize)
-        .into()
+    mouse_area(content).on_press(Message::Drag).into()
+}
+
+/// Whether a press at `now` follows the last one closely enough. The time
+/// alone decides: the window moves with the pointer, so the pointer's place
+/// in it says nothing. A press that completes a double click starts over.
+fn double_click(now: Instant) -> bool {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let double = last.is_some_and(|at| now.duration_since(at) < DOUBLE_CLICK);
+    *last = (!double).then_some(now);
+    double
 }
 
 /// Minimize, maximize/restore and close.
@@ -163,4 +183,19 @@ pub(crate) mod icons {
     pub const MAXIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="3.75" y="3.75" width="8.5" height="8.5" rx="2" fill="none" stroke="#fff" stroke-width="1.5"/></svg>"##;
     pub const RESTORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="3" y="5.5" width="7.5" height="7.5" rx="1.75" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M6 3h5.25A1.75 1.75 0 0 1 13 4.75V10" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>"##;
     pub const CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>"##;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_quick_second_press_is_a_double_click() {
+        let start = Instant::now();
+        assert!(!double_click(start));
+        assert!(double_click(start + Duration::from_millis(250)));
+        // The third press starts a new pair.
+        assert!(!double_click(start + Duration::from_millis(400)));
+        assert!(!double_click(start + Duration::from_millis(1400)));
+    }
 }

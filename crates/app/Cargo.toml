@@ -35,3 +35,4 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target."cfg(windows)".dependencies]
 window-vibrancy = "0.8.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
