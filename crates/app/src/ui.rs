@@ -142,20 +142,9 @@ pub fn shelf<'a>(
         .align_y(Alignment::Start)
         .into()
     };
-    column![
-        section_title(title),
-        scrollable(content)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new()
-                    .width(4)
-                    .scroller_width(4)
-                    .spacing(8),
-            ))
-            .style(theme::scroll_style)
-            .width(Length::Fill),
-    ]
-    .spacing(14)
-    .into()
+    column![section_title(title), crate::dots::shelf(content),]
+        .spacing(14)
+        .into()
 }
 
 pub fn section_title<'a>(title: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {

@@ -23,8 +23,10 @@ const SEARCH_WIDTH: f32 = 440.0;
 const PROFILE_WIDTH: f32 = 440.0;
 /// Height of the top bar's search field and account badge, as its round buttons.
 const CONTROL: f32 = 34.0;
-/// The top bar's sidebar button and logo, with their margins.
-const BRAND_FOLDED: f32 = 100.0;
+/// The top bar's logo and name with their margins: wider than a folded sidebar.
+const BRAND_FOLDED: f32 = 170.0;
+/// Side of the logo in the top bar.
+const LOGO: f32 = 28.0;
 /// Widest the account name in the badge gets.
 const NAME_WIDTH: f32 = 140.0;
 /// How long the profile popup takes to grow out of its badge.
@@ -56,7 +58,23 @@ impl App {
         let nav = |glyph, label, route: Route| {
             nav_item(glyph, label, *root == route, folded, Message::Tab(route))
         };
+        let fold = icon_button(
+            icons::SIDEBAR,
+            Message::FoldSidebar,
+            if folded {
+                "Show Sidebar"
+            } else {
+                "Hide Sidebar"
+            },
+        );
+        // Top right, or centred over the icons when folded.
+        let fold = if folded {
+            container(fold).center_x(Length::Fill)
+        } else {
+            container(fold).align_right(Length::Fill)
+        };
         let content = column![
+            fold,
             nav(icons::HOME, "Home", Route::Home),
             nav(icons::EXPLORE, "Explore", Route::Explore),
             Space::new().height(8),
@@ -232,58 +250,39 @@ impl App {
             .into()
     }
 
-    /// Across the window: the sidebar button and the brand over the
-    /// sidebar, then Back, the search field, New Releases, History, the
-    /// account and the window buttons. The empty parts move the window.
-    pub(crate) fn top_bar(&self, can_go_back: bool) -> Element<'_, Message> {
+    /// Across the window: the brand over the sidebar, then Back, the
+    /// search field, New Releases, History, the account and the window
+    /// buttons. The empty parts move the window.
+    /// `back` names the page Back returns to.
+    pub(crate) fn top_bar(&self, back: Option<&'static str>) -> Element<'_, Message> {
         let folded = self.defaults.sidebar_folded;
         let drag = |content: Element<'static, title_bar::Message>| {
             title_bar::drag_area(content).map(Message::TitleBar)
         };
-        let fold = icon_button(
-            icons::SIDEBAR,
-            Message::FoldSidebar,
-            if folded {
-                "Show Sidebar"
-            } else {
-                "Hide Sidebar"
-            },
-        );
-        let mut brand = row![
+        let brand = row![
             svg(svg::Handle::from_memory(
                 include_bytes!("../assets/woofmusic.svg").as_slice()
             ))
-            .width(22)
-            .height(22)
+            .width(LOGO)
+            .height(LOGO),
+            text("WoofMusic").size(18).font(theme::weight(Weight::Bold)),
         ]
-        .spacing(8)
+        .spacing(10)
         .align_y(Alignment::Center);
-        // Folded, the name doesn't fit over the sidebar.
-        if !folded {
-            brand = brand.push(text("WoofMusic").size(15).font(theme::weight(Weight::Bold)));
-        }
-        let brand = row![
-            fold,
-            drag(
-                container(brand)
-                    .padding([0, 6])
-                    .width(Length::Fill)
-                    .center_y(title_bar::HEIGHT)
-                    .into()
-            ),
-        ]
-        .align_y(Alignment::Center)
-        .padding(Padding {
-            // The sidebar button's glyph over the sidebar's icons.
-            left: theme::INSET + 10.0 + 12.0 - 7.0,
-            ..Padding::ZERO
-        })
-        // Folded, the sidebar is narrower than the button and the logo.
-        .width(theme::sidebar_edge(folded).max(BRAND_FOLDED));
-        let back: Element<'_, Message> = if can_go_back {
-            icon_button(crate::icons::BACK, Message::Back, "Back")
-        } else {
-            Space::new().width(32).into()
+        let brand = drag(
+            container(brand)
+                .padding(Padding {
+                    // The logo over the sidebar's icons.
+                    left: theme::INSET + 8.0,
+                    ..Padding::ZERO
+                })
+                .width(theme::sidebar_edge(folded).max(BRAND_FOLDED))
+                .center_y(title_bar::HEIGHT)
+                .into(),
+        );
+        let back: Element<'_, Message> = match back {
+            Some(label) => back_button(label),
+            None => Space::new().into(),
         };
         let field = text_input("Search songs, artists, albums", &self.search.query)
             .id(search::INPUT)
@@ -762,6 +761,43 @@ fn plus_chip<'a>() -> Element<'a, Message> {
 }
 
 /// A round glyph button with a tooltip.
+/// A glass capsule with a chevron and the page it returns to, as iOS's.
+fn back_button<'a>(label: &'static str) -> Element<'a, Message> {
+    let button = button(
+        container(
+            row![
+                ui::icon(crate::icons::BACK, 16.0),
+                text(label)
+                    .size(13)
+                    .font(theme::weight(Weight::Medium))
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
+    )
+    .padding(Padding {
+        top: 0.0,
+        bottom: 0.0,
+        left: 8.0,
+        right: 14.0,
+    })
+    .height(CONTROL)
+    .on_press(Message::Back)
+    .style(|_, status| button::Style {
+        background: match status {
+            button::Status::Hovered => Some(Background::Color(theme::HOVER)),
+            button::Status::Pressed => Some(Background::Color(theme::PRESSED)),
+            _ => None,
+        },
+        border: Border::default().rounded(CONTROL / 2.0),
+        text_color: theme::TEXT,
+        ..button::Style::default()
+    });
+    ui::glass_hug(12, CONTROL / 2.0, container(button).center_y(CONTROL))
+}
+
 fn icon_button<'a>(glyph: &'static [u8], message: Message, label: &str) -> Element<'a, Message> {
     crate::downloads::hint(
         button(ui::icon(glyph, 20.0))

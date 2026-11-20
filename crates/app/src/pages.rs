@@ -98,13 +98,7 @@ fn new_releases<'a>(covers: &'a Covers, section: &'a ExploreSection) -> Element<
     container(
         column![
             ui::section_title(section.title.as_str()),
-            iced::widget::scrollable(cards).direction(
-                iced::widget::scrollable::Direction::Horizontal(
-                    iced::widget::scrollable::Scrollbar::new()
-                        .width(4)
-                        .scroller_width(4),
-                )
-            ),
+            crate::dots::shelf(cards),
         ]
         .spacing(12),
     )

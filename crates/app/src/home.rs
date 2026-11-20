@@ -511,12 +511,7 @@ fn keep_listening<'a>(
             }
         }))
         .spacing(SPREAD_STEP - KEEP_COVER);
-        scrollable(container(row).padding([4, 0]))
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(4).scroller_width(4),
-            ))
-            .style(theme::scroll_style)
-            .into()
+        crate::dots::shelf(container(row).padding([4, 0]))
     } else {
         // The first cover on top: pushed last.
         let mut fan = Stack::new();

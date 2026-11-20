@@ -8,6 +8,7 @@ mod comments;
 mod corners;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
+mod dots;
 mod downloads;
 mod equalizer;
 mod fade;
@@ -2707,7 +2708,7 @@ impl App {
             layers = layers.push(self.morph_layer(t, edge));
         }
         layers = layers
-            .push(self.top_bar(self.stack.len() > 1 || now_playing.is_some()))
+            .push(self.top_bar(self.back_label(now_playing.is_some())))
             .push(self.player_bar())
             .push(self.sidebar());
         if now_playing.is_some()
@@ -2806,6 +2807,17 @@ impl App {
 
     /// The full player's right column: the Lyrics, Up Next and Comments
     /// cards, or the one a click opened to the whole column.
+    /// The page Back returns to: the page under Now Playing, or the one
+    /// under this page. Detail pages have no title of their own.
+    fn back_label(&self, now_playing: bool) -> Option<&'static str> {
+        let target = if now_playing {
+            self.stack.last()
+        } else {
+            self.stack.iter().rev().nth(1)
+        }?;
+        Some(target.route.title().unwrap_or("Back"))
+    }
+
     fn player_column<'a>(&'a self, song: &'a SongItem, width: f32) -> Element<'a, Message> {
         let signed_in = matches!(self.session, Session::SignedIn(_));
         let pane = self
@@ -2851,7 +2863,7 @@ impl App {
                 .into(),
         };
         let songs = &self.player.queue.songs;
-        let cards = column![
+        column![
             now_playing::card(icons::LYRICS, "Lyrics", None, lyrics, Message::ToggleLyrics),
             now_playing::card(
                 icons::QUEUE,
@@ -2868,12 +2880,9 @@ impl App {
                 Message::ToggleComments,
             ),
         ]
-        .spacing(12);
-        scrollable(cards)
-            .direction(theme::scrollbar())
-            .style(theme::scroll_style)
-            .height(Length::Fill)
-            .into()
+        .spacing(12)
+        .height(Length::Fill)
+        .into()
     }
 
     /// The bar growing into the full player (`t` 0 to 1) or shrinking back:

@@ -217,9 +217,11 @@ pub fn card<'a>(
     .push(detail.map(|detail| text(detail).size(12).color(theme::SECONDARY)))
     .spacing(8)
     .align_y(Alignment::Center);
+    let preview = container(preview).height(Length::Fill).clip(true);
     let card = container(column![head, preview].spacing(12))
         .padding([14, 16])
         .width(Length::Fill)
+        .height(Length::Fill)
         .style(card_style);
     mouse_area(card)
         .on_press(open)
@@ -283,54 +285,9 @@ fn card_style(_: &iced::Theme) -> container::Style {
     }
 }
 
-/// The Lyrics card: the current line and the next ones, or the first lines
-/// of untimed lyrics.
+/// The Lyrics card: the open panel's lines, cut to the card.
 pub fn lyrics_preview(pane: LyricsPane<'_>) -> Element<'_, Message> {
-    const LINES: usize = 4;
-    let status = |label: &'static str| -> Element<'_, Message> {
-        text(label).size(14).color(theme::SECONDARY).into()
-    };
-    let lyrics = match pane.lyrics {
-        Load::Loading => return status("Looking for lyrics…"),
-        Load::Failed(_) => return status("Lyrics didn't load."),
-        Load::Loaded(lyrics) if lyrics.lines.is_empty() => {
-            return status("No lyrics for this song.");
-        }
-        Load::Loaded(lyrics) => lyrics,
-    };
-    let time = pane.time + pane.prefs.lyrics_offset_seconds;
-    let current = lyrics
-        .synced()
-        .then(|| {
-            lyrics
-                .lines
-                .iter()
-                .rposition(|line| line.start_time.is_some_and(|start| start <= time))
-        })
-        .flatten();
-    let first = current.unwrap_or(0);
-    Column::with_children(
-        lyrics
-            .lines
-            .iter()
-            .enumerate()
-            .skip(first)
-            .filter(|(_, line)| !line.text.trim().is_empty())
-            .take(LINES)
-            .map(|(index, line)| {
-                text(line.text.as_str())
-                    .size(17)
-                    .font(theme::weight(Weight::Bold))
-                    .color(if Some(index) == current {
-                        theme::accent()
-                    } else {
-                        theme::SECONDARY
-                    })
-                    .into()
-            }),
-    )
-    .spacing(6)
-    .into()
+    lines_of(pane)
 }
 
 /// The full Lyrics panel's body.
@@ -338,46 +295,49 @@ pub fn lyrics_body(pane: LyricsPane<'_>) -> Element<'_, Message> {
     container(lyric_lines(pane)).padding([0, 18]).into()
 }
 
-/// The Up Next card: the songs after the current one.
+/// The Up Next card: the songs after the current one, as many as fit.
 pub fn up_next<'a>(
     covers: &'a Covers,
     songs: &'a [SongItem],
     current: usize,
 ) -> Element<'a, Message> {
-    const ROWS: usize = 3;
-    let next: Vec<&SongItem> = songs.iter().skip(current + 1).take(ROWS).collect();
-    if next.is_empty() {
+    const SPACING: f32 = 8.0;
+    if songs.len() <= current + 1 {
         return text("Nothing after this song.")
             .size(14)
             .color(theme::SECONDARY)
             .into();
     }
-    Column::with_children(next.into_iter().map(|song| {
-        row![
-            ui::cover(
-                covers,
-                song.thumbnail_url.as_deref(),
-                ui::THUMB,
-                ui::THUMB_RADIUS
-            ),
-            column![
-                text(song.title.as_str())
-                    .size(14)
-                    .font(theme::weight(Weight::Medium))
-                    .wrapping(text::Wrapping::None),
-                text(ui::artists(&song.artists))
-                    .size(13)
-                    .color(theme::SECONDARY)
-                    .wrapping(text::Wrapping::None),
+    iced::widget::responsive(move |size| {
+        let rows = ((size.height + SPACING) / (ui::THUMB + SPACING)).max(1.0) as usize;
+        Column::with_children(songs.iter().skip(current + 1).take(rows).map(|song| {
+            row![
+                ui::cover(
+                    covers,
+                    song.thumbnail_url.as_deref(),
+                    ui::THUMB,
+                    ui::THUMB_RADIUS
+                ),
+                column![
+                    text(song.title.as_str())
+                        .size(14)
+                        .font(theme::weight(Weight::Medium))
+                        .wrapping(text::Wrapping::None),
+                    text(ui::artists(&song.artists))
+                        .size(13)
+                        .color(theme::SECONDARY)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(2)
+                .clip(true),
             ]
-            .spacing(2)
-            .clip(true),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+        }))
+        .spacing(SPACING)
         .into()
-    }))
-    .spacing(8)
+    })
     .into()
 }
 
