@@ -479,15 +479,19 @@ pub fn incognito_button<'a>(on: bool) -> Element<'a, Message> {
         }),
     });
     crate::downloads::hint(
-        button(glyph)
-            .padding(10)
-            .on_press(wrap(Msg::Incognito))
-            .style(|_, status| button::Style {
-                background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::HOVER)),
-                border: Border::default().rounded(22),
-                ..button::Style::default()
-            }),
+        ui::glass_hug(
+            crate::shell::INCOGNITO_GLASS,
+            24.0,
+            button(container(glyph).center(theme::FAB))
+                .padding(0)
+                .on_press(wrap(Msg::Incognito))
+                .style(|_, status| button::Style {
+                    background: (status == button::Status::Hovered)
+                        .then_some(Background::Color(theme::HOVER)),
+                    border: Border::default().rounded(24),
+                    ..button::Style::default()
+                }),
+        ),
         if on {
             "Turn Off Incognito"
         } else {

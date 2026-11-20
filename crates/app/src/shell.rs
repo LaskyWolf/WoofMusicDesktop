@@ -6,21 +6,19 @@ use std::sync::Arc;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{
-    Space, button, column, container, mouse_area, opaque, row, scrollable, stack, svg, text,
-    text_input,
+    Space, button, column, container, row, scrollable, stack, svg, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians};
 use trop::networking::models::yt_item::YTItem;
 
 use crate::pages::LibraryFilter;
-use crate::{App, Load, Message, Route, Session, glass, search, theme, title_bar, ui};
+use crate::{App, Load, Message, Route, Session, search, theme, title_bar, ui};
 
 /// Id of the sidebar's library list.
 const LIBRARY_SCROLL: &str = "sidebar-library";
 /// Widest the search field in the top bar gets.
 const SEARCH_WIDTH: f32 = 440.0;
 /// Width of the profile popup.
-const PROFILE_WIDTH: f32 = 440.0;
 /// Height of the top bar's search field and account badge, as its round buttons.
 const CONTROL: f32 = 34.0;
 /// The top bar's logo and name with their margins: wider than a folded sidebar.
@@ -29,7 +27,10 @@ const BRAND_FOLDED: f32 = 170.0;
 const LOGO: f32 = 28.0;
 /// Widest the account name in the badge gets.
 const NAME_WIDTH: f32 = 140.0;
-/// How long the profile popup takes to grow out of its badge.
+/// Glass surface ids: the search button or field, and incognito beside it.
+const SEARCH_GLASS: u64 = 13;
+pub(crate) const INCOGNITO_GLASS: u64 = 14;
+/// How long the search field takes to grow out of its button.
 pub(crate) const POP: std::time::Duration = std::time::Duration::from_millis(240);
 
 impl Route {
@@ -42,6 +43,7 @@ impl Route {
             Route::Search => Some("Search"),
             Route::History => Some("History"),
             Route::Activity => Some("New Releases"),
+            Route::Profile => Some("Profile"),
             Route::Settings => Some("Settings"),
             Route::Equalizer => Some("Equalizer"),
             _ => None,
@@ -315,7 +317,7 @@ impl App {
         let unseen = self.feeds.unseen();
         let bell = stack![icon_button(
             icons::BELL,
-            Message::Tab(Route::Activity),
+            Message::Navigate(Route::Activity),
             "New Releases"
         )];
         let bell = if unseen > 0 {
@@ -337,7 +339,7 @@ impl App {
             bell,
             icon_button(
                 search::icons::HISTORY,
-                Message::Tab(Route::History),
+                Message::Navigate(Route::History),
                 "History"
             ),
         ]
@@ -362,32 +364,26 @@ impl App {
     pub(crate) fn search_fab(&self) -> Element<'_, Message> {
         const RADIUS: f32 = theme::FAB / 2.0;
         let Some(opened) = self.search_open else {
-            let fab = button(
-                container(
-                    ui::icon(search::icons::SEARCH, 20.0).style(|_, _| svg::Style {
-                        color: Some(theme::BACKGROUND),
-                    }),
-                )
-                .center(theme::FAB),
-            )
-            .padding(0)
-            .on_press(Message::OpenSearch)
-            .style(|_, status| button::Style {
-                background: Some(Background::Color(match status {
-                    button::Status::Hovered | button::Status::Pressed => theme::accent_hover(),
-                    _ => theme::accent(),
-                })),
-                border: Border::default().rounded(RADIUS),
-                ..button::Style::default()
-            });
-            return place(crate::downloads::hint(fab, "Search".to_owned()));
+            let fab = button(container(ui::icon(search::icons::SEARCH, 20.0)).center(theme::FAB))
+                .padding(0)
+                .on_press(Message::OpenSearch)
+                .style(|_, status| button::Style {
+                    background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                        .then_some(Background::Color(theme::HOVER)),
+                    border: Border::default().rounded(RADIUS),
+                    ..button::Style::default()
+                });
+            return place(crate::downloads::hint(
+                ui::glass_hug(SEARCH_GLASS, RADIUS, fab),
+                "Search".to_owned(),
+            ));
         };
         // Ease out from the button's width to the field's.
         let t = (opened.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
         let t = 1.0 - (1.0 - t).powi(3);
         let room = self.window.width
             - self.sidebar_edge()
-            - theme::PLAYER_WIDTH
+            - self.panel_width()
             - theme::INSET
             - 2.0 * theme::CONTENT_RIGHT;
         let wide = SEARCH_WIDTH.min(room).max(theme::FAB);
@@ -403,9 +399,11 @@ impl App {
                 left: 42.0,
                 right: 44.0,
             })
+            // Clear: the glass under it is the field.
             .style(|theme, status| {
                 let mut style = ui::field_style(theme, status);
-                style.border.radius = RADIUS.into();
+                style.background = Background::Color(Color::TRANSPARENT);
+                style.border = Border::default().rounded(RADIUS);
                 style
             });
         let glyph = container(
@@ -429,12 +427,13 @@ impl App {
         })
         .align_right(Length::Fill)
         .center_y(Length::Fill);
-        let mut bar = row![
-            container(stack![field, glyph, close])
-                .width(width)
-                .height(theme::FAB)
-                .clip(true)
-        ]
+        let mut bar = row![ui::glass_panel(
+            SEARCH_GLASS,
+            RADIUS,
+            Length::Fixed(width),
+            Length::Fixed(theme::FAB),
+            container(stack![field, glyph, close]).clip(true),
+        )]
         .spacing(8)
         .align_y(Alignment::Center);
         if *self.route() == Route::Search {
@@ -469,7 +468,7 @@ impl App {
                 })
                 .into(),
         };
-        let open = self.profile_open.is_some();
+        let open = *self.route() == Route::Profile;
         let badge = button(
             row![
                 face,
@@ -488,7 +487,7 @@ impl App {
             right: 14.0,
         })
         .height(CONTROL)
-        .on_press(Message::ToggleProfile)
+        .on_press(Message::Navigate(Route::Profile))
         .style(move |_, status| button::Style {
             background: (open || status == button::Status::Hovered)
                 .then_some(Background::Color(theme::HOVER)),
@@ -513,63 +512,6 @@ impl App {
         })
         .center_y(theme::TITLE_HEIGHT)
         .into()
-    }
-
-    /// The profile, in a glass popup that grows out of its badge. A click
-    /// outside closes it.
-    pub(crate) fn profile_popup(&self) -> Option<Element<'_, Message>> {
-        let opened = self.profile_open?;
-        let body = self.profile.view(
-            &self.covers,
-            &self.session,
-            self.settings.prefs.track_play_history,
-            &self.profiles,
-            self.changing_account(),
-        );
-        // It opens where the badge is and covers it: its top-right corner
-        // stays on the badge's, at the right end of the title row.
-        let top = title_bar::HEIGHT + (theme::TITLE_HEIGHT - CONTROL) / 2.0;
-        let full = (self.window.height - top - 2.0 * theme::INSET).clamp(240.0, 800.0);
-        // Ease out from the badge's size to the popup's.
-        let t = (opened.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
-        let t = 1.0 - (1.0 - t).powi(3);
-        let width = CONTROL * 3.0 + (PROFILE_WIDTH - CONTROL * 3.0) * t;
-        let height = CONTROL + (full - CONTROL) * t;
-        let radius = (CONTROL / 2.0 + (22.0 - CONTROL / 2.0) * t).min(height / 2.0);
-        // The body keeps its full size and is uncovered as the glass grows.
-        let content = container(
-            scrollable(container(body).padding(24))
-                .direction(theme::scrollbar())
-                .style(theme::scroll_style)
-                .width(PROFILE_WIDTH)
-                .height(full),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_right(Length::Fill)
-        .clip(true);
-        let panel = stack![
-            glass::frosted(7, radius, theme::FROSTED_TINT, theme::FROSTED_BLUR),
-            content
-        ]
-        .width(width)
-        .height(height);
-        let outside = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-            .on_press(Message::ToggleProfile);
-        Some(
-            stack![
-                outside,
-                container(opaque(panel))
-                    .padding(Padding {
-                        // Its right edge at the badge's.
-                        top,
-                        right: theme::PLAYER_WIDTH + theme::INSET + theme::CONTENT_RIGHT,
-                        ..Padding::ZERO
-                    })
-                    .align_right(Length::Fill)
-            ]
-            .into(),
-        )
     }
 }
 

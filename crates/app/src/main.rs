@@ -302,7 +302,6 @@ struct App {
     /// An account is being added or opened.
     switching: bool,
     /// When the profile popup under the account badge opened; `None` while closed.
-    profile_open: Option<Instant>,
     /// When the bar last started growing into the full player, or shrinking back.
     morph: Option<Instant>,
     /// When the sidebar last started folding or unfolding.
@@ -452,7 +451,6 @@ pub enum Message {
     Tab(Route),
     /// Show the sidebar's icons only, or all of it.
     FoldSidebar,
-    ToggleProfile,
     /// Typed in the search field: opens Search.
     SearchFor(String),
     FocusSearch,
@@ -600,9 +598,7 @@ impl App {
             route: settings.start_route(),
             offset: 0.0,
         }];
-        // The profile is a popup over Home.
-        let profile_popup = dev_route() == Some(Route::Profile);
-        match dev_route().filter(|route| *route != Route::Profile) {
+        match dev_route() {
             Some(route) if route.key().is_none() => stack[0].route = route,
             Some(route) => stack.push(Entry { route, offset: 0.0 }),
             None => {}
@@ -610,7 +606,6 @@ impl App {
         let mut app = Self {
             profiles: Registry::load(),
             switching: false,
-            profile_open: None,
             morph: None,
             fold: None,
             search_open: None,
@@ -743,11 +738,6 @@ impl App {
                 stats,
                 profile::dev_open(),
                 backdrop::apply(),
-                if profile_popup {
-                    Task::done(Message::ToggleProfile)
-                } else {
-                    Task::none()
-                },
             ]),
         )
     }
@@ -959,24 +949,6 @@ impl App {
                 self.defaults.sidebar_folded = !self.defaults.sidebar_folded;
                 self.fold = Some(Instant::now());
                 self.save_defaults()
-            }
-            Message::ToggleProfile => {
-                self.profile_open = match self.profile_open {
-                    Some(_) => None,
-                    None => Some(Instant::now()),
-                };
-                if self.profile_open.is_some() {
-                    let cx = self.profile_cx();
-                    return self.profile.enter(&cx);
-                }
-                Task::none()
-            }
-            // The profile is a popup now, wherever a link asks for its page.
-            Message::Navigate(Route::Profile) | Message::Tab(Route::Profile) => {
-                if self.profile_open.is_some() {
-                    return Task::none();
-                }
-                self.update(Message::ToggleProfile)
             }
             Message::SearchFor(query) => {
                 let open = if *self.route() == Route::Search {
@@ -1553,9 +1525,6 @@ impl App {
                     Task::none()
                 } else if self.profile.is_open() {
                     self.update(Message::Profile(profile::Msg::Close))
-                } else if self.profile_open.is_some() {
-                    self.profile_open = None;
-                    Task::none()
                 } else if self.playlist_edit.new_name.is_some() {
                     self.update(Message::PlaylistEdit(playlist_edit::Msg::Cancel))
                 } else if self.lyrics_extras.close_sheet() {
@@ -1572,6 +1541,16 @@ impl App {
                 } else if self.lyrics_open && self.now_playing {
                     self.lyrics_open = false;
                     Task::none()
+                } else if !self.now_playing
+                    && self.stack.len() > 1
+                    && matches!(
+                        self.route(),
+                        Route::Profile | Route::History | Route::Activity
+                    )
+                {
+                    // The account row's pages open over the page they came
+                    // from; Escape returns there.
+                    self.update(Message::Back)
                 } else {
                     self.close_now_playing()
                 }
@@ -2643,11 +2622,8 @@ impl App {
         subscriptions.push(self.lyrics_extras.subscription(self.showing_lyrics()));
         subscriptions.push(self.profile.subscription());
         subscriptions.push(self.skip.subscription());
-        // Frames while the profile popup or the player grows.
-        if self
-            .profile_open
-            .is_some_and(|opened| opened.elapsed() < shell::POP)
-            || self.morph().is_some()
+        // Frames while the player grows, the sidebar folds or search opens.
+        if self.morph().is_some()
             || self.folding().is_some()
             || self
                 .search_open
@@ -2830,9 +2806,6 @@ impl App {
             .filter(|_| self.studio.is_none())
         {
             layers = layers.push(composer);
-        }
-        if let Some(popup) = self.profile_popup() {
-            layers = layers.push(popup);
         }
         if let Some(popup) = playlist_edit::new_playlist(&self.playlist_edit) {
             layers = layers.push(popup);
@@ -3036,13 +3009,20 @@ impl App {
             ),
             Route::Equalizer => equalizer::view(&self.defaults),
             Route::History => pages::history(covers, &self.feeds, playing, cx(None)),
-            Route::Profile => self.profile.view(
-                covers,
-                &self.session,
-                self.settings.prefs.track_play_history,
-                &self.profiles,
-                self.changing_account(),
-            ),
+            Route::Profile => ui::scroll_page(vec![
+                container(
+                    container(self.profile.view(
+                        covers,
+                        &self.session,
+                        self.settings.prefs.track_play_history,
+                        &self.profiles,
+                        self.changing_account(),
+                    ))
+                    .max_width(560),
+                )
+                .center_x(Length::Fill)
+                .into(),
+            ]),
             Route::Activity => match &self.session {
                 Session::SignedIn(_) => pages::activity(covers, self.feeds.activity.as_deref()),
                 session => pages::sign_in(
@@ -3922,7 +3902,6 @@ mod tests {
         App {
             profiles: Registry::default(),
             switching: false,
-            profile_open: None,
             morph: None,
             fold: None,
             search_open: None,
@@ -4110,16 +4089,16 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_opens_as_a_popup_over_the_page() {
+    fn escape_on_the_profile_returns_to_the_page_before() {
         let mut app = app();
-        let _ = app.update(Message::Tab(Route::Profile));
-        assert!(app.profile_open.is_some());
-        assert_eq!(*app.route(), Route::Home);
+        let _ = app.update(Message::Tab(Route::Explore));
+        let _ = app.update(Message::Navigate(Route::Profile));
+        assert_eq!(*app.route(), Route::Profile);
         let _ = app.update(Message::Dismiss);
-        assert!(app.profile_open.is_none());
-        let _ = app.update(Message::ToggleProfile);
-        let _ = app.update(Message::ToggleProfile);
-        assert!(app.profile_open.is_none());
+        assert_eq!(*app.route(), Route::Explore);
+        // On a page of its own, Escape stays.
+        let _ = app.update(Message::Dismiss);
+        assert_eq!(*app.route(), Route::Explore);
     }
 
     #[test]

@@ -70,9 +70,6 @@ pub fn set_accent(name: &str) {
 pub const PLACEHOLDER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.06);
 /// Dark tint over the glass, so white text on it keeps its contrast.
 pub const GLASS_TINT: Color = Color::from_rgba(0.08, 0.08, 0.09, 0.55);
-/// Popups full of text: a denser tint over a wider blur.
-pub const FROSTED_TINT: Color = Color::from_rgba(0.07, 0.07, 0.08, 0.78);
-pub const FROSTED_BLUR: f32 = 24.0;
 
 pub const INSET: f32 = 12.0;
 /// The sidebar open, and folded down to its icons.
@@ -84,7 +81,6 @@ pub const GUTTER: f32 = 28.0;
 pub const TITLE_HEIGHT: f32 = 52.0;
 pub const CONTENT_RIGHT: f32 = 32.0;
 /// The player panel right of the page.
-pub const PLAYER_WIDTH: f32 = 320.0;
 /// The round search button at the page's bottom right.
 pub const FAB: f32 = 48.0;
 
