@@ -69,6 +69,8 @@ pub fn set_accent(name: &str) {
     ACCENT_INDEX.store(index, Ordering::Relaxed);
 }
 /// Cover placeholder while the image downloads.
+/// Swift `secondarySystemBackground` in dark mode: Keep Listening's card.
+pub const CARD: Color = rgb(0x1C, 0x1C, 0x1E);
 pub const PLACEHOLDER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.06);
 /// Dark tint over the glass, so white text on it keeps its contrast.
 pub const GLASS_TINT: Color = Color::from_rgba(0.08, 0.08, 0.09, 0.55);

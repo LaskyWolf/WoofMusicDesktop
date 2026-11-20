@@ -6,7 +6,7 @@ use std::sync::Arc;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{
-    Space, button, column, container, image, row, scrollable, stack, svg, text, text_input,
+    Space, Stack, button, column, container, image, row, scrollable, stack, svg, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians,
@@ -86,6 +86,7 @@ pub fn section_items<'a>(
     playing: Option<&str>,
 ) -> Element<'a, Message> {
     let songs = songs_of(items);
+    let lift = lifts(items);
     let items = items.iter().take(limit);
     let songs_only = items.clone().all(|item| matches!(item, YTItem::Song(_)));
     let is_playing = |item: &YTItem| playing.is_some() && item.video_id() == playing;
@@ -99,7 +100,7 @@ pub fn section_items<'a>(
         .into()
     } else {
         iced::widget::Row::with_children(
-            items.map(|item| tile(covers, item, subtitle(item), &songs, is_playing(item))),
+            items.map(|item| tile(covers, item, subtitle(item), &songs, is_playing(item), lift)),
         )
         .spacing(20)
         .wrap()
@@ -120,6 +121,7 @@ pub fn shelf<'a>(
 ) -> Element<'a, Message> {
     let songs = songs_of(items);
     let is_playing = |item: &YTItem| playing.is_some() && item.video_id() == playing;
+    let lift = lifts(items);
     let content: Element<'a, Message> = if rows {
         iced::widget::Row::with_children(items.chunks(4).map(|column| {
             iced::widget::Column::with_children(
@@ -136,14 +138,24 @@ pub fn shelf<'a>(
         iced::widget::Row::with_children(
             items
                 .iter()
-                .map(|item| tile(covers, item, subtitle(item), &songs, is_playing(item))),
+                .map(|item| tile(covers, item, subtitle(item), &songs, is_playing(item), lift)),
         )
         .spacing(4)
         .align_y(Alignment::Start)
         .into()
     };
-    column![section_title(title), crate::dots::shelf(content),]
+    column![section_title(title), sideways(content)]
         .spacing(14)
+        .into()
+}
+
+/// Content that scrolls sideways, its scrollbar hidden (Swift `showsIndicators: false`).
+pub fn sideways<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    scrollable(content)
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::hidden(),
+        ))
+        .width(Length::Shrink)
         .into()
 }
 
@@ -196,21 +208,37 @@ pub fn open(item: &YTItem, songs: &Arc<Vec<SongItem>>) -> Option<Message> {
 }
 
 /// Album, playlist, artist… tile: cover with title and subtitle below.
+/// `lift` leaves room above the cover for a playlist's layered edges; a row
+/// with a playlist lifts every card, so the covers stay aligned (Swift
+/// `reservesPlaylistLift`).
 pub fn tile<'a>(
     covers: &'a Covers,
     item: &'a YTItem,
     subtitle: String,
     songs: &Arc<Vec<SongItem>>,
     playing: bool,
+    lift: bool,
 ) -> Element<'a, Message> {
     let round = matches!(item, YTItem::Artist(_));
+    let art = cover(
+        covers,
+        item.thumbnail_url(),
+        TILE,
+        if round { TILE / 2.0 } else { CARD_RADIUS },
+    );
+    let art: Element<'a, Message> = if lift {
+        let mut layers = Stack::new().push(Space::new().width(TILE).height(TILE + PLAYLIST_LIFT));
+        if matches!(item, YTItem::Playlist(_)) {
+            layers = layers.push(playlist_edges(TILE, EDGE_STEP, EDGE_INSET, CARD_RADIUS));
+        }
+        layers
+            .push(container(art).padding(Padding::ZERO.top(PLAYLIST_LIFT)))
+            .into()
+    } else {
+        art
+    };
     let content = column![
-        cover(
-            covers,
-            item.thumbnail_url(),
-            TILE,
-            if round { TILE / 2.0 } else { CARD_RADIUS }
-        ),
+        art,
         text(fit(item.title(), TILE, 14.0))
             .size(14)
             .font(theme::weight(Weight::Medium))
@@ -230,6 +258,32 @@ pub fn tile<'a>(
     .width(TILE)
     .clip(true);
     song_menu(item, clickable(content, open(item, songs), 6.0))
+}
+
+/// Swift `PlaylistEdgeMetrics` for a tile's cover.
+const EDGE_STEP: f32 = 4.0;
+const EDGE_INSET: f32 = 12.0;
+const PLAYLIST_LIFT: f32 = 2.0 * EDGE_STEP;
+
+/// A row of these items lifts its tiles for a playlist's edges.
+pub fn lifts(items: &[YTItem]) -> bool {
+    items.iter().any(|item| matches!(item, YTItem::Playlist(_)))
+}
+
+/// Swift `PlaylistEdges`, a playlist's mark: two narrower cards peeking out
+/// `step` apart above a `size` cover, in Swift's dark `systemGray4` and
+/// `systemGray2`. It is `2 * step` taller than the cover, which sits at its bottom.
+pub fn playlist_edges<'a>(size: f32, step: f32, inset: f32, radius: f32) -> iced::widget::Svg<'a> {
+    let height = size + 2.0 * step;
+    let doc = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {height}"><rect x="{back_x}" width="{back_w}" height="{size}" rx="{radius}" fill="#3A3A3C"/><rect x="{inset}" y="{step}" width="{front_w}" height="{size}" rx="{radius}" fill="#636366"/></svg>"##,
+        back_x = 2.0 * inset,
+        back_w = size - 4.0 * inset,
+        front_w = size - 2.0 * inset,
+    );
+    svg(svg::Handle::from_memory(doc.into_bytes()))
+        .width(size)
+        .height(height)
 }
 
 fn downloaded_glyph<'a>(item: &YTItem) -> Element<'a, Message> {

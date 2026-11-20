@@ -88,17 +88,21 @@ fn family_chips<'a>(
 // Play and Save to the card; the cards here are the plain tiles.
 fn new_releases<'a>(covers: &'a Covers, section: &'a ExploreSection) -> Element<'a, Message> {
     let songs = ui::songs_of(&section.items);
-    let cards = iced::widget::Row::with_children(
-        section
-            .items
-            .iter()
-            .map(|item| ui::tile(covers, item, ui::subtitle(item), &songs, false)),
-    )
+    let cards = iced::widget::Row::with_children(section.items.iter().map(|item| {
+        ui::tile(
+            covers,
+            item,
+            ui::subtitle(item),
+            &songs,
+            false,
+            ui::lifts(&section.items),
+        )
+    }))
     .spacing(10);
     container(
         column![
             ui::section_title(section.title.as_str()),
-            crate::dots::shelf(cards),
+            ui::sideways(cards),
         ]
         .spacing(12),
     )

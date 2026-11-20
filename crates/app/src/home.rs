@@ -32,8 +32,26 @@ pub struct Home {
     pub pins: Vec<SongItem>,
     /// Keep Listening is spread out.
     pub spread: bool,
+    /// When Keep Listening last spread or stacked, for its spring.
+    pub spread_at: Option<Instant>,
     /// Episode video id → its show's browse id, for the podcast tiles.
     pub episode_shows: HashMap<String, String>,
+}
+
+impl Home {
+    /// How spread Keep Listening is: 0 stacked, 1 spread, a little past
+    /// either while the spring overshoots.
+    fn spread_amount(&self) -> f32 {
+        let moved = self
+            .spread_at
+            .map_or(1.0, |at| spring(at.elapsed().as_secs_f32()));
+        if self.spread { moved } else { 1.0 - moved }
+    }
+
+    /// Keep Listening's spring is still moving.
+    pub fn spreading(&self) -> bool {
+        self.spread_at.is_some_and(|at| at.elapsed() < SPREAD_TIME)
+    }
 }
 
 impl Default for Home {
@@ -42,6 +60,7 @@ impl Default for Home {
             feed: Load::Loading,
             pins: Vec::new(),
             spread: false,
+            spread_at: None,
             episode_shows: HashMap::new(),
         }
     }
@@ -100,10 +119,7 @@ impl App {
                 })
             }
             Msg::Scrolled(viewport) => {
-                theme::page_scrolled();
-                if let Some(entry) = self.stack.last_mut() {
-                    entry.offset = viewport.absolute_offset().y;
-                }
+                self.page_moved(viewport.absolute_offset().y);
                 let Load::Loaded(feed) = &mut self.home.feed else {
                     return Task::none();
                 };
@@ -123,6 +139,8 @@ impl App {
             }
             Msg::ToggleKeepListening => {
                 self.home.spread = !self.home.spread;
+                // ponytail: a toggle mid-spring restarts it from the other end; carry the spring's position if that jump shows.
+                self.home.spread_at = Some(Instant::now());
                 Task::none()
             }
             Msg::PlayShow(browse_id) => Task::perform(
@@ -202,10 +220,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         Load::Loaded(feed) => feed,
         Load::Loading => {
             let prefs = &app.settings.prefs;
-            return page(placeholders(
+            return page(
+                placeholders(prefs.show_quick_picks.then_some(prefs.quick_picks_size)),
                 true,
-                prefs.show_quick_picks.then_some(prefs.quick_picks_size),
-            ));
+            );
         }
         Load::Failed(error) => return ui::status(Some(error), Message::Retry),
     };
@@ -240,7 +258,12 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                 }
                 HomeSection::KeepListening(items) => {
                     if !has_recap {
-                        sections.push(keep_listening(covers, items, app.home.spread));
+                        sections.push(keep_listening(
+                            covers,
+                            items,
+                            app.home.spread,
+                            app.home.spread_amount(),
+                        ));
                     }
                 }
                 section
@@ -273,34 +296,52 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             sections.push(cards_placeholder(3));
         }
     }
-    if !feed.chips.is_empty() {
-        let chips = Row::with_children(feed.chips.iter().map(|chip| {
-            ui::chip(
-                &chip.title,
-                feed.chip.as_deref() == Some(chip.title.as_str()),
-                Message::Home(Msg::Chip(chip.clone())),
-            )
-        }))
-        .spacing(8);
-        // One line that scrolls sideways, its scrollbar hidden.
-        let chips = scrollable(chips)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(0).scroller_width(0),
-            ))
-            .width(Length::Fill);
-        // Close above the first section, like Swift's chips under the title.
-        let mut top = column![chips].spacing(20);
-        if !sections.is_empty() {
-            top = top.push(sections.remove(0));
-        }
-        sections.insert(0, top.into());
-    }
-    page(sections)
+    page(sections, !feed.chips.is_empty())
 }
 
-/// `ui::scroll_page`, reporting the viewport so the next page loads near the end.
-fn page(sections: Vec<Element<'_, Message>>) -> Element<'_, Message> {
-    scrollable(column(sections).spacing(40).padding(ui::CONTENT_PADDING))
+/// Height of the chips row under Home's title, with its gap below.
+pub(crate) const CHIPS: f32 = CHIP_HEIGHT + 12.0;
+const CHIP_HEIGHT: f32 = 34.0;
+
+/// Home's mood chips, which stay under the title while the page scrolls:
+/// shimmers while Home loads, nothing when it has none.
+pub(crate) fn chips(app: &App) -> Option<Element<'_, Message>> {
+    let row: Element<'_, Message> = match &app.home.feed {
+        Load::Loading => Row::with_children((0..6).map(|_| shimmer(80.0, CHIP_HEIGHT, 17.0)))
+            .spacing(8)
+            .into(),
+        Load::Loaded(feed) if !feed.chips.is_empty() => ui::sideways(
+            Row::with_children(feed.chips.iter().map(|chip| {
+                ui::chip(
+                    &chip.title,
+                    feed.chip.as_deref() == Some(chip.title.as_str()),
+                    Message::Home(Msg::Chip(chip.clone())),
+                )
+            }))
+            .spacing(8),
+        ),
+        _ => return None,
+    };
+    Some(
+        container(row)
+            .padding(Padding {
+                left: ui::CONTENT_PADDING.left,
+                right: ui::CONTENT_PADDING.right,
+                ..Padding::ZERO
+            })
+            .height(CHIPS)
+            .into(),
+    )
+}
+
+/// `ui::scroll_page`, reporting the viewport so the next page loads near the
+/// end; `chips` leaves room at the top for the chips row.
+fn page(sections: Vec<Element<'_, Message>>, chips: bool) -> Element<'_, Message> {
+    let mut padding = ui::CONTENT_PADDING;
+    if chips {
+        padding.top += CHIPS;
+    }
+    scrollable(column(sections).spacing(40).padding(padding))
         .id(ui::PAGE_SCROLL)
         .on_scroll(|viewport| Message::Home(Msg::Scrolled(viewport)))
         .direction(theme::scrollbar())
@@ -376,10 +417,8 @@ fn quick_picks<'a>(
         column![
             ui::section_title("Quick Picks"),
             // Pages side by side, as close as the cards inside them, centred.
-            container(crate::dots::shelf(
-                Row::with_children(pages).spacing(PICK_GAP)
-            ))
-            .center_x(Length::Fill),
+            container(ui::sideways(Row::with_children(pages).spacing(PICK_GAP)))
+                .center_x(Length::Fill),
         ]
         .spacing(14)
         .into(),
@@ -475,17 +514,45 @@ fn art<'a>(
 // MARK: - Keep Listening
 
 const KEEP_COVER: f32 = 60.0;
+const KEEP_RADIUS: f32 = 10.0;
+const KEEP_PADDING: f32 = 12.0;
+/// Room for the tilted covers' corners inside the scroll area.
+const TILT_ROOM: f32 = 4.0;
 const STACKED_STEP: f32 = 24.0;
 const SPREAD_STEP: f32 = 66.0;
 const STACKED_LIMIT: usize = 8;
 const TILT_DEGREES: f32 = 5.0;
+/// How far each layered edge peeks out above a playlist cover.
+const KEEP_EDGE_STEP: f32 = 3.0;
+/// Room above every cover for a playlist's two layered edges.
+const KEEP_LIFT: f32 = 2.0 * KEEP_EDGE_STEP;
+/// Swift `.spring(duration: 0.45, bounce: 0.25)`.
+const SPRING_DURATION: f32 = 0.45;
+const SPRING_BOUNCE: f32 = 0.25;
+/// The spring has settled by then.
+const SPREAD_TIME: Duration = Duration::from_secs(1);
+
+/// SwiftUI's `spring(duration:bounce:)` going from 0 to 1, `t` seconds in:
+/// stiffness (2π / duration)², damped to `1 - bounce` of critical.
+fn spring(t: f32) -> f32 {
+    if t >= SPREAD_TIME.as_secs_f32() {
+        return 1.0;
+    }
+    let omega = std::f32::consts::TAU / SPRING_DURATION;
+    let zeta = 1.0 - SPRING_BOUNCE;
+    let damped = omega * (1.0 - zeta * zeta).sqrt();
+    let decay = (-zeta * omega * t).exp();
+    1.0 - decay * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
+}
 
 /// Keep Listening as one card: the title on top, covers fanned in a stack
-/// below it, spread out on click.
+/// below it, spread out on click. `amount` runs from 0 (stacked) to 1
+/// (spread) while the spring moves; `spread` is where it's going.
 fn keep_listening<'a>(
     covers: &'a Covers,
     items: &'a [YTItem],
     spread: bool,
+    amount: f32,
 ) -> Element<'a, Message> {
     let toggle = Message::Home(Msg::ToggleKeepListening);
     let trailing: Element<'a, Message> = if spread {
@@ -517,46 +584,60 @@ fn keep_listening<'a>(
     .align_y(Alignment::Center)
     .height(28);
 
+    // Stacked, the first eight covers overlap and the rest wait under the
+    // eighth; spread, every cover has its place. The spring moves between them.
+    let stacked = items.len().min(STACKED_LIMIT);
+    let at = |index: usize| {
+        let folded = index.min(stacked.saturating_sub(1)) as f32 * STACKED_STEP;
+        folded + (index as f32 * SPREAD_STEP - folded) * amount
+    };
+    let width = (at(items.len().saturating_sub(1)) + KEEP_COVER).max(KEEP_COVER);
     let songs = ui::songs_of(items);
-    let covers_row: Element<'a, Message> = if spread {
-        let row = Row::with_children(items.iter().map(|item| {
-            let cover = keep_cover(covers, item, 0.0);
+    let mut fan = Stack::new().push(Space::new().width(width).height(KEEP_COVER + KEEP_LIFT));
+    // The first cover on top: pushed last.
+    for (index, item) in items.iter().enumerate().rev() {
+        let opacity = if index < stacked {
+            1.0
+        } else {
+            amount.clamp(0.0, 1.0)
+        };
+        if opacity <= 0.0 {
+            continue;
+        }
+        let sign = if index % 2 == 0 { -1.0 } else { 1.0 };
+        let tilt = (sign * TILT_DEGREES * (1.0 - amount)).to_radians();
+        let mut cover = keep_cover(covers, item, tilt, opacity);
+        if spread {
             let open = ui::clickable(cover, ui::open(item, &songs), 0.0);
-            match item {
+            cover = match item {
                 YTItem::Song(song) => crate::song_menu::on_right_click(open, song, None),
                 _ => open,
-            }
-        }))
-        .spacing(SPREAD_STEP - KEEP_COVER);
-        crate::dots::shelf(container(row).padding([4, 0]))
-    } else {
-        // The first cover on top: pushed last.
-        let mut fan = Stack::new();
-        for (index, item) in items.iter().take(STACKED_LIMIT).enumerate().rev() {
-            let tilt = if index % 2 == 0 {
-                -TILT_DEGREES
-            } else {
-                TILT_DEGREES
             };
-            fan = fan.push(
-                container(keep_cover(covers, item, tilt.to_radians()))
-                    .padding(Padding::ZERO.left(index as f32 * STACKED_STEP)),
-            );
         }
-        container(fan).padding([4, 0]).into()
+        fan = fan.push(container(cover).padding(Padding::ZERO.left(at(index))));
+    }
+    // Edge to edge inside the card, so spread covers scroll under its rounded edge.
+    let fan = container(fan).padding([TILT_ROOM, KEEP_PADDING]);
+    let covers_row: Element<'a, Message> = if spread {
+        ui::sideways(fan)
+    } else {
+        container(fan).width(Length::Fill).clip(true).into()
     };
-    let card = container(column![header, covers_row].spacing(8))
-        .padding(12)
-        .width(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Background::Color(theme::HOVER)),
-            border: Border::default().rounded(18),
-            ..container::Style::default()
-        });
+    let card = container(
+        column![container(header).padding([0.0, KEEP_PADDING]), covers_row]
+            .spacing(8.0 - TILT_ROOM),
+    )
+    .padding(Padding {
+        top: KEEP_PADDING,
+        bottom: KEEP_PADDING - TILT_ROOM,
+        ..Padding::ZERO
+    })
+    .width(Length::Fill)
+    .style(keep_card);
     if spread {
         card.into()
     } else {
-        // Folded, the whole card spreads it.
+        // Stacked, the whole card spreads it.
         button(card)
             .padding(0)
             .on_press(toggle)
@@ -575,14 +656,79 @@ fn keep_listening<'a>(
     }
 }
 
-/// Artists are round, everything else a rounded square.
-fn keep_cover<'a>(covers: &'a Covers, item: &YTItem, tilt: f32) -> Element<'a, Message> {
-    let radius = if matches!(item, YTItem::Artist(_)) {
-        KEEP_COVER / 2.0
-    } else {
-        10.0
+fn keep_card(_: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(theme::CARD)),
+        border: Border::default().rounded(18),
+        ..container::Style::default()
+    }
+}
+
+/// One Keep Listening cover, `tilt` radians turned: artists round, playlists
+/// with their two layered edges above, every cover ringed in the card's
+/// colour so overlapping covers stay apart.
+fn keep_cover<'a>(
+    covers: &'a Covers,
+    item: &YTItem,
+    tilt: f32,
+    opacity: f32,
+) -> Element<'a, Message> {
+    let round = matches!(item, YTItem::Artist(_));
+    let radius = if round { KEEP_COVER / 2.0 } else { KEEP_RADIUS };
+    let art: Element<'a, Message> = match item.thumbnail_url().and_then(|url| covers.get(url)) {
+        Some(handle) => image(handle.clone())
+            .width(KEEP_COVER)
+            .height(KEEP_COVER)
+            .content_fit(ContentFit::Cover)
+            .border_radius(radius)
+            .rotation(Radians(tilt))
+            .opacity(opacity)
+            .into(),
+        None => block(KEEP_COVER, KEEP_COVER, radius, theme::PLACEHOLDER),
     };
-    art(covers, item.thumbnail_url(), KEEP_COVER, radius, tilt, true)
+    let ring = svg(svg::Handle::from_memory(ring(KEEP_COVER, radius, round)))
+        .width(KEEP_COVER)
+        .height(KEEP_COVER)
+        .rotation(Radians(tilt))
+        .opacity(opacity);
+    let mut layers = Stack::new().push(
+        Space::new()
+            .width(KEEP_COVER)
+            .height(KEEP_COVER + KEEP_LIFT),
+    );
+    if matches!(item, YTItem::Playlist(_)) {
+        layers = layers.push(
+            ui::playlist_edges(KEEP_COVER, KEEP_EDGE_STEP, 6.0, KEEP_RADIUS - 2.0)
+                .rotation(Radians(tilt))
+                .opacity(opacity),
+        );
+    }
+    layers
+        .push(container(stack![art, ring]).padding(Padding::ZERO.top(KEEP_LIFT)))
+        .into()
+}
+
+/// Swift `strokeBorder(cardColor, lineWidth: 2)`: a 2 px ring inside a cover's edge.
+fn ring(size: f32, radius: f32, round: bool) -> Vec<u8> {
+    let [r, g, b, _] = theme::CARD.into_rgba8();
+    let colour = format!("#{r:02X}{g:02X}{b:02X}");
+    let shape = if round {
+        format!(
+            r#"<circle cx="{c}" cy="{c}" r="{rr}""#,
+            c = size / 2.0,
+            rr = size / 2.0 - 1.0
+        )
+    } else {
+        format!(
+            r#"<rect x="1" y="1" width="{w}" height="{w}" rx="{rx}""#,
+            w = size - 2.0,
+            rx = radius - 1.0
+        )
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">{shape} fill="none" stroke="{colour}" stroke-width="2"/></svg>"#
+    )
+    .into_bytes()
 }
 
 // MARK: - Podcast shelves
@@ -600,7 +746,14 @@ fn podcasts<'a>(app: &'a App, section: &'a HomeSection) -> Element<'a, Message> 
     let songs = ui::songs_of(section.items());
     let cards = section.items().iter().take(10).map(|item| match item {
         YTItem::Podcast(podcast) => dial(app, podcast),
-        item => ui::tile(&app.covers, item, ui::subtitle(item), &songs, false),
+        item => ui::tile(
+            &app.covers,
+            item,
+            ui::subtitle(item),
+            &songs,
+            false,
+            ui::lifts(section.items()),
+        ),
     });
     column![
         ui::section_title(section.display_title()),
@@ -831,15 +984,8 @@ fn shimmer<'a>(width: f32, height: f32, radius: f32) -> Element<'a, Message> {
 
 /// Home before the first page: chips, Keep Listening, Quick Picks, then card
 /// and song shelves, in the order `HomeViewModel` sorts sections.
-fn placeholders<'a>(chips: bool, quick_picks: Option<QuickPicksSize>) -> Vec<Element<'a, Message>> {
+fn placeholders<'a>(quick_picks: Option<QuickPicksSize>) -> Vec<Element<'a, Message>> {
     let mut sections = Vec::new();
-    if chips {
-        sections.push(
-            Row::with_children((0..6).map(|_| shimmer(80.0, 34.0, 17.0)))
-                .spacing(8)
-                .into(),
-        );
-    }
     // Keep Listening folded: the title, then the tilted covers' places.
     let mut fan = Stack::new();
     for index in (0..6).rev() {
@@ -852,11 +998,7 @@ fn placeholders<'a>(chips: bool, quick_picks: Option<QuickPicksSize>) -> Vec<Ele
         container(column![shimmer(140.0, 22.0, 6.0), container(fan).padding([4, 0])].spacing(10))
             .padding(12)
             .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::HOVER)),
-                border: Border::default().rounded(18),
-                ..container::Style::default()
-            })
+            .style(keep_card)
             .into(),
     );
     if let Some(size) = quick_picks {
@@ -892,7 +1034,7 @@ fn placeholders<'a>(chips: bool, quick_picks: Option<QuickPicksSize>) -> Vec<Ele
 /// A mood chip's feed: no local sections; the Podcasts chip has dial tiles.
 fn chip_placeholders<'a>(podcasts: bool) -> Vec<Element<'a, Message>> {
     if !podcasts {
-        return placeholders(false, None).split_off(1);
+        return placeholders(None).split_off(1);
     }
     (0..3)
         .map(|_| {
@@ -940,7 +1082,19 @@ pub mod icons {
 
 #[cfg(test)]
 mod tests {
-    use super::{PICK, PICK_GAP, pick_side};
+    use super::{PICK, PICK_GAP, SPREAD_TIME, pick_side, spring};
+
+    #[test]
+    fn keep_listening_springs_with_a_small_bounce() {
+        assert_eq!(spring(0.0), 0.0);
+        let peak = (1..100)
+            .map(|ms| spring(ms as f32 / 100.0))
+            .fold(0.0, f32::max);
+        // Swift's 0.25 bounce overshoots a little, then settles.
+        assert!(peak > 1.0 && peak < 1.1, "peak {peak}");
+        assert!((spring(0.9) - 1.0).abs() < 0.001);
+        assert_eq!(spring(SPREAD_TIME.as_secs_f32()), 1.0);
+    }
 
     /// The columns that fit fill the page edge to edge.
     #[test]

@@ -8,7 +8,6 @@ mod comments;
 mod corners;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
-mod dots;
 mod downloads;
 mod equalizer;
 mod fade;
@@ -1013,10 +1012,7 @@ impl App {
                 Task::batch([self.enter(), scroll_page_to(offset)])
             }
             Message::PageScrolled(offset) => {
-                theme::page_scrolled();
-                if let Some(entry) = self.stack.last_mut() {
-                    entry.offset = offset;
-                }
+                self.page_moved(offset);
                 Task::none()
             }
             Message::SignIn => {
@@ -2623,10 +2619,11 @@ impl App {
         subscriptions.push(self.lyrics_extras.subscription(self.showing_lyrics()));
         subscriptions.push(self.profile.subscription());
         subscriptions.push(self.skip.subscription());
-        // Frames while the player grows, the sidebar folds, search opens or
-        // the page's scrollbar fades.
+        // Frames while the player grows, the sidebar folds, search opens,
+        // the page's scrollbar fades or Keep Listening springs.
         if self.morph().is_some()
             || theme::page_scrollbar() > 0.0
+            || self.home.spreading()
             || self.folding().is_some()
             || self
                 .search_open
@@ -2688,6 +2685,11 @@ impl App {
             .is_none()
             .then(|| self.route().title())
             .flatten();
+        // Home's chips stay under its title.
+        let chips = (now_playing.is_none() && *self.route() == Route::Home)
+            .then(|| home::chips(self))
+            .flatten();
+        let chips_height = if chips.is_some() { home::CHIPS } else { 0.0 };
         let page = match (now_playing, title) {
             (Some(_), _) => page,
             (None, title) => {
@@ -2699,7 +2701,7 @@ impl App {
                 let scrolled = self.stack.last().map_or(0.0, |entry| entry.offset) > 0.0;
                 let mut area = stack![page];
                 if scrolled {
-                    area = area.push(fade::layer(theme::TITLE_HEIGHT));
+                    area = area.push(fade::layer(theme::TITLE_HEIGHT + chips_height));
                 }
                 container(area)
                     .padding(Padding {
@@ -2711,10 +2713,13 @@ impl App {
         };
         let mut main = stack![page];
         if let Some(title) = title {
-            main = main.push(column![
-                Space::new().height(title_bar::HEIGHT),
-                self.page_title(title)
-            ]);
+            main = main.push(
+                column![
+                    Space::new().height(title_bar::HEIGHT),
+                    self.page_title(title)
+                ]
+                .extend(chips),
+            );
         }
         if now_playing.is_none() {
             main = main
@@ -3101,6 +3106,17 @@ impl App {
 
     /// Width of a page's content: between the sidebar and the player panel,
     /// inside the page's padding.
+    /// The page reported where it's scrolled. It also reports when only its
+    /// content changed size, so the scrollbar shows only when it really moved.
+    pub(crate) fn page_moved(&mut self, offset: f32) {
+        if let Some(entry) = self.stack.last_mut()
+            && entry.offset != offset
+        {
+            entry.offset = offset;
+            theme::page_scrolled();
+        }
+    }
+
     pub(crate) fn page_width(&self) -> f32 {
         self.window.width
             - self.sidebar_edge()
