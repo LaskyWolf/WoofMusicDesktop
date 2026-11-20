@@ -305,6 +305,8 @@ struct App {
     profile_open: Option<Instant>,
     /// When the bar last started growing into the full player, or shrinking back.
     morph: Option<Instant>,
+    /// When the sidebar last started folding or unfolding.
+    fold: Option<Instant>,
     maximized: bool,
     /// Never empty: the last entry is the page on screen.
     stack: Vec<Entry>,
@@ -603,6 +605,7 @@ impl App {
             switching: false,
             profile_open: None,
             morph: None,
+            fold: None,
             services: services.clone(),
             maximized: false,
             stack,
@@ -940,6 +943,7 @@ impl App {
             }
             Message::FoldSidebar => {
                 self.defaults.sidebar_folded = !self.defaults.sidebar_folded;
+                self.fold = Some(Instant::now());
                 self.save_defaults()
             }
             Message::ToggleProfile => {
@@ -1721,6 +1725,25 @@ impl App {
 
     /// How far the bar has grown into the full player (0 the bar, 1 the
     /// player), while it grows or shrinks.
+    /// How far the sidebar has slid to its new width, eased; `None` once there.
+    fn folding(&self) -> Option<f32> {
+        let progress = self.fold?.elapsed().as_secs_f32() / FOLD.as_secs_f32();
+        (progress < 1.0).then(|| 1.0 - (1.0 - progress).powi(3))
+    }
+
+    /// Window x where the area right of the sidebar begins, while it slides too.
+    pub(crate) fn sidebar_edge(&self) -> f32 {
+        let folded = self.defaults.sidebar_folded;
+        let to = theme::sidebar_edge(folded);
+        match self.folding() {
+            Some(t) => {
+                let from = theme::sidebar_edge(!folded);
+                from + (to - from) * t
+            }
+            None => to,
+        }
+    }
+
     fn morph(&self) -> Option<f32> {
         let progress = self.morph?.elapsed().as_secs_f32() / MORPH.as_secs_f32();
         (progress < 1.0).then(|| {
@@ -2594,6 +2617,7 @@ impl App {
             .profile_open
             .is_some_and(|opened| opened.elapsed() < shell::POP)
             || self.morph().is_some()
+            || self.folding().is_some()
         {
             subscriptions.push(window::frames().map(Message::LooksFrame));
         }
@@ -2628,7 +2652,7 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let edge = theme::sidebar_edge(self.defaults.sidebar_folded);
+        let edge = self.sidebar_edge();
         let morph = self.morph();
         // The full player, once the bar has grown into it.
         let now_playing = self
@@ -2716,7 +2740,7 @@ impl App {
                 Instant::now(),
                 &looks::Scene {
                     window: self.window,
-                    left: theme::sidebar_edge(self.defaults.sidebar_folded) + theme::GUTTER,
+                    left: self.sidebar_edge() + theme::GUTTER,
                     covers: &self.covers,
                     sleep_left: self.sleep.left(Instant::now()),
                 },
@@ -3346,7 +3370,7 @@ impl App {
 
     /// The bar never slides under the sidebar, which sits above it.
     fn bar_min_left(&self) -> f32 {
-        theme::sidebar_edge(self.defaults.sidebar_folded) + theme::INSET
+        self.sidebar_edge() + theme::INSET
     }
 
     /// The player bar at the bottom, centred on the window where the sidebar allows.
@@ -3369,6 +3393,8 @@ const MINI_WIDTH: f32 = 680.0;
 const PLAY_SIZE: f32 = 56.0;
 /// How long the bar takes to grow into the full player, and back.
 const MORPH: Duration = Duration::from_millis(420);
+/// How long the sidebar takes to fold or unfold.
+const FOLD: Duration = Duration::from_millis(220);
 const MINI_RADIUS: f32 = 20.0;
 
 /// Keys that act anywhere, unless a text field took them: Space plays or
@@ -3660,6 +3686,7 @@ mod tests {
             switching: false,
             profile_open: None,
             morph: None,
+            fold: None,
             settings: settings::State::new(&services),
             lyrics_extras: lyrics::State::new(&services),
             services,

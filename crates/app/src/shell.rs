@@ -53,7 +53,9 @@ impl App {
     /// The sidebar under the top bar: Home and Explore, then the library,
     /// then Settings. Folded, it keeps the icons and the covers.
     pub(crate) fn sidebar(&self) -> Element<'_, Message> {
-        let folded = self.defaults.sidebar_folded;
+        // While sliding, the open layout shows, cut to the sidebar's width.
+        let sliding = self.folding().is_some();
+        let folded = self.defaults.sidebar_folded && !sliding;
         let root = &self.stack[0].route;
         let nav = |glyph, label, route: Route| {
             nav_item(glyph, label, *root == route, folded, Message::Tab(route))
@@ -84,14 +86,21 @@ impl App {
         ]
         .spacing(2)
         .padding(10);
+        let content: Element<'_, Message> = if sliding {
+            // ponytail: a sideways scroll area lets the open layout keep its
+            // width inside a narrower panel; it only lives for the slide.
+            scrollable(content.width(theme::SIDEBAR_WIDTH))
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .into()
+        } else {
+            content.into()
+        };
         let panel = ui::glass_panel(
             1,
             22.0,
-            Length::Fixed(if folded {
-                theme::SIDEBAR_FOLDED
-            } else {
-                theme::SIDEBAR_WIDTH
-            }),
+            Length::Fixed(self.sidebar_edge() - theme::INSET),
             Length::Fill,
             content,
         );
@@ -255,7 +264,6 @@ impl App {
     /// buttons. The empty parts move the window.
     /// `back` names the page Back returns to.
     pub(crate) fn top_bar(&self, back: Option<&'static str>) -> Element<'_, Message> {
-        let folded = self.defaults.sidebar_folded;
         let drag = |content: Element<'static, title_bar::Message>| {
             title_bar::drag_area(content).map(Message::TitleBar)
         };
@@ -276,7 +284,7 @@ impl App {
                     left: theme::INSET + 8.0,
                     ..Padding::ZERO
                 })
-                .width(theme::sidebar_edge(folded).max(BRAND_FOLDED))
+                .width(self.sidebar_edge().max(BRAND_FOLDED))
                 .center_y(title_bar::HEIGHT)
                 .into(),
         );
@@ -452,8 +460,8 @@ impl App {
             &self.profiles,
             self.changing_account(),
         );
-        // It opens where the badge is and takes the badge in: its top-right
-        // corner stays on the badge's, which shows again inside it.
+        // It opens where the badge is and covers it: its top-right corner
+        // stays on the badge's.
         let top = (title_bar::HEIGHT - CONTROL) / 2.0;
         let full = (self.window.height - top - theme::PLAYER_HEIGHT - 3.0 * theme::INSET)
             .clamp(240.0, 800.0);
@@ -465,20 +473,11 @@ impl App {
         let radius = (CONTROL / 2.0 + (22.0 - CONTROL / 2.0) * t).min(height / 2.0);
         // The body keeps its full size and is uncovered as the glass grows.
         let content = container(
-            column![
-                container(self.profile_badge()).align_right(Length::Fill),
-                scrollable(container(body).padding(Padding {
-                    top: 8.0,
-                    right: 24.0,
-                    bottom: 24.0,
-                    left: 24.0,
-                }))
+            scrollable(container(body).padding(24))
                 .direction(theme::scrollbar())
                 .style(theme::scroll_style)
-                .height(Length::Fill),
-            ]
-            .width(PROFILE_WIDTH)
-            .height(full),
+                .width(PROFILE_WIDTH)
+                .height(full),
         )
         .width(Length::Fill)
         .height(Length::Fill)

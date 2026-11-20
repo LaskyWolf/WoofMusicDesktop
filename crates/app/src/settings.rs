@@ -443,8 +443,13 @@ impl State {
                 crate::Message::Settings(Message::Tab(tab)),
             )
         }))
-        .spacing(8)
-        .wrap();
+        .spacing(8);
+        // One line that scrolls sideways, as Home's chips.
+        let tabs = iced::widget::scrollable(tabs)
+            .direction(iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::hidden(),
+            ))
+            .width(Length::Fill);
         let body = match self.tab {
             Tab::Appearance => self.appearance(),
             Tab::Player => self.player(transitions, skip_non_music),

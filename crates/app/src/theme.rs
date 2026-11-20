@@ -11,6 +11,9 @@ pub const TEXT: Color = Color::WHITE;
 pub const SECONDARY: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.70);
 pub const HOVER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 pub const PRESSED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
+/// A text field's fill: solid, so what's behind glass doesn't show through
+/// the text.
+pub const FIELD: Color = rgb(0x1E, 0x1E, 0x22);
 /// Orange: a download run that finished with failures.
 pub const WARNING: Color = rgb(0xFF, 0x95, 0x00);
 pub const CLOSE: Color = rgb(0xE5, 0x48, 0x4D);

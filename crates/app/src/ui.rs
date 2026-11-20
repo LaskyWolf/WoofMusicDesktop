@@ -635,7 +635,7 @@ pub fn accent_button<'a>(
 /// A text field on the dark glass: teal outline while focused.
 pub fn field_style(_: &iced::Theme, status: text_input::Status) -> text_input::Style {
     text_input::Style {
-        background: Background::Color(theme::HOVER),
+        background: Background::Color(theme::FIELD),
         border: Border::default().rounded(14).width(1).color(match status {
             text_input::Status::Focused { .. } => Color {
                 a: 0.6,

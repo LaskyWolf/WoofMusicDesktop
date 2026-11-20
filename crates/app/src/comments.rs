@@ -545,7 +545,7 @@ impl Comments {
             .padding([10, 14])
             .size(14)
             .style(|_, _| text_input::Style {
-                background: Background::Color(theme::HOVER),
+                background: Background::Color(theme::FIELD),
                 border: Border::default().rounded(18),
                 icon: theme::SECONDARY,
                 placeholder: theme::SECONDARY,

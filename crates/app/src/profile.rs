@@ -544,10 +544,16 @@ impl Profile {
         let badges = column![
             ui::section_title("Badges"),
             Space::new().height(16),
-            iced::widget::Row::with_children(tiles)
-                .spacing(8)
-                .wrap()
-                .vertical_spacing(20),
+            // iced centres the lines against the widest one; the container
+            // centres the block.
+            container(
+                iced::widget::Row::with_children(tiles)
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(20)
+                    .align_x(Alignment::Center)
+            )
+            .center_x(Length::Fill),
             Space::new().height(12),
             settings::caption("Badges come from what this account played on this computer."),
         ];

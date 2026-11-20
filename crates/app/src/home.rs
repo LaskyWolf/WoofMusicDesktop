@@ -354,16 +354,8 @@ fn quick_picks<'a>(
     Some(
         column![
             ui::section_title("Quick Picks"),
-            // Pages sit as close as the cards inside them. iced centres the
-            // lines against the widest one; the container centres the block.
-            container(
-                Row::with_children(pages)
-                    .spacing(8)
-                    .wrap()
-                    .vertical_spacing(8)
-                    .align_x(Alignment::Center)
-            )
-            .center_x(Length::Fill),
+            // Pages side by side, as close as the cards inside them.
+            crate::dots::shelf(Row::with_children(pages).spacing(8)),
         ]
         .spacing(14)
         .into(),
