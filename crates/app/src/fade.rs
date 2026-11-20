@@ -149,7 +149,7 @@ impl shader::Primitive for Primitive {
     ) {
         let scale = viewport.scale_factor();
         let size = viewport.physical_size();
-        let (from, to) = theme::PALETTES[4];
+        let (from, to) = theme::wash();
         let encode = |color: iced::Color| {
             if pipeline.srgb {
                 color.into_linear()

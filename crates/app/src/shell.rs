@@ -268,11 +268,9 @@ impl App {
             title_bar::drag_area(content).map(Message::TitleBar)
         };
         let brand = row![
-            svg(svg::Handle::from_memory(
-                include_bytes!("../assets/woofmusic.svg").as_slice()
-            ))
-            .width(LOGO)
-            .height(LOGO),
+            svg(svg::Handle::from_memory(logo()))
+                .width(LOGO)
+                .height(LOGO),
             text("WoofMusic").size(18).font(theme::weight(Weight::Bold)),
         ]
         .spacing(10)
@@ -292,46 +290,28 @@ impl App {
             Some(label) => back_button(label),
             None => Space::new().into(),
         };
-        let field = text_input("Search songs, artists, albums", &self.search.query)
-            .id(search::INPUT)
-            .on_input(Message::SearchFor)
-            .on_submit(Message::Search(search::Msg::Submit))
-            .size(14)
-            .padding(Padding {
-                top: 8.0,
-                bottom: 8.0,
-                left: 38.0,
-                right: 14.0,
-            })
-            .style(ui::field_style);
-        let glyph = container(
-            ui::icon(search::icons::SEARCH, 16.0).style(|_, _| svg::Style {
-                color: Some(theme::SECONDARY),
-            }),
-        )
-        .padding(Padding {
-            left: 14.0,
-            ..Padding::ZERO
-        })
-        .center_y(Length::Fill);
-        let mut search = row![stack![field, glyph].height(CONTROL)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-        if *self.route() == Route::Search {
-            search = search.push(search::incognito_button(self.settings.prefs.is_incognito));
-        }
-        // Narrows with the window, so the buttons on the right always fit.
-        let search = container(search)
-            .width(Length::FillPortion(6))
-            .max_width(SEARCH_WIDTH);
-        let space = || {
-            drag(
-                Space::new()
-                    .width(Length::Fill)
-                    .height(title_bar::HEIGHT)
-                    .into(),
-            )
-        };
+        let space = drag(
+            Space::new()
+                .width(Length::Fill)
+                .height(title_bar::HEIGHT)
+                .into(),
+        );
+        row![
+            brand,
+            Space::new().width(theme::GUTTER - 6.0),
+            back,
+            space,
+            title_bar::buttons(self.maximized).map(Message::TitleBar),
+            Space::new().width(10),
+        ]
+        .height(title_bar::HEIGHT)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// New Releases, History and the account at the right end of the
+    /// page's title row.
+    pub(crate) fn account_row(&self) -> Element<'_, Message> {
         let unseen = self.feeds.unseen();
         let bell = stack![icon_button(
             icons::BELL,
@@ -353,31 +333,117 @@ impl App {
         } else {
             bell
         };
-        row![
-            brand,
-            Space::new().width(theme::GUTTER - 6.0),
-            back,
-            space(),
-            search,
-            space(),
-            row![
-                bell,
-                icon_button(
-                    search::icons::HISTORY,
-                    Message::Tab(Route::History),
-                    "History"
-                ),
-                self.profile_badge(),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-            Space::new().width(10),
-            title_bar::buttons(self.maximized).map(Message::TitleBar),
-            Space::new().width(10),
+        let buttons = row![
+            bell,
+            icon_button(
+                search::icons::HISTORY,
+                Message::Tab(Route::History),
+                "History"
+            ),
         ]
-        .height(title_bar::HEIGHT)
-        .align_y(Alignment::Center)
+        .spacing(4)
+        .align_y(Alignment::Center);
+        container(
+            row![buttons, self.profile_badge()]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        )
+        .padding(Padding {
+            right: theme::CONTENT_RIGHT,
+            ..Padding::ZERO
+        })
+        .align_right(Length::Fill)
+        .center_y(theme::TITLE_HEIGHT)
         .into()
+    }
+
+    /// Search: a round button at the page's bottom right that grows into
+    /// the field, and shrinks back when closed or away from Search.
+    pub(crate) fn search_fab(&self) -> Element<'_, Message> {
+        const RADIUS: f32 = theme::FAB / 2.0;
+        let Some(opened) = self.search_open else {
+            let fab = button(
+                container(
+                    ui::icon(search::icons::SEARCH, 20.0).style(|_, _| svg::Style {
+                        color: Some(theme::BACKGROUND),
+                    }),
+                )
+                .center(theme::FAB),
+            )
+            .padding(0)
+            .on_press(Message::OpenSearch)
+            .style(|_, status| button::Style {
+                background: Some(Background::Color(match status {
+                    button::Status::Hovered | button::Status::Pressed => theme::accent_hover(),
+                    _ => theme::accent(),
+                })),
+                border: Border::default().rounded(RADIUS),
+                ..button::Style::default()
+            });
+            return place(crate::downloads::hint(fab, "Search".to_owned()));
+        };
+        // Ease out from the button's width to the field's.
+        let t = (opened.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
+        let t = 1.0 - (1.0 - t).powi(3);
+        let room = self.window.width
+            - self.sidebar_edge()
+            - theme::PLAYER_WIDTH
+            - theme::INSET
+            - 2.0 * theme::CONTENT_RIGHT;
+        let wide = SEARCH_WIDTH.min(room).max(theme::FAB);
+        let width = theme::FAB + (wide - theme::FAB) * t;
+        let field = text_input("Search songs, artists, albums", &self.search.query)
+            .id(search::INPUT)
+            .on_input(Message::SearchFor)
+            .on_submit(Message::Search(search::Msg::Submit))
+            .size(14)
+            .padding(Padding {
+                top: 14.0,
+                bottom: 14.0,
+                left: 42.0,
+                right: 44.0,
+            })
+            .style(|theme, status| {
+                let mut style = ui::field_style(theme, status);
+                style.border.radius = RADIUS.into();
+                style
+            });
+        let glyph = container(
+            ui::icon(search::icons::SEARCH, 16.0).style(|_, _| svg::Style {
+                color: Some(theme::SECONDARY),
+            }),
+        )
+        .padding(Padding {
+            left: 16.0,
+            ..Padding::ZERO
+        })
+        .center_y(Length::Fill);
+        let close = container(icon_button(
+            crate::title_bar::icons::CLOSE,
+            Message::CloseSearch,
+            "Close Search",
+        ))
+        .padding(Padding {
+            right: 6.0,
+            ..Padding::ZERO
+        })
+        .align_right(Length::Fill)
+        .center_y(Length::Fill);
+        let mut bar = row![
+            container(stack![field, glyph, close])
+                .width(width)
+                .height(theme::FAB)
+                .clip(true)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if *self.route() == Route::Search {
+            bar = row![search::incognito_button(self.settings.prefs.is_incognito)]
+                .push(bar)
+                .spacing(8)
+                .align_y(Alignment::Center);
+        }
+        place(bar.into())
     }
 
     /// The account's photo and name in a glass capsule, or a person glyph
@@ -461,10 +527,9 @@ impl App {
             self.changing_account(),
         );
         // It opens where the badge is and covers it: its top-right corner
-        // stays on the badge's.
-        let top = (title_bar::HEIGHT - CONTROL) / 2.0;
-        let full = (self.window.height - top - theme::PLAYER_HEIGHT - 3.0 * theme::INSET)
-            .clamp(240.0, 800.0);
+        // stays on the badge's, at the right end of the title row.
+        let top = title_bar::HEIGHT + (theme::TITLE_HEIGHT - CONTROL) / 2.0;
+        let full = (self.window.height - top - 2.0 * theme::INSET).clamp(240.0, 800.0);
         // Ease out from the badge's size to the popup's.
         let t = (opened.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
         let t = 1.0 - (1.0 - t).powi(3);
@@ -498,7 +563,7 @@ impl App {
                     .padding(Padding {
                         // Its right edge at the badge's.
                         top,
-                        right: title_bar::BUTTONS_WIDTH + 20.0,
+                        right: theme::PLAYER_WIDTH + theme::INSET + theme::CONTENT_RIGHT,
                         ..Padding::ZERO
                     })
                     .align_right(Length::Fill)
@@ -760,6 +825,27 @@ fn plus_chip<'a>() -> Element<'a, Message> {
 }
 
 /// A round glyph button with a tooltip.
+/// `content` at the page's bottom right.
+fn place(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content)
+        .padding(Padding {
+            right: theme::CONTENT_RIGHT,
+            bottom: theme::INSET,
+            ..Padding::ZERO
+        })
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill)
+        .into()
+}
+
+/// The app icon with its note in the accent.
+fn logo() -> Vec<u8> {
+    let [r, g, b, _] = theme::accent().into_rgba8();
+    String::from_utf8_lossy(include_bytes!("../assets/woofmusic.svg"))
+        .replace("#007AFF", &format!("#{r:02X}{g:02X}{b:02X}"))
+        .into_bytes()
+}
+
 /// A glass capsule with a chevron and the page it returns to, as iOS's.
 fn back_button<'a>(label: &'static str) -> Element<'a, Message> {
     let button = button(

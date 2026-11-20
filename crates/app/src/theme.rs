@@ -44,6 +44,16 @@ pub fn accent() -> Color {
     ACCENTS[ACCENT_INDEX.load(Ordering::Relaxed)].1
 }
 
+/// The background wash's two colours: the accent deepened, then lightened.
+pub fn wash() -> (Color, Color) {
+    let c = accent();
+    let toward = |target: f32, amount: f32| {
+        let mix = |v: f32| v + (target - v) * amount;
+        Color::from_rgb(mix(c.r), mix(c.g), mix(c.b))
+    };
+    (toward(0.0, 0.25), toward(1.0, 0.35))
+}
+
 /// The accent a little lighter, under the pointer.
 pub fn accent_hover() -> Color {
     let c = accent();
@@ -73,7 +83,10 @@ pub const GUTTER: f32 = 28.0;
 /// Height of a top-level page's title, under the top bar.
 pub const TITLE_HEIGHT: f32 = 52.0;
 pub const CONTENT_RIGHT: f32 = 32.0;
-pub const PLAYER_HEIGHT: f32 = 72.0;
+/// The player panel right of the page.
+pub const PLAYER_WIDTH: f32 = 320.0;
+/// The round search button at the page's bottom right.
+pub const FAB: f32 = 48.0;
 
 pub const FONT: Font = Font {
     family: Family::Name("Inter Variable"),

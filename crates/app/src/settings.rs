@@ -515,7 +515,7 @@ impl State {
         sections(vec![
             (
                 "Accent Color",
-                "Applies to buttons, highlights, and selected items.",
+                "Applies to buttons, highlights, the app icon and the background.",
                 group(vec![accents.into()]),
             ),
             (
