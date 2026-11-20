@@ -587,16 +587,8 @@ fn shortcut_card<'a>(
     let fill = Linear::new(Radians(2.4))
         .add_stop(0.0, tint)
         .add_stop(1.0, darker);
-    let card: Element<'a, Message> = if folded {
-        container(ui::icon(glyph, 20.0))
-            .center(ROW_ART)
-            .style(move |_| container::Style {
-                background: Some(Background::Gradient(Gradient::Linear(fill))),
-                border: Border::default().rounded(RADIUS),
-                ..container::Style::default()
-            })
-            .into()
-    } else {
+    // The card's colour, light, glow and tilted glyph at any size.
+    let face = move |width: f32, height: f32| {
         let paint = move |_: &iced::Theme| container::Style {
             background: Some(Background::Gradient(Gradient::Linear(fill))),
             border: Border::default().rounded(RADIUS),
@@ -611,8 +603,8 @@ fn shortcut_card<'a>(
         let light = Linear::new(Radians(std::f32::consts::PI))
             .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.16))
             .add_stop(0.5, Color::TRANSPARENT);
-        let area = || Space::new().width(WIDTH).height(HEIGHT);
-        let mut layers = stack![
+        let area = || Space::new().width(width).height(height);
+        stack![
             container(area()).style(paint),
             container(area()).style(move |_| container::Style {
                 background: Some(Background::Gradient(Gradient::Linear(light))),
@@ -620,11 +612,20 @@ fn shortcut_card<'a>(
                 ..container::Style::default()
             }),
             svg(svg::Handle::from_memory(watermark(
-                glyph, WIDTH, HEIGHT, RADIUS
+                glyph, width, height, RADIUS
             )))
-            .width(WIDTH)
-            .height(HEIGHT),
-        ];
+            .width(width)
+            .height(height)
+            // White by tint: drawn untinted, the faded glyph comes out dark.
+            .style(|_, _| svg::Style {
+                color: Some(Color::WHITE)
+            }),
+        ]
+    };
+    let card: Element<'a, Message> = if folded {
+        face(ROW_ART, ROW_ART).into()
+    } else {
+        let mut layers = face(WIDTH, HEIGHT);
         // Two covers left of the glyph, the second over the first, tilted
         // apart as in Swift's `ShortcutCovers`.
         for (url, tilt, left, top) in urls
@@ -693,18 +694,19 @@ fn shortcut_card<'a>(
     }
 }
 
-/// `glyph` 64 px, white at 30 %, tilted 18° left and pushed past the right
+/// `glyph` a little taller than the card, white at 30 %, tilted 18° left and pushed past the right
 /// edge, inside a `width` × `height` card whose rounded corners cut it off.
 fn watermark(glyph: &[u8], width: f32, height: f32, radius: f32) -> Vec<u8> {
-    const SIZE: f32 = 64.0;
-    let (x, y) = (width - SIZE + 10.0, 2.0);
-    let (cx, cy) = (x + SIZE / 2.0, y + SIZE / 2.0);
+    // 64 px over the 58 px card, pushed 10 px past its right edge.
+    let size = height * 1.1;
+    let (x, y) = (width - size * 0.84, height * 0.03);
+    let (cx, cy) = (x + size / 2.0, y + size / 2.0);
     // The glyph's own document, placed as a nested `<svg>`.
     // Line glyphs drawn heavier, as Swift's `.semibold` symbol.
     let inner = String::from_utf8_lossy(glyph)
         .replacen(
             "<svg ",
-            &format!(r#"<svg x="{x}" y="{y}" width="{SIZE}" height="{SIZE}" "#),
+            &format!(r#"<svg x="{x}" y="{y}" width="{size}" height="{size}" "#),
             1,
         )
         .replace(r#"stroke-width="2""#, r#"stroke-width="3""#);
