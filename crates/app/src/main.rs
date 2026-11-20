@@ -83,7 +83,8 @@ pub(crate) const MAX_ROW_COVERS: usize = 300;
 /// Previous restarts the song instead once it has played this long, in seconds.
 const RESTART_AFTER: f64 = 3.0;
 
-const WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
+/// Tall enough for Home's Quick Picks to show whole above the player bar.
+const WINDOW_SIZE: Size = Size::new(1280.0, 840.0);
 
 pub fn main() -> iced::Result {
     match std::env::args().nth(1).as_deref() {
@@ -2652,7 +2653,6 @@ impl App {
                 self.queue_drag,
             ));
         }
-        main = main.push(self.player_bar());
         if let Some((_, notice)) = &self.notice {
             main = main.push(notice_view(notice));
         }
@@ -2665,7 +2665,8 @@ impl App {
         ]
         .width(Length::Fill)
         .height(Length::Fill)
-        .push(self.top_bar(self.stack.len() > 1 || now_playing.is_some()));
+        .push(self.top_bar(self.stack.len() > 1 || now_playing.is_some()))
+        .push(self.player_bar());
         if now_playing.is_some()
             && let Some(sky) = self.looks.overlay(
                 Instant::now(),
@@ -2866,12 +2867,7 @@ impl App {
         let player = &self.player;
         let now_playing: Element<'_, Message> = match player.song() {
             Some(song) => row![
-                ui::cover(
-                    &self.covers,
-                    song.thumbnail_url.as_deref(),
-                    ui::ROW_COVER,
-                    8.0
-                ),
+                ui::cover(&self.covers, song.thumbnail_url.as_deref(), ui::THUMB, 6.0),
                 column![
                     marquee::marquee(
                         &song.title,
@@ -2944,6 +2940,10 @@ impl App {
             }
             _ => Space::new().into(),
         };
+        // Away from the full player, the bar keeps the song and its main controls.
+        if !self.now_playing {
+            return self.mini_bar(now_playing.into(), heart);
+        }
         let transport = row![
             toggle(
                 song_menu::icons::SHUFFLE,
@@ -3069,22 +3069,124 @@ impl App {
         .padding([0, 14])
         .height(Length::Fill)
         .align_y(Alignment::Center);
-        container(ui::glass_panel(
+        floating(ui::glass_panel(
             2,
             24.0,
-            Length::Fill,
+            Length::Fixed(self.bar_width()),
             Length::Fixed(theme::PLAYER_HEIGHT),
             content,
         ))
+    }
+
+    /// Swift `MiniPlayerBarView`: the song on the left, like and the
+    /// transport on the right, the timeline along the bottom edge.
+    fn mini_bar<'a>(
+        &'a self,
+        song: Element<'a, Message>,
+        heart: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let player = &self.player;
+        let has_song = player.song().is_some();
+        let playing = player.state == PlayState::Playing;
+        let controls = row![
+            heart,
+            transport_content(
+                self.skip.glyph(true, 20.0, has_song),
+                has_song.then_some(Message::Previous)
+            ),
+            transport_button(
+                if playing { icons::PAUSE } else { icons::PLAY },
+                26.0,
+                has_song.then_some(Message::TogglePlay),
+            ),
+            transport_content(
+                self.skip.glyph(false, 20.0, player.has_next()),
+                player.has_next().then_some(Message::Next)
+            ),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+        let line: Element<'a, Message> = if player.duration > 0.0 {
+            slider(
+                0.0..=player.duration,
+                player.seeking.unwrap_or(player.position),
+                Message::Seeking,
+            )
+            .on_release(Message::Seek)
+            .step(0.5)
+            .height(LINE)
+            .style(line_style)
+            .into()
+        } else {
+            Space::new().height(LINE).into()
+        };
+        let content = column![
+            row![container(song).width(Length::Fill).clip(true), controls]
+                .spacing(8)
+                .padding(Padding {
+                    top: 0.0,
+                    bottom: 0.0,
+                    left: 8.0,
+                    right: 12.0,
+                })
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+            // Inside the rounded corners.
+            container(line).padding([0.0, MINI_RADIUS * 0.75]),
+        ];
+        floating(ui::glass_panel(
+            2,
+            MINI_RADIUS,
+            Length::Fixed(self.bar_width()),
+            Length::Fixed(MINI_HEIGHT),
+            content,
+        ))
+    }
+
+    /// The player bar's width: narrower than the window, wider in the full player.
+    fn bar_width(&self) -> f32 {
+        let widest = if self.now_playing { 1040.0 } else { 680.0 };
+        (self.window.width - 2.0 * theme::INSET).min(widest)
+    }
+
+    /// Height of the player bar now showing.
+    pub(crate) fn bar_height(&self) -> f32 {
+        if self.now_playing {
+            theme::PLAYER_HEIGHT
+        } else {
+            MINI_HEIGHT
+        }
+    }
+}
+
+const MINI_HEIGHT: f32 = 60.0;
+const MINI_RADIUS: f32 = 20.0;
+/// The mini bar's timeline: its height, the rail thinner inside it.
+const LINE: f32 = 6.0;
+
+/// The player bar floating at the bottom centre of the window.
+fn floating(bar: Element<'_, Message>) -> Element<'_, Message> {
+    container(bar)
         .padding(Padding {
-            top: 0.0,
-            right: theme::INSET,
             bottom: theme::INSET,
-            left: theme::INSET,
+            ..Padding::ZERO
         })
         .align_bottom(Length::Fill)
+        .center_x(Length::Fill)
         .into()
-    }
+}
+
+/// The mini bar's timeline: a hairline, the knob only on hover and drag.
+fn line_style(theme: &iced::Theme, status: slider::Status) -> slider::Style {
+    let mut style = seek_style(theme, status);
+    style.rail.width = 3.0;
+    style.handle.shape = slider::HandleShape::Circle {
+        radius: match status {
+            slider::Status::Active => 0.0,
+            slider::Status::Hovered | slider::Status::Dragged => 5.0,
+        },
+    };
+    style
 }
 
 /// Keys that act anywhere, unless a text field took them: Space plays or

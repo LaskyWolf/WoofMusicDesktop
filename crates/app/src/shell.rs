@@ -23,6 +23,8 @@ const SEARCH_WIDTH: f32 = 440.0;
 const PROFILE_WIDTH: f32 = 440.0;
 /// Height of the top bar's search field and account badge, as its round buttons.
 const CONTROL: f32 = 34.0;
+/// The top bar's sidebar button and logo, with their margins.
+const BRAND_FOLDED: f32 = 100.0;
 /// Widest the account name in the badge gets.
 const NAME_WIDTH: f32 = 140.0;
 /// How long the profile popup takes to grow out of its badge.
@@ -64,7 +66,7 @@ impl App {
         ]
         .spacing(2)
         .padding(10);
-        container(ui::glass_panel(
+        let panel = ui::glass_panel(
             1,
             22.0,
             Length::Fixed(if folded {
@@ -74,14 +76,22 @@ impl App {
             }),
             Length::Fill,
             content,
-        ))
-        .padding(Padding {
-            top: title_bar::HEIGHT,
-            bottom: theme::INSET,
-            left: theme::INSET,
-            right: 0.0,
-        })
-        .into()
+        );
+        // It ends above the floating player bar where the bar would cover it.
+        let bar_left = (self.window.width - self.bar_width()) / 2.0;
+        let bottom = if bar_left < theme::sidebar_edge(folded) {
+            2.0 * theme::INSET + self.bar_height()
+        } else {
+            theme::INSET
+        };
+        container(panel)
+            .padding(Padding {
+                top: title_bar::HEIGHT,
+                bottom,
+                left: theme::INSET,
+                right: 0.0,
+            })
+            .into()
     }
 
     /// Liked Songs, My Top 100 and Downloads as cards, then the filter chips
@@ -275,7 +285,8 @@ impl App {
             left: theme::INSET + 10.0 + 12.0 - 7.0,
             ..Padding::ZERO
         })
-        .width(theme::sidebar_edge(folded));
+        // Folded, the sidebar is narrower than the button and the logo.
+        .width(theme::sidebar_edge(folded).max(BRAND_FOLDED));
         let back: Element<'_, Message> = if can_go_back {
             icon_button(crate::icons::BACK, Message::Back, "Back")
         } else {
@@ -512,8 +523,7 @@ fn nav_item<'a>(
     } else {
         theme::SECONDARY
     };
-    let glyph = ui::icon(glyph, if folded { 24.0 } else { 20.0 })
-        .style(move |_, _| svg::Style { color: Some(tint) });
+    let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
     let content: Element<'a, Message> = if folded {
         container(glyph).center_x(Length::Fill).into()
     } else {
@@ -529,7 +539,7 @@ fn nav_item<'a>(
         .into()
     };
     let item = button(content)
-        .padding(if folded { [12, 12] } else { [8, 12] })
+        .padding([8, 12])
         .width(Length::Fill)
         .on_press(message)
         .style(move |_, status| row_style(selected, status));
@@ -557,9 +567,7 @@ fn shortcut_card<'a>(
         .add_stop(0.0, tint)
         .add_stop(1.0, darker);
     let card: Element<'a, Message> = if folded {
-        container(ui::icon(glyph, 22.0))
-            .center(art_size(true))
-            .into()
+        container(ui::icon(glyph, 20.0)).center(ROW_ART).into()
     } else {
         let words = column![
             text(title).size(14).font(theme::weight(Weight::Bold)),
@@ -621,8 +629,12 @@ fn library_row<'a>(
     let art = ui::cover(
         covers,
         item.thumbnail_url(),
-        art_size(folded),
-        if round { art_size(folded) / 2.0 } else { 8.0 },
+        ROW_ART,
+        if round {
+            ROW_ART / 2.0
+        } else {
+            ui::THUMB_RADIUS
+        },
     );
     let subtitle = match (subtitle, item) {
         ("", YTItem::Playlist(_)) => "Playlist",
@@ -641,17 +653,8 @@ fn library_row<'a>(
     )
 }
 
+/// Covers in the list, the same folded or not (Swift `DesignTokens.thumbSmall`).
 const ROW_ART: f32 = 40.0;
-
-/// A cover in the list: larger when it stands alone in the folded sidebar.
-/// It fits the folded sidebar's inner width with the row's padding.
-const fn art_size(folded: bool) -> f32 {
-    if folded {
-        theme::SIDEBAR_FOLDED - 20.0 - 2.0 * 4.0 - 8.0
-    } else {
-        ROW_ART
-    }
-}
 
 fn list_button<'a>(
     art: Element<'a, Message>,

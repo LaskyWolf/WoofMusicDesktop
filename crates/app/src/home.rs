@@ -297,7 +297,7 @@ fn page(sections: Vec<Element<'_, Message>>) -> Element<'_, Message> {
 
 // MARK: - Quick Picks
 
-const PICK: f32 = 136.0;
+const PICK: f32 = ui::ART_MEDIUM;
 
 /// Pinned songs, then the section's songs that aren't pinned, in pages of the Quick Picks size
 /// that wrap side by side.
@@ -565,7 +565,7 @@ fn keep_cover<'a>(covers: &'a Covers, item: &YTItem, tilt: f32) -> Element<'a, M
 
 const DIAL_WIDTH: f32 = 150.0;
 const DIAL_HEIGHT: f32 = 248.0;
-const DIAL_ART: f32 = 110.0;
+const DIAL_ART: f32 = ui::ART_MEDIUM;
 const DIAL_INSET: f32 = 12.0;
 const DIAL_PLAY: f32 = 44.0;
 /// #FFCF4A.
@@ -621,7 +621,7 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
         &app.covers,
         podcast.thumbnail_url.as_deref(),
         DIAL_ART,
-        10.0
+        ui::CARD_RADIUS
     )];
     if playing {
         cover = cover.push(container(on_air()).padding(6));
@@ -848,7 +848,7 @@ fn placeholders<'a>(chips: bool, quick_picks: Option<QuickPicksSize>) -> Vec<Ele
     sections.push(titled(
         Row::with_children((0..8).map(|_| {
             row![
-                shimmer(ui::ROW_COVER, ui::ROW_COVER, 6.0),
+                shimmer(ui::ROW_COVER, ui::ROW_COVER, ui::ROW_RADIUS),
                 column![shimmer(170.0, 14.0, 4.0), shimmer(110.0, 12.0, 4.0)].spacing(6),
             ]
             .spacing(12)
@@ -886,7 +886,7 @@ fn cards_placeholder<'a>(count: usize) -> Element<'a, Message> {
     titled(
         row((0..count).map(|_| {
             column![
-                shimmer(ui::TILE, ui::TILE, 10.0),
+                shimmer(ui::TILE, ui::TILE, ui::CARD_RADIUS),
                 shimmer(130.0, 14.0, 4.0),
                 shimmer(90.0, 12.0, 4.0),
             ]

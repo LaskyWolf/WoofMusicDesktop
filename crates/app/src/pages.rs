@@ -786,7 +786,12 @@ pub fn activity<'a>(
                         .into()
                 };
                 let content = row![
-                    ui::cover(covers, item.thumbnail.as_deref(), ui::ROW_COVER, 8.0),
+                    ui::cover(
+                        covers,
+                        item.thumbnail.as_deref(),
+                        ui::ROW_COVER,
+                        ui::ROW_RADIUS
+                    ),
                     lines,
                     dot
                 ]

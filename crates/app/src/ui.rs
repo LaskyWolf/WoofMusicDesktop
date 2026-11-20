@@ -15,9 +15,21 @@ use trop::networking::models::yt_item::{EpisodeItem, SongItem, YTArtist, YTItem}
 
 use crate::{Message, Route, glass, theme};
 
-/// Cover sizes, logical px. Covers are fetched at twice the size for HiDPI.
-pub const TILE: f32 = 168.0;
-pub const ROW_COVER: f32 = 48.0;
+// Cover sizes and corners from Swift `DesignTokens`, logical px. Covers are
+// fetched at twice the size for HiDPI.
+/// Carousel cards (`artLarge`).
+pub const TILE: f32 = 160.0;
+/// Quick Picks cards and the radio dials' covers (`artMedium`).
+pub const ART_MEDIUM: f32 = 115.0;
+/// Song rows (`YouTubeListItemView.artSize`).
+pub const ROW_COVER: f32 = 56.0;
+/// Small row covers: the sidebar and the player bar (`thumbSmall`).
+pub const THUMB: f32 = 40.0;
+pub const THUMB_RADIUS: f32 = 4.0;
+/// Song rows' covers (`YouTubeListItemView.artRadius`).
+pub const ROW_RADIUS: f32 = 5.0;
+/// Cards and their covers (`cardRadius`).
+pub const CARD_RADIUS: f32 = 8.0;
 /// Width of the text next to a row cover in a song cell.
 pub const SONG_TEXT: f32 = 236.0;
 
@@ -157,7 +169,7 @@ pub fn tile<'a>(
             covers,
             item.thumbnail_url(),
             TILE,
-            if round { TILE / 2.0 } else { 10.0 }
+            if round { TILE / 2.0 } else { CARD_RADIUS }
         ),
         text(fit(item.title(), TILE, 14.0))
             .size(14)
@@ -203,7 +215,7 @@ pub fn song_cell<'a>(
     playing: bool,
 ) -> Element<'a, Message> {
     let content = row![
-        cover(covers, item.thumbnail_url(), ROW_COVER, 6.0),
+        cover(covers, item.thumbnail_url(), ROW_COVER, ROW_RADIUS),
         column![
             text(fit(item.title(), SONG_TEXT, 14.0))
                 .size(14)
