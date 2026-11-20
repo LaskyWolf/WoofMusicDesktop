@@ -6,12 +6,12 @@ use std::sync::Arc;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{
-    Column, Space, button, column, container, image, mouse_area, progress_bar, rich_text, row,
-    scrollable, text,
+    Column, Space, button, column, container, mouse_area, progress_bar, rich_text, row, scrollable,
+    text,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Point, Radians,
-    Rectangle, Shadow, Size, Vector,
+    Rectangle, Size,
 };
 use trop::networking::models::yt_item::SongItem;
 use trop::settings::settings_store::{LyricsAlignment, PlayerBackgroundStyle, SettingsStore};
@@ -19,7 +19,7 @@ use trop::utilities::ui_image_color_extraction::{FALLBACK_COLORS, Rgb, darkened}
 
 use crate::services::{Artwork, Lyrics};
 use crate::ui::{self, Covers};
-use crate::{Load, Message, Route, theme, title_bar, virtual_list};
+use crate::{Load, Message, theme, title_bar, virtual_list};
 
 pub const QUEUE_SCROLL: &str = "queue";
 /// A queue row's width beside its text: padding, cover, gaps, the length and the grip.
@@ -56,9 +56,6 @@ impl QueueDrag {
     }
 }
 
-/// Room the title, artists and album take under the cover.
-pub(crate) const INFO_HEIGHT: f32 = 120.0;
-pub(crate) const MAX_COVER: f32 = 640.0;
 pub(crate) const COVER_RADIUS: f32 = 18.0;
 /// The current lyric line sits two fifths down the lyrics column.
 const LINES_ABOVE: u16 = 2;
@@ -148,20 +145,23 @@ pub struct LyricsPane<'a> {
 /// grows into this layout, so the morph and the view share it.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
-    /// The left column: cover, title, controls.
+    /// The left column: the phone player.
     pub left: Rectangle,
-    /// The cover, at the top of the left column.
+    /// The cover, across the top of the left column.
     pub cover: Rectangle,
     /// The cards on the right.
     pub right: Rectangle,
 }
 
+/// Swift's player on a phone, in points: the shape the player panel and the
+/// full player's left column keep.
+pub const PHONE: Size = Size::new(393.0, 851.0);
+/// Share of the phone's height the cover takes.
+pub const COVER_SHARE: f32 = 0.58;
+/// The cover's width over its height.
+pub const COVER_RATIO: f32 = PHONE.width / (PHONE.height * COVER_SHARE);
 /// Space between the columns.
 const GAP: f32 = 40.0;
-/// The timeline, transport and buttons under the title.
-pub(crate) const CONTROLS_HEIGHT: f32 = 150.0;
-const LEFT_MIN: f32 = 280.0;
-const LEFT_MAX: f32 = 440.0;
 
 impl Layout {
     /// The columns right of the sidebar's `edge`, under the top bar.
@@ -169,17 +169,11 @@ impl Layout {
         let x = edge + theme::GUTTER;
         let y = title_bar::HEIGHT + 8.0;
         let width = window.width - theme::CONTENT_RIGHT - x;
-        let height = window.height - 2.0 * theme::INSET - y;
-        let left = ((width - GAP) * 0.4).clamp(LEFT_MIN, LEFT_MAX);
-        let side = (height - CONTROLS_HEIGHT - INFO_HEIGHT)
-            .min(left)
-            .clamp(160.0, MAX_COVER);
+        let height = (window.height - 2.0 * theme::INSET - y).max(0.0);
+        let left = (height * PHONE.width / PHONE.height).min((width - GAP) * 0.5);
         Layout {
             left: Rectangle::new(Point::new(x, y), Size::new(left, height)),
-            cover: Rectangle::new(
-                Point::new(x + (left - side) / 2.0, y),
-                Size::new(side, side),
-            ),
+            cover: Rectangle::new(Point::new(x, y), Size::new(left, height * COVER_SHARE)),
             right: Rectangle::new(
                 Point::new(x + left + GAP, y),
                 Size::new((width - left - GAP).max(0.0), height),
@@ -188,38 +182,19 @@ impl Layout {
     }
 }
 
-/// The full player: the cover, title and `controls` on the left, `right`
-/// (the cards, or the one a click opened) beside them.
-pub fn view<'a>(
-    covers: &'a Covers,
-    artwork: Option<&'a Artwork>,
-    song: &'a SongItem,
-    layout: Layout,
-    edge: f32,
-    controls: Element<'a, Message>,
-    right: Element<'a, Message>,
-) -> Element<'a, Message> {
-    let left = column![stage(covers, artwork, song, layout.cover.width), controls,]
-        .spacing(20)
-        .align_x(Alignment::Center)
-        .width(layout.left.width);
-    row![
-        left,
-        container(right)
-            .width(layout.right.width)
-            .height(layout.right.height)
-    ]
-    .spacing(GAP)
-    .padding(Padding {
-        top: layout.left.y,
-        left: layout.left.x - edge,
-        ..Padding::ZERO
-    })
-    .into()
+/// Swift `PlayerLyricPreview`: the line being sung at `time`, or the first
+/// one before the song's first timed line (and for untimed lyrics).
+pub fn current_line(lyrics: &Lyrics, time: f64) -> Option<&str> {
+    let first = lyrics.lines.first()?;
+    let line = lyrics
+        .lines
+        .iter()
+        .rev()
+        .find(|line| line.start_time.is_some_and(|start| start <= time))
+        .unwrap_or(first);
+    Some(line.text.as_str())
 }
 
-/// A card of the full player's right column: a title, a preview, and a click
-/// that opens it to the whole column.
 pub fn card<'a>(
     glyph: &'static [u8],
     title: &'a str,
@@ -359,59 +334,6 @@ pub fn up_next<'a>(
         .into()
     })
     .into()
-}
-
-/// The cover, `side` wide, with the title and links under it.
-fn stage<'a>(
-    covers: &'a Covers,
-    artwork: Option<&'a Artwork>,
-    song: &'a SongItem,
-    side: f32,
-) -> Element<'a, Message> {
-    let width = side;
-    let cover: Element<'a, Message> = match artwork {
-        Some(artwork) => image(artwork.image.clone())
-            .width(side)
-            .height(side)
-            .border_radius(COVER_RADIUS)
-            .into(),
-        None => ui::cover(covers, song.thumbnail_url.as_deref(), side, COVER_RADIUS),
-    };
-    // Swift opens the full-screen cover by pinching it; a click does it here.
-    let cover = mouse_area(container(cover).style(|_| container::Style {
-        border: Border::default().rounded(COVER_RADIUS),
-        shadow: Shadow {
-            color: Color {
-                a: 0.45,
-                ..Color::BLACK
-            },
-            offset: Vector::new(0.0, 18.0),
-            blur_radius: 48.0,
-        },
-        background: Some(Background::Color(Color::BLACK)),
-        ..container::Style::default()
-    }))
-    .on_press(Message::FullscreenCover(true));
-    let mut info = column![
-        crate::marquee::marquee(
-            &song.title,
-            28.0,
-            side.max(width.min(420.0)),
-            theme::weight(Weight::Bold),
-            theme::TEXT,
-            true,
-        ),
-        artist_links(song),
-    ]
-    .spacing(4)
-    .align_x(Alignment::Center);
-    if let Some(album) = song.album.as_deref().filter(|album| !album.is_empty()) {
-        info = info.push(link(album, 14.0, song.album_id.clone().map(Route::Album)));
-    }
-    column![cover, info]
-        .spacing(28)
-        .align_x(Alignment::Center)
-        .into()
 }
 
 /// Swift `LyricsView` on the player's colours, under the "⋯" options:
@@ -665,39 +587,6 @@ fn note(content: Element<'_, Message>) -> Element<'_, Message> {
     .into()
 }
 
-/// "Artist A, Artist B", each one opening its page when YouTube sent its id.
-fn artist_links(song: &SongItem) -> Element<'_, Message> {
-    let mut links = row![].align_y(Alignment::Center);
-    for (index, artist) in song.artists.iter().enumerate() {
-        if index > 0 {
-            links = links.push(text(", ").size(17).color(theme::SECONDARY));
-        }
-        links = links.push(link(
-            &artist.name,
-            17.0,
-            artist.id.clone().map(Route::Artist),
-        ));
-    }
-    links.into()
-}
-
-/// Secondary text that turns white and opens `route` on click.
-fn link(label: &str, size: f32, route: Option<Route>) -> Element<'_, Message> {
-    let has_route = route.is_some();
-    button(text(label).size(size))
-        .padding(0)
-        .on_press_maybe(route.map(Message::Navigate))
-        .style(move |_, status| button::Style {
-            text_color: if has_route && status == button::Status::Hovered {
-                theme::TEXT
-            } else {
-                theme::SECONDARY
-            },
-            ..button::Style::default()
-        })
-        .into()
-}
-
 /// The opened Up Next card: every song, the current one in the accent,
 /// reordered by their grips. `width` is the panel's.
 pub fn queue<'a>(
@@ -779,7 +668,30 @@ mod icons {
 
 #[cfg(test)]
 mod tests {
-    use super::{QueueDrag, fill_pieces};
+    use super::{QueueDrag, current_line, fill_pieces};
+    use crate::services::Lyrics;
+    use trop::audio::lyrics::lyrics_service::LyricLine;
+
+    /// The panel shows the line being sung, the first one before it starts.
+    #[test]
+    fn the_preview_follows_the_sung_line() {
+        let lyrics = |lines: Vec<LyricLine>| Lyrics {
+            lines,
+            romanized: Vec::new(),
+            provider: None,
+            gaps: Vec::new(),
+        };
+        let timed = lyrics(vec![
+            LyricLine::new("one", Some(5.0)),
+            LyricLine::new("two", Some(10.0)),
+        ]);
+        assert_eq!(current_line(&timed, 0.0), Some("one"));
+        assert_eq!(current_line(&timed, 7.0), Some("one"));
+        assert_eq!(current_line(&timed, 12.0), Some("two"));
+        let plain = lyrics(vec![LyricLine::new("only", None)]);
+        assert_eq!(current_line(&plain, 30.0), Some("only"));
+        assert_eq!(current_line(&lyrics(Vec::new()), 0.0), None);
+    }
 
     #[test]
     fn a_word_fills_left_to_right() {

@@ -372,53 +372,6 @@ impl App {
     }
 }
 
-/// The player bar's download button: download, its progress, or saved.
-/// Progress and saved open the Downloads page.
-pub fn bar_button<'a>(downloads: &Downloads, song: &SongItem) -> Element<'a, Message> {
-    let open = Message::Navigate(Route::Downloads);
-    let start = Message::Download(Msg::Start(Box::new(song.clone())));
-    let (content, message, tip): (Element<'a, Message>, _, String) =
-        if downloads.saved.contains(&song.video_id) {
-            (
-                tinted(icons::SAVED, 20.0, theme::accent()),
-                open,
-                "Downloaded. Show Downloads".to_owned(),
-            )
-        } else {
-            match downloads.state(&song.video_id) {
-                Some(DownloadState::Downloading(progress)) => (
-                    text(percent(*progress))
-                        .size(11)
-                        .font(theme::weight(Weight::Bold))
-                        .color(theme::accent())
-                        .into(),
-                    open,
-                    "Downloading. Show Downloads".to_owned(),
-                ),
-                Some(DownloadState::Failed(reason)) => (
-                    tinted(icons::DOWNLOAD, 20.0, theme::CLOSE),
-                    start,
-                    format!("{reason} Click to try again."),
-                ),
-                None => (
-                    ui::icon(icons::DOWNLOAD, 20.0).into(),
-                    start,
-                    "Download for offline play".to_owned(),
-                ),
-            }
-        };
-    let control = button(container(content).center_x(28).center_y(20))
-        .padding([6, 2])
-        .on_press(message)
-        .style(|_, status| button::Style {
-            background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::PRESSED)),
-            border: Border::default().rounded(22),
-            ..button::Style::default()
-        });
-    hint(control, tip)
-}
-
 /// The Downloads page: saved songs, with downloads in progress above them.
 pub fn page<'a>(
     covers: &'a Covers,

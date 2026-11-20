@@ -805,11 +805,11 @@ impl App {
             }
             Message::MoreMenu | Message::SpeedMenu => {
                 if let Some(song) = self.player.song() {
-                    // Under the player panel's song row.
-                    let cover = self.panel_cover();
+                    // Under the player panel's title row.
+                    let panel = self.panel_rect();
                     let at = Point::new(
                         self.window.width - theme::INSET,
-                        cover.y + cover.height + 56.0,
+                        panel.y + panel.height * 0.62,
                     );
                     let page = if matches!(message, Message::SpeedMenu) {
                         song_menu::Page::Speed
@@ -2694,25 +2694,14 @@ impl App {
             .song()
             .filter(|_| self.now_playing && morph.is_none());
         let (backdrop, page) = match now_playing {
-            Some(song) => {
-                let layout = now_playing::Layout::new(self.window, edge);
-                (
-                    now_playing::background(
-                        self.current_artwork(),
-                        self.settings.prefs.player_background_style,
-                        0.0,
-                    ),
-                    now_playing::view(
-                        &self.covers,
-                        self.current_artwork(),
-                        song,
-                        layout,
-                        edge,
-                        self.full_controls(layout.left.width),
-                        self.player_column(song, layout.right.width),
-                    ),
-                )
-            }
+            Some(song) => (
+                now_playing::background(
+                    self.current_artwork(),
+                    self.settings.prefs.player_background_style,
+                    0.0,
+                ),
+                self.full_player(song, edge),
+            ),
             None => (ui::wash(), self.page()),
         };
         // Right of the sidebar: the page under the top bar and its title.
@@ -2763,16 +2752,19 @@ impl App {
         // bar, the player bar, the sidebar.
         let mut layers = stack![
             backdrop,
-            container(main.width(Length::Fill).height(Length::Fill)).padding(Padding {
-                left: edge,
-                // Left of the player panel; the full player has the window.
-                right: if now_playing.is_some() {
-                    0.0
+            // Between the sidebar and the player panel; the full player
+            // places itself in the window.
+            container(main.width(Length::Fill).height(Length::Fill)).padding(
+                if now_playing.is_some() {
+                    Padding::ZERO
                 } else {
-                    theme::PLAYER_WIDTH + theme::INSET
-                },
-                ..Padding::ZERO
-            }),
+                    Padding {
+                        left: edge,
+                        right: self.panel_width() + theme::INSET,
+                        ..Padding::ZERO
+                    }
+                }
+            ),
         ]
         .width(Length::Fill)
         .height(Length::Fill);
@@ -2962,50 +2954,66 @@ impl App {
     /// window, and the cover flies from the bar to its place in the player.
     fn morph_layer(&self, t: f32, edge: f32) -> Element<'_, Message> {
         let lerp = |a: f32, b: f32| a + (b - a) * t;
-        let from = self.panel_rect();
-        let x = lerp(from.x, 0.0);
-        let y = lerp(from.y, 0.0);
-        let width = lerp(from.width, self.window.width);
-        let height = lerp(from.height, self.window.height);
-        let panel = container(
+        let rect = |a: iced::Rectangle, b: iced::Rectangle| {
+            iced::Rectangle::new(
+                Point::new(lerp(a.x, b.x), lerp(a.y, b.y)),
+                Size::new(lerp(a.width, b.width), lerp(a.height, b.height)),
+            )
+        };
+        let panel = self.panel_rect();
+        let window = iced::Rectangle::new(Point::ORIGIN, self.window);
+        let bg = rect(panel, window);
+        let phone = rect(panel, now_playing::Layout::new(self.window, edge).left);
+        let background = container(
             container(now_playing::background(
                 self.current_artwork(),
                 self.settings.prefs.player_background_style,
                 lerp(PANEL_RADIUS, 0.0),
             ))
-            .width(width)
-            .height(height),
+            .width(bg.width)
+            .height(bg.height),
         )
         .padding(Padding {
-            top: y,
-            left: x,
+            top: bg.y,
+            left: bg.x,
             ..Padding::ZERO
         });
-        let target = now_playing::Layout::new(self.window, edge).cover;
-        let from = self.panel_cover();
-        let side = lerp(from.width, target.width);
-        let radius = lerp(PANEL_COVER_RADIUS, now_playing::COVER_RADIUS);
-        let url = self
-            .player
-            .song()
-            .and_then(|song| song.thumbnail_url.as_deref());
-        let cover: Element<'_, Message> = match self.current_artwork() {
-            Some(artwork) => iced::widget::image(artwork.image.clone())
-                .width(side)
-                .height(side)
-                .border_radius(radius)
-                .into(),
-            None => ui::cover(&self.covers, url, side, radius),
-        };
-        let cover = container(cover).padding(Padding {
-            top: lerp(from.y, target.y),
-            left: lerp(from.x, target.x),
-            ..Padding::ZERO
-        });
-        stack![panel, cover]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        stack![
+            background,
+            self.phone(
+                phone,
+                bg,
+                lerp(PANEL_RADIUS, now_playing::COVER_RADIUS),
+                false
+            )
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// The full player: the phone layout on the left, the cards (or the one
+    /// a click opened) on the right.
+    fn full_player<'a>(&'a self, song: &'a SongItem, edge: f32) -> Element<'a, Message> {
+        let layout = now_playing::Layout::new(self.window, edge);
+        let window = iced::Rectangle::new(Point::ORIGIN, self.window);
+        let right = layout.right;
+        stack![
+            self.phone(layout.left, window, now_playing::COVER_RADIUS, false),
+            container(
+                container(self.player_column(song, right.width))
+                    .width(right.width)
+                    .height(right.height)
+            )
+            .padding(Padding {
+                top: right.y,
+                left: right.x,
+                ..Padding::ZERO
+            }),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     fn page(&self) -> Element<'_, Message> {
@@ -3108,294 +3116,183 @@ impl App {
         }
     }
 
-    /// Like, in the accent when liked.
-    fn heart(&self) -> Element<'_, Message> {
-        let player = &self.player;
-        // Like needs an account (Swift hides it for guests too).
-        match player.song() {
-            Some(song) if matches!(self.session, Session::SignedIn(_)) => {
-                let liked = self.liked.contains(&song.video_id);
-                let icon = if liked {
-                    song_menu::icons::HEART_FILL
-                } else {
-                    song_menu::icons::HEART
-                };
-                // Liked in the accent (Swift `RowHeartButton`).
-                let tint = if liked { theme::accent() } else { theme::TEXT };
-                transport_content(
-                    ui::icon(icon, 20.0)
-                        .style(move |_, _| svg::Style { color: Some(tint) })
-                        .into(),
-                    Some(Message::Like(Box::new(song.clone()), !liked)),
-                )
-                .style(|_, status| button::Style {
-                    background: (status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::HOVER)),
-                    border: Border::default().rounded(22),
-                    ..button::Style::default()
-                })
-                .into()
-            }
-            _ => Space::new().into(),
-        }
-    }
-
-    /// The full player's controls under the title, `width` wide: the
-    /// timeline, the transport, then like, the song's actions and the volume.
-    fn full_controls(&self, width: f32) -> Element<'_, Message> {
-        let player = &self.player;
-        let has_song = player.song().is_some();
-        let playing = player.state == PlayState::Playing;
-        let toggle = |icon, message, on: bool| {
-            transport_button(icon, 20.0, has_song.then_some(message)).style(move |_, status| {
-                button::Style {
-                    background: (on || status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::PRESSED)),
-                    border: Border::default().rounded(22),
-                    ..button::Style::default()
-                }
-            })
-        };
-        let position = player.seeking.unwrap_or(player.position);
-        // "1:35:37" needs more room than "3:51".
-        let time_width = if player.duration >= 3600.0 { 52 } else { 36 };
-        let time = move |seconds: f64| {
-            text(ui::clock(seconds))
-                .size(12)
-                .color(theme::SECONDARY)
-                .width(time_width)
-        };
-        let seek: Element<'_, Message> = if player.duration > 0.0 {
-            row![
-                time(position),
-                slider(0.0..=player.duration, position, Message::Seeking)
-                    .on_release(Message::Seek)
-                    .step(0.5)
-                    .style(seek_style),
-                time(player.duration).align_x(Alignment::End),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            Space::new().height(16).into()
-        };
-        // The accent's round play button, as on the iOS player.
-        let play = button(
-            container(
-                ui::icon(if playing { icons::PAUSE } else { icons::PLAY }, 26.0).style(|_, _| {
-                    svg::Style {
-                        color: Some(theme::BACKGROUND),
-                    }
-                }),
-            )
-            .center(PLAY_SIZE),
-        )
-        .padding(0)
-        .on_press_maybe(has_song.then_some(Message::TogglePlay))
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(if status == button::Status::Hovered {
-                Color {
-                    a: 0.85,
-                    ..theme::accent()
-                }
-            } else {
-                theme::accent()
-            })),
-            border: Border::default().rounded(PLAY_SIZE / 2.0),
-            ..button::Style::default()
-        });
-        let transport = row![
-            toggle(
-                song_menu::icons::SHUFFLE,
-                Message::Shuffle,
-                player.queue.is_shuffle_on
-            ),
-            transport_content(
-                self.skip.glyph(true, 24.0, has_song),
-                has_song.then_some(Message::Previous)
-            ),
-            play,
-            transport_content(
-                self.skip.glyph(false, 24.0, player.has_next()),
-                player.has_next().then_some(Message::Next)
-            ),
-            toggle(
-                song_menu::icons::REPEAT,
-                Message::Repeat,
-                player.queue.is_repeat_on
-            ),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center);
-        let download: Element<'_, Message> = match player.song() {
-            Some(song) => downloads::bar_button(&self.downloads, song),
-            None => Space::new().into(),
-        };
-        let link = self
-            .settings
-            .copy_link_button(player.song().map(|song| song.video_id.as_str()));
-        let more = transport_button(
-            song_menu::icons::MORE,
-            20.0,
-            has_song.then_some(Message::MoreMenu),
-        );
-        let volume = self
-            .services
-            .player
-            .as_ref()
-            .map_or(1.0, |player| player.volume());
-        let volume = row![
-            ui::icon(
-                if volume > 0.0 {
-                    song_menu::icons::VOLUME
-                } else {
-                    song_menu::icons::MUTED
-                },
-                18.0
-            )
-            .style(|_, _| svg::Style {
-                color: Some(theme::SECONDARY)
-            }),
-            slider(0.0..=1.0, volume, Message::Volume)
-                .on_release(Message::SaveDefaults)
-                .step(0.01)
-                .width(96)
-                .style(seek_style),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        let extras = row![
-            row![self.heart(), download, link, more]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            Space::new().width(Length::Fill),
-            volume,
-        ]
-        .align_y(Alignment::Center);
-        column![seek, transport, extras]
-            .spacing(14)
-            .width(width)
-            .align_x(Alignment::Center)
-            .into()
+    /// The player panel's width: the phone's shape at the panel's height.
+    pub(crate) fn panel_width(&self) -> f32 {
+        let height = self.window.height - title_bar::HEIGHT - theme::INSET;
+        (height * now_playing::PHONE.width / now_playing::PHONE.height).clamp(280.0, 420.0)
     }
 
     /// The player panel's place: right of the page, under the top bar.
     fn panel_rect(&self) -> iced::Rectangle {
+        let width = self.panel_width();
         iced::Rectangle::new(
-            Point::new(
-                self.window.width - theme::INSET - theme::PLAYER_WIDTH,
-                title_bar::HEIGHT,
-            ),
+            Point::new(self.window.width - theme::INSET - width, title_bar::HEIGHT),
             Size::new(
-                theme::PLAYER_WIDTH,
+                width,
                 (self.window.height - title_bar::HEIGHT - theme::INSET).max(0.0),
             ),
         )
     }
 
-    /// The panel's cover: edge to edge at its top, as on the phone; smaller
-    /// when the window is too short for it and the controls.
-    fn panel_cover(&self) -> iced::Rectangle {
-        let panel = self.panel_rect();
-        let side = panel.width.min(panel.height - PANEL_BELOW).max(96.0);
-        iced::Rectangle::new(
-            Point::new(panel.x + (panel.width - side) / 2.0, panel.y),
-            Size::new(side, side),
-        )
-    }
-
-    /// Swift's phone player in a panel right of the page: the cover fading
-    /// into the background, the song with download, like and more, the
-    /// timeline with the speed, the transport and the volume. The cover and
-    /// the title open the full player, which has lyrics, the queue and the
-    /// comments.
-    ///
-    /// Measures are the phone's, in points on a 393 pt wide screen: sizes
-    /// scale with the panel's width (`k`), the gaps under the cover with the
-    /// room there (`v`): the phone has 406 pt, 351 pt of them down to the
-    /// volume and its margin, with no button row under it here.
-    fn player_panel<'a>(&'a self) -> Element<'a, Message> {
+    /// The phone player right of the page. The cover and the title open
+    /// the full player, which grows out of it.
+    fn player_panel(&self) -> Element<'_, Message> {
         if self.now_playing || self.morph().is_some() {
             return Space::new().into();
         }
+        let rect = self.panel_rect();
+        let phone = self.phone(rect, rect, PANEL_RADIUS, true);
+        let panel: Element<'_, Message> = if self.player.song().is_some() {
+            let background = container(
+                container(now_playing::background(
+                    self.current_artwork(),
+                    self.settings.prefs.player_background_style,
+                    PANEL_RADIUS,
+                ))
+                .width(rect.width)
+                .height(rect.height),
+            )
+            .padding(Padding {
+                top: rect.y,
+                left: rect.x,
+                ..Padding::ZERO
+            });
+            stack![background, phone].into()
+        } else {
+            let glass = container(ui::glass_panel(
+                2,
+                PANEL_RADIUS,
+                Length::Fixed(rect.width),
+                Length::Fixed(rect.height),
+                Space::new(),
+            ))
+            .padding(Padding {
+                top: rect.y,
+                left: rect.x,
+                ..Padding::ZERO
+            });
+            stack![glass, phone].into()
+        };
+        panel
+    }
+
+    /// Swift `FullPlayerView` in portrait, in `rect` (window coordinates):
+    /// the cover across the top fading into the background, then from the
+    /// bottom up the volume, the transport, the timeline with the speed,
+    /// the line being sung and the title with the downloaded badge, like and
+    /// more. The row of buttons under the volume is left out: lyrics, the
+    /// queue and the comments are the full player's cards.
+    ///
+    /// Sizes are Swift's points times `u`, the rect's width over the phone's.
+    /// `bg` is the background behind it, for the cover's fade; `radius`
+    /// rounds the cover's top corners. `opens`: a click on the cover or the
+    /// title opens the full player.
+    fn phone<'a>(
+        &'a self,
+        rect: iced::Rectangle,
+        bg: iced::Rectangle,
+        radius: f32,
+        opens: bool,
+    ) -> Element<'a, Message> {
         let player = &self.player;
         let song = player.song();
         let has_song = song.is_some();
         let playing = player.state == PlayState::Playing;
-        let rect = self.panel_rect();
-        let side = self.panel_cover().width;
-        let k = rect.width / 393.0;
-        let v = ((rect.height - side) / 351.0).clamp(0.6, 1.4);
-        let full_width = side >= rect.width;
+        let u = rect.width / now_playing::PHONE.width;
         let artwork = self.current_artwork();
         let style = self.settings.prefs.player_background_style;
-        // Square at the bottom, where it fades; the panel's corners on top.
-        let radius = if full_width {
-            iced::border::Radius {
-                top_left: PANEL_RADIUS,
-                top_right: PANEL_RADIUS,
-                bottom_right: 0.0,
-                bottom_left: 0.0,
-            }
-        } else {
-            PANEL_COVER_RADIUS.into()
+        let clickable = |content: Element<'a, Message>| opens_player(content, opens && has_song);
+
+        // The cover: 58% of the height, its last 38% fading.
+        let cover_height = rect.height * now_playing::COVER_SHARE;
+        let corners = iced::border::Radius {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: 0.0,
+            bottom_left: 0.0,
         };
-        let image: Element<'_, Message> = match (artwork, song) {
-            (Some(artwork), _) => iced::widget::image(artwork.image.clone())
-                .width(side)
-                .height(side)
-                .border_radius(radius)
+        let image: Element<'a, Message> = match (artwork, song) {
+            // Swift's aspect fill. The artwork comes cut to the cover's
+            // shape, so the corners rounded on the drawn image stay inside.
+            (Some(artwork), _) => iced::widget::image(artwork.cover.clone())
+                .content_fit(iced::ContentFit::Cover)
+                .width(rect.width)
+                .height(cover_height)
+                // ponytail: iced_wgpu 0.14's image shader reads the radii
+                // turned half a turn (`rounded_box_sdf`), so the top corners
+                // are passed as the bottom ones. Swap back if iced fixes it.
+                .border_radius(iced::border::Radius {
+                    top_left: 0.0,
+                    top_right: 0.0,
+                    bottom_right: radius,
+                    bottom_left: radius,
+                })
                 .into(),
-            (None, Some(song)) => ui::cover(
+            (None, Some(song)) => container(ui::cover(
                 &self.covers,
                 song.thumbnail_url.as_deref(),
-                side,
-                PANEL_COVER_RADIUS,
-            ),
-            (None, None) => container(ui::icon(icons::MUSIC, 48.0).style(|_, _| svg::Style {
+                rect.width.max(cover_height),
+                radius,
+            ))
+            .center_x(rect.width)
+            .height(cover_height)
+            .clip(true)
+            .into(),
+            (None, None) => container(ui::icon(icons::MUSIC, 56.0 * u).style(|_, _| svg::Style {
                 color: Some(theme::SECONDARY),
             }))
-            .center(side)
+            .center_x(rect.width)
+            .center_y(cover_height)
             .style(move |_| container::Style {
-                background: Some(Background::Color(theme::PRESSED)),
-                border: Border::default().rounded(radius),
+                // Fades out like a cover, into the glass.
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                        .add_stop(0.62, theme::PRESSED)
+                        .add_stop(1.0, Color::TRANSPARENT),
+                ))),
+                border: Border::default().rounded(corners),
                 ..container::Style::default()
             })
             .into(),
         };
-        // The cover's lower third melts into the background under it.
-        let cover: Element<'_, Message> = if has_song && full_width {
-            let under = now_playing::color_at(artwork, style, side / rect.height);
-            let fade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                .add_stop(0.0, Color::TRANSPARENT)
-                .add_stop(1.0, under);
-            stack![
-                image,
-                container(
-                    container(Space::new())
-                        .width(side)
-                        .height(side * 0.35)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Gradient(iced::Gradient::Linear(fade))),
-                            ..container::Style::default()
-                        })
-                )
-                .align_bottom(side)
-            ]
-            .into()
+        let under = if has_song {
+            now_playing::color_at(
+                artwork,
+                style,
+                ((rect.y + cover_height - bg.y) / bg.height.max(1.0)).clamp(0.0, 1.0),
+            )
         } else {
-            image
+            Color::TRANSPARENT
         };
-        let cover = container(opens_player(cover, has_song)).center_x(Length::Fill);
+        let fade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+            .add_stop(0.0, Color::TRANSPARENT)
+            .add_stop(0.97, under);
+        // The fade runs 2 px past the image so its last, pixel-snapped row
+        // never peeks out. A stack is as big as its first layer.
+        let cover = stack![
+            Space::new().width(rect.width).height(cover_height + 2.0),
+            image,
+            container(
+                container(Space::new())
+                    .width(rect.width)
+                    .height(cover_height * 0.38 + 2.0)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Gradient(iced::Gradient::Linear(fade))),
+                        ..container::Style::default()
+                    })
+            )
+            .align_bottom(cover_height + 2.0)
+        ];
+        let cover = clickable(cover.into());
 
-        let pad = 33.0 * k;
-        let title_size = 21.0 * k;
-        let artist_size = 17.0 * k;
-        // Download, like and more take this much of the song row.
-        let actions_width = 112.0;
-        let words = rect.width - 2.0 * pad - actions_width;
-        let (title, artist): (Element<'_, Message>, Element<'_, Message>) = match song {
+        // Title and actions, 32 pt in from the sides.
+        let side = 32.0 * u;
+        let title_size = 22.0 * u;
+        let artist_size = 17.0 * u;
+        let downloaded = song.is_some_and(|song| self.downloads.saved.contains(&song.video_id));
+        let actions_width = (if downloaded { 34.0 } else { 0.0 } + 40.0 + 12.0 + 40.0) * u;
+        let words = rect.width - 2.0 * side - actions_width - 8.0;
+        let (title, artist): (Element<'a, Message>, Element<'a, Message>) = match song {
             Some(song) => (
                 marquee::marquee(
                     &song.title,
@@ -3418,38 +3315,84 @@ impl App {
                     .into(),
             ),
         };
-        let words = opens_player(
-            container(column![title, artist].spacing(2))
+        let words = clickable(
+            container(column![title, artist].spacing(1.0 * u))
                 .width(Length::Fill)
                 .into(),
-            has_song,
         );
-        let actions: Element<'_, Message> = match song {
-            Some(song) => row![
-                downloads::bar_button(&self.downloads, song),
-                self.heart(),
-                transport_button(song_menu::icons::MORE, 20.0, Some(Message::MoreMenu)),
-            ]
-            .align_y(Alignment::Center)
-            .into(),
+        let mut actions = row![].spacing(12.0 * u).align_y(Alignment::Center);
+        if downloaded {
+            // Swift `DownloadedGlyph`: a badge, not a button.
+            actions = actions.push(
+                container(ui::icon(downloads::icons::DOWNLOAD, 14.0 * u))
+                    .center(22.0 * u)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(theme::accent())),
+                        border: Border::default().rounded(7.0 * u),
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        if let Some(song) = song {
+            actions = actions
+                .push(self.phone_like(song, u))
+                .push(transport_button(
+                    song_menu::icons::MORE,
+                    24.0 * u,
+                    Some(Message::MoreMenu),
+                ));
+        }
+        let title_row = row![words, actions].spacing(8).align_y(Alignment::Center);
+
+        // The line being sung (Swift `PlayerLyricPreview`).
+        let time = player.seeking.unwrap_or(player.position);
+        let line = song
+            .and_then(|song| self.lyrics.as_ref().filter(|(id, _)| *id == song.video_id))
+            .and_then(|(_, lyrics)| match lyrics {
+                Load::Loaded(lyrics) => now_playing::current_line(
+                    lyrics,
+                    time + self.settings.prefs.lyrics_offset_seconds,
+                ),
+                _ => None,
+            });
+        let lyric: Element<'a, Message> = match line {
+            Some(line) => {
+                let size = 15.0 * u;
+                let alignment = match self.settings.prefs.lyrics_alignment {
+                    trop::settings::settings_store::LyricsAlignment::Left => Alignment::Start,
+                    trop::settings::settings_store::LyricsAlignment::Center => Alignment::Center,
+                    trop::settings::settings_store::LyricsAlignment::Right => Alignment::End,
+                };
+                container(
+                    text(ui::fit(line, rect.width - 2.0 * side, size))
+                        .size(size)
+                        .font(theme::weight(Weight::Medium))
+                        .color(Color {
+                            a: 0.82,
+                            ..theme::TEXT
+                        })
+                        .wrapping(text::Wrapping::None),
+                )
+                .align_x(alignment)
+                .width(Length::Fill)
+                .into()
+            }
             None => Space::new().into(),
         };
-        let song_row = row![words, actions].spacing(4).align_y(Alignment::Center);
 
-        let position = player.seeking.unwrap_or(player.position);
+        // The timeline, the times and the speed chip.
         let duration = player.duration.max(0.0);
-        const SLIDER: f32 = 16.0;
         let seek = slider(
             0.0..=duration.max(0.001),
-            position.min(duration),
+            time.min(duration),
             Message::Seeking,
         )
         .on_release(Message::Seek)
         .step(0.5)
         .height(SLIDER)
         .style(panel_slider_style);
-        let time_size = (13.0 * k).max(11.0);
-        let time = |seconds: f64| {
+        let time_size = (12.0 * u).max(10.0);
+        let clock = |seconds: f64| {
             text(ui::clock(seconds))
                 .size(time_size)
                 .color(theme::SECONDARY)
@@ -3459,7 +3402,7 @@ impl App {
                 .size(time_size)
                 .font(theme::weight(Weight::Semibold)),
         )
-        .padding([2, 10])
+        .padding([2.0 * u, 10.0 * u])
         .on_press_maybe(has_song.then_some(Message::SpeedMenu))
         .style(|_, status| button::Style {
             background: Some(Background::Color(if status == button::Status::Hovered {
@@ -3472,19 +3415,19 @@ impl App {
             ..button::Style::default()
         });
         let times = row![
-            time(position),
+            clock(time),
             Space::new().width(Length::Fill),
             speed,
             Space::new().width(Length::Fill),
-            time(duration),
+            clock(duration),
         ]
         .align_y(Alignment::Center);
 
-        // The phone's glyphs: play 34 pt tall (its path is 0.6 of the
-        // icon), the skips 28 pt wide, their centres 96 pt apart.
-        let play_size = 34.0 * k / 0.6;
-        let skip_size = 37.0 * k;
-        let slot = |content: Element<'a, Message>| container(content).center_x(96.0 * k);
+        // The transport: play 34 pt tall (its path is 0.6 of the icon), the
+        // skips 28 pt wide, their centres 96 pt apart.
+        let play_size = 34.0 * u / 0.6;
+        let skip_size = 37.0 * u;
+        let slot = |content: Element<'a, Message>| container(content).center_x(96.0 * u);
         let transport = row![
             slot(
                 transport_content(
@@ -3511,15 +3454,15 @@ impl App {
             ),
         ]
         .align_y(Alignment::Center);
-        let transport_height = play_size + 12.0;
 
+        // The volume, 32 pt in, its speakers 10 pt from the track.
         let volume = self
             .services
             .player
             .as_ref()
             .map_or(1.0, |player| player.volume());
         let dim = |glyph| {
-            ui::icon(glyph, 16.0).style(|_, _| svg::Style {
+            ui::icon(glyph, 16.0 * u).style(|_, _| svg::Style {
                 color: Some(theme::SECONDARY),
             })
         };
@@ -3532,60 +3475,77 @@ impl App {
                 .style(panel_slider_style),
             dim(song_menu::icons::VOLUME),
         ]
-        .spacing(16.0 * k)
+        .spacing(10.0 * u)
         .align_y(Alignment::Center);
 
-        // Each row at its place under the cover; `inset` from the sides.
-        let at = |top: f32, inset: f32, content: Element<'a, Message>| -> Element<'a, Message> {
-            container(content)
+        // Rows centred on Swift's distances above the volume's centre.
+        let bottom = rect.height - 46.0 * u;
+        let at = |above: f32, height: f32, inset: f32, content: Element<'a, Message>| {
+            container(container(content).center_y(height).width(Length::Fill))
                 .padding(Padding {
-                    top: side + top * v,
+                    top: (bottom - above * u - height / 2.0).max(0.0),
                     left: inset,
                     right: inset,
                     bottom: 0.0,
                 })
                 .width(Length::Fill)
-                .into()
         };
-        let content = stack![
-            cover,
-            at(4.0, pad, song_row.into()),
-            at(102.0 - SLIDER / 2.0 / v, 40.0 * k, seek.into()),
-            at(124.0, pad - 1.0, times.into()),
+        // A stack's first layer gets the stack's size as its minimum: the
+        // container lets the cover keep its own height.
+        let layout = stack![
+            container(cover),
+            at(243.0, 52.0 * u, side, title_row.into()),
+            at(186.0, 24.0 * u, side, lyric),
+            at(164.0, SLIDER, 40.0 * u, seek.into()),
+            at(137.0, 24.0 * u, side, times.into()),
             at(
-                203.0 - transport_height / 2.0 / v,
+                63.0,
+                play_size + 12.0,
                 0.0,
                 container(transport).center_x(Length::Fill).into()
             ),
-            at(266.0 - SLIDER / 2.0 / v, 30.0 * k, volume.into()),
+            at(0.0, SLIDER, side, volume.into()),
         ]
         .width(rect.width)
         .height(rect.height);
-        let panel: Element<'_, Message> = if has_song {
-            container(stack![
-                now_playing::background(artwork, style, PANEL_RADIUS),
-                content
-            ])
-            .width(rect.width)
-            .height(rect.height)
-            .clip(true)
-            .into()
-        } else {
-            ui::glass_panel(
-                2,
-                PANEL_RADIUS,
-                Length::Fixed(rect.width),
-                Length::Fixed(rect.height),
-                content,
-            )
-        };
-        container(panel)
+        container(layout)
             .padding(Padding {
                 top: rect.y,
                 left: rect.x,
                 ..Padding::ZERO
             })
             .into()
+    }
+
+    /// Swift `PlayerLikeButton`: a 26 pt heart, red when liked.
+    fn phone_like<'a>(&'a self, song: &'a SongItem, u: f32) -> Element<'a, Message> {
+        if !matches!(self.session, Session::SignedIn(_)) {
+            return Space::new().into();
+        }
+        let liked = self.liked.contains(&song.video_id);
+        let (glyph, tint) = if liked {
+            (
+                song_menu::icons::HEART_FILL,
+                Color::from_rgb8(0xFF, 0x3B, 0x30),
+            )
+        } else {
+            (song_menu::icons::HEART, theme::TEXT)
+        };
+        button(
+            container(
+                ui::icon(glyph, 30.0 * u).style(move |_, _| svg::Style { color: Some(tint) }),
+            )
+            .center(40.0 * u),
+        )
+        .padding(0)
+        .on_press(Message::Like(Box::new(song.clone()), !liked))
+        .style(|_, status| button::Style {
+            background: (status == button::Status::Hovered)
+                .then_some(Background::Color(theme::HOVER)),
+            border: Border::default().rounded(20),
+            ..button::Style::default()
+        })
+        .into()
     }
 
     /// The artist under the title, opening their page; an error or
@@ -3628,12 +3588,9 @@ impl App {
     }
 }
 
-/// Least room the panel keeps under its cover for the song and the controls.
-const PANEL_BELOW: f32 = 300.0;
+/// Height of the phone player's sliders, their touch area.
+const SLIDER: f32 = 16.0;
 const PANEL_RADIUS: f32 = 22.0;
-const PANEL_COVER_RADIUS: f32 = 12.0;
-/// The full player's play button.
-const PLAY_SIZE: f32 = 56.0;
 /// How long the bar takes to grow into the full player, and back.
 const MORPH: Duration = Duration::from_millis(420);
 /// How long the sidebar takes to fold or unfold.
@@ -4330,6 +4287,7 @@ mod tests {
         play(&mut app, "B");
         let artwork = || services::Artwork {
             image: iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]),
+            cover: iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]),
             colors: [[0.0; 3]; 2],
         };
         let _ = app.update(Message::Artwork("B".into(), Some(artwork())));

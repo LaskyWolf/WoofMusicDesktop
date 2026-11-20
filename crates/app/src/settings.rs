@@ -250,12 +250,6 @@ impl State {
         }
     }
 
-    pub fn share_links(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|status| status.share_links)
-    }
-
     pub fn stats(&self, services: &Arc<Services>) -> Task<crate::Message> {
         Task::perform(services.clone().download_stats(), |stats| {
             crate::Message::Settings(Message::DownloadStats(stats))
@@ -1284,28 +1278,6 @@ impl State {
         }
         setting("Odesli API key", detail.into(), None)
     }
-
-    /// The player bar's "Copy song link" button; `None` while Odesli is off.
-    pub fn copy_link_button<'a>(
-        &self,
-        video_id: Option<&str>,
-    ) -> Option<Element<'a, crate::Message>> {
-        if !self.share_links() {
-            return None;
-        }
-        let copied = video_id.is_some() && self.copied.as_deref() == video_id;
-        let message = video_id.map(|id| crate::Message::Settings(Message::CopyLink(id.to_owned())));
-        Some(
-            crate::transport_button(if copied { CHECK } else { LINK }, 20.0, message)
-                .style(|_, status| button::Style {
-                    background: (status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::PRESSED)),
-                    border: Border::default().rounded(22),
-                    ..button::Style::default()
-                })
-                .into(),
-        )
-    }
 }
 
 /// A label and a slider on one row.
@@ -1616,8 +1588,6 @@ fn quiet_button<'a>(label: &'a str, message: Option<Message>) -> Element<'a, cra
         .into()
 }
 
-/// A chain link.
-const LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L11.8 5.8"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.4-1.4"/></g></svg>"##;
 const CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 /// A setting with only a name and its control.

@@ -1190,6 +1190,8 @@ impl Services {
 #[derive(Debug, Clone)]
 pub struct Artwork {
     pub image: image::Handle,
+    /// The square's centre cut to the phone player's cover shape.
+    pub cover: image::Handle,
     /// Primary and secondary colours of the cover.
     pub colors: [Rgb; 2],
 }
@@ -1203,6 +1205,12 @@ impl Artwork {
             ::image::imageops::resize(&square, 8, 8, ::image::imageops::FilterType::Triangle);
         Some(Self {
             colors: colors::extract_dominant_colors(&tiny),
+            cover: {
+                let width =
+                    ((side as f32 * crate::now_playing::COVER_RATIO).round() as u32).clamp(1, side);
+                let cut = ::image::imageops::crop_imm(&square, (side - width) / 2, 0, width, side);
+                image::Handle::from_rgba(width, side, cut.to_image().into_raw())
+            },
             image: image::Handle::from_rgba(side, side, square.into_raw()),
         })
     }
