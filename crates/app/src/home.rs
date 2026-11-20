@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
+use iced::mouse;
 use iced::widget::{
-    Row, Space, Stack, button, column, container, image, row, scrollable, stack, svg, text,
+    Row, Space, Stack, button, column, container, image, mouse_area, row, scrollable, stack, svg,
+    text,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians,
@@ -73,6 +75,8 @@ pub enum Msg {
     /// Numbered by the load that asked; an answer from an older load is dropped.
     Updated(u64, HomeFeed),
     Chip(HomePageChip),
+    /// The wheel turned over the chips.
+    ChipsWheel(mouse::ScrollDelta),
     Scrolled(scrollable::Viewport),
     ToggleKeepListening,
     /// A podcast tile's play button: the show's episodes.
@@ -106,6 +110,17 @@ impl App {
                     return Task::none();
                 }
                 self.show_home(feed)
+            }
+            Msg::ChipsWheel(delta) => {
+                // iced's scroll areas move 60 px per wheel line.
+                let down = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * 60.0,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                iced::widget::operation::scroll_by(
+                    CHIPS_SCROLL,
+                    scrollable::AbsoluteOffset { x: -down, y: 0.0 },
+                )
             }
             Msg::Chip(chip) => {
                 if let Load::Loaded(feed) = &mut self.home.feed {
@@ -299,6 +314,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     page(sections, !feed.chips.is_empty())
 }
 
+const CHIPS_SCROLL: &str = "home-chips";
+/// The chips' glass ids, one per chip from here up.
+const CHIP_GLASS: u64 = 200;
+
 /// Height of the chips row under Home's title, with its gap below.
 pub(crate) const CHIPS: f32 = CHIP_HEIGHT + 12.0;
 const CHIP_HEIGHT: f32 = 34.0;
@@ -310,16 +329,31 @@ pub(crate) fn chips(app: &App) -> Option<Element<'_, Message>> {
         Load::Loading => Row::with_children((0..6).map(|_| shimmer(80.0, CHIP_HEIGHT, 17.0)))
             .spacing(8)
             .into(),
-        Load::Loaded(feed) if !feed.chips.is_empty() => ui::sideways(
-            Row::with_children(feed.chips.iter().map(|chip| {
-                ui::chip(
-                    &chip.title,
-                    feed.chip.as_deref() == Some(chip.title.as_str()),
-                    Message::Home(Msg::Chip(chip.clone())),
+        Load::Loaded(feed) if !feed.chips.is_empty() => {
+            // Frosted, since the page scrolls under them.
+            let chips = Row::with_children(feed.chips.iter().enumerate().map(|(index, chip)| {
+                ui::glass_hug(
+                    CHIP_GLASS + index as u64,
+                    CHIP_HEIGHT / 2.0,
+                    ui::chip(
+                        &chip.title,
+                        feed.chip.as_deref() == Some(chip.title.as_str()),
+                        Message::Home(Msg::Chip(chip.clone())),
+                    ),
                 )
             }))
-            .spacing(8),
-        ),
+            .spacing(8);
+            let chips = scrollable(chips)
+                .id(CHIPS_SCROLL)
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .width(Length::Shrink);
+            // A mouse wheel only turns up and down: that moves the chips sideways.
+            mouse_area(chips)
+                .on_scroll(|delta| Message::Home(Msg::ChipsWheel(delta)))
+                .into()
+        }
         _ => return None,
     };
     Some(
@@ -523,7 +557,7 @@ const SPREAD_STEP: f32 = 66.0;
 const STACKED_LIMIT: usize = 8;
 const TILT_DEGREES: f32 = 5.0;
 /// How far each layered edge peeks out above a playlist cover.
-const KEEP_EDGE_STEP: f32 = 3.0;
+const KEEP_EDGE_STEP: f32 = 5.0;
 /// Room above every cover for a playlist's two layered edges.
 const KEEP_LIFT: f32 = 2.0 * KEEP_EDGE_STEP;
 /// Swift `.spring(duration: 0.45, bounce: 0.25)`.
@@ -698,7 +732,8 @@ fn keep_cover<'a>(
     );
     if matches!(item, YTItem::Playlist(_)) {
         layers = layers.push(
-            ui::playlist_edges(KEEP_COVER, KEEP_EDGE_STEP, 6.0, KEEP_RADIUS - 2.0)
+            // Nearly the cover's width, so the stack reads at this size.
+            ui::playlist_edges(KEEP_COVER, KEEP_EDGE_STEP, 2.5, KEEP_RADIUS)
                 .rotation(Radians(tilt))
                 .opacity(opacity),
         );

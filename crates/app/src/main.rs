@@ -3321,11 +3321,11 @@ impl App {
                 self.artist_link(song, words, artist_size),
             ),
             None => (
-                text("Not Playing")
+                text("The Den Is Quiet")
                     .size(title_size)
                     .font(theme::weight(Weight::Bold))
                     .into(),
-                text("Pick a song to play")
+                text("Pick a song to get some tails wagging")
                     .size(artist_size)
                     .color(theme::SECONDARY)
                     .into(),

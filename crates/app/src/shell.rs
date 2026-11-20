@@ -6,7 +6,7 @@ use std::sync::Arc;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{
-    Space, button, column, container, row, scrollable, stack, svg, text, text_input,
+    Column, Space, button, column, container, row, scrollable, stack, svg, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians};
 use trop::networking::models::yt_item::YTItem;
@@ -17,7 +17,7 @@ use crate::{App, Load, Message, Route, Session, search, theme, title_bar, ui};
 /// Id of the sidebar's library list.
 const LIBRARY_SCROLL: &str = "sidebar-library";
 /// Widest the search field in the top bar gets.
-const SEARCH_WIDTH: f32 = 440.0;
+const SEARCH_WIDTH: f32 = 520.0;
 /// Width of the profile popup.
 /// Height of the top bar's search field and account badge, as its round buttons.
 const CONTROL: f32 = 34.0;
@@ -62,23 +62,17 @@ impl App {
         let nav = |glyph, label, route: Route| {
             nav_item(glyph, label, *root == route, folded, Message::Tab(route))
         };
-        let fold = icon_button(
+        // A row like the pages', above them; folded, its label is the tooltip.
+        let fold = nav_item(
             icons::SIDEBAR,
+            if folded { "Expand" } else { "Collapse" },
+            false,
+            folded,
             Message::FoldSidebar,
-            if folded {
-                "Show Sidebar"
-            } else {
-                "Hide Sidebar"
-            },
         );
-        // Top right, or centred over the icons when folded.
-        let fold = if folded {
-            container(fold).center_x(Length::Fill)
-        } else {
-            container(fold).align_right(Length::Fill)
-        };
         let content = column![
             fold,
+            Space::new().height(4),
             nav(icons::HOME, "Home", Route::Home),
             nav(icons::EXPLORE, "Explore", Route::Explore),
             Space::new().height(8),
@@ -167,12 +161,13 @@ impl App {
         if !folded && let Some(card) = crate::downloads::library_card() {
             head = head.push(card);
         }
-        head = head.push(divider());
+        head = head.push(Space::new().height(10));
         let plus = plus_chip();
         if folded {
             head = head.push(container(plus).center_x(Length::Fill));
         } else {
             // Only the kinds the library has: an empty filter shows nothing.
+            // They wrap to a second line rather than run past the edge.
             let chips = row(LibraryFilter::ALL
                 .into_iter()
                 .filter(|(chip, _)| !items_of(library, *chip).is_empty())
@@ -183,16 +178,11 @@ impl App {
                         Message::LibraryFilter(chip),
                     )
                 }))
-            .spacing(6);
-            let chips = scrollable(container(chips).padding(Padding {
-                left: 4.0,
-                ..Padding::ZERO
-            }))
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(0).scroller_width(0),
-            ))
-            .width(Length::Fill);
-            head = head.push(row![chips, plus].spacing(6).align_y(Alignment::Center));
+            .push(plus)
+            .spacing(6)
+            .wrap()
+            .vertical_spacing(6);
+            head = head.push(container(chips).padding([0, 4]));
         }
         head = head.push(Space::new().height(6));
         head.into()
@@ -230,7 +220,15 @@ impl App {
                         "Saved playlists, albums and artists show up here."
                     })
                 } else {
-                    column(groups).spacing(16).into()
+                    // A hairline between playlists, albums, artists and podcasts.
+                    let mut list = Column::new();
+                    for (index, group) in groups.into_iter().enumerate() {
+                        if index > 0 {
+                            list = list.push(divider());
+                        }
+                        list = list.push(group);
+                    }
+                    list.into()
                 }
             }
             (Session::SignedIn(_), Some(Load::Failed(_))) if !folded => {
@@ -364,7 +362,7 @@ impl App {
     pub(crate) fn search_fab(&self) -> Element<'_, Message> {
         const RADIUS: f32 = theme::FAB / 2.0;
         let Some(opened) = self.search_open else {
-            let fab = button(container(ui::icon(search::icons::SEARCH, 20.0)).center(theme::FAB))
+            let fab = button(container(ui::icon(search::icons::SEARCH, 24.0)).center(theme::FAB))
                 .padding(0)
                 .on_press(Message::OpenSearch)
                 .style(|_, status| button::Style {
@@ -392,12 +390,12 @@ impl App {
             .id(search::INPUT)
             .on_input(Message::SearchFor)
             .on_submit(Message::Search(search::Msg::Submit))
-            .size(14)
+            .size(16)
             .padding(Padding {
-                top: 14.0,
-                bottom: 14.0,
-                left: 42.0,
-                right: 44.0,
+                top: 19.0,
+                bottom: 19.0,
+                left: 52.0,
+                right: 54.0,
             })
             // Clear: the glass under it is the field.
             .style(|theme, status| {
@@ -407,12 +405,12 @@ impl App {
                 style
             });
         let glyph = container(
-            ui::icon(search::icons::SEARCH, 16.0).style(|_, _| svg::Style {
+            ui::icon(search::icons::SEARCH, 20.0).style(|_, _| svg::Style {
                 color: Some(theme::SECONDARY),
             }),
         )
         .padding(Padding {
-            left: 16.0,
+            left: 20.0,
             ..Padding::ZERO
         })
         .center_y(Length::Fill);
@@ -422,7 +420,7 @@ impl App {
             "Close Search",
         ))
         .padding(Padding {
-            right: 6.0,
+            right: 10.0,
             ..Padding::ZERO
         })
         .align_right(Length::Fill)
@@ -724,7 +722,7 @@ fn row_style(selected: bool, status: button::Status) -> button::Style {
 /// A filter chip sized for the sidebar.
 fn small_chip<'a>(label: &'a str, selected: bool, message: Message) -> Element<'a, Message> {
     button(text(label).size(12).font(theme::weight(Weight::Medium)))
-        .padding([5, 11])
+        .padding([5, 10])
         .on_press(message)
         .style(move |_, status| button::Style {
             background: Some(Background::Color(if selected {

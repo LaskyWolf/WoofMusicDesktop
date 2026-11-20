@@ -86,7 +86,7 @@ pub const TITLE_HEIGHT: f32 = 52.0;
 pub const CONTENT_RIGHT: f32 = 32.0;
 /// The player panel right of the page.
 /// The round search button at the page's bottom right.
-pub const FAB: f32 = 48.0;
+pub const FAB: f32 = 60.0;
 
 pub const FONT: Font = Font {
     family: Family::Name("Inter Variable"),
