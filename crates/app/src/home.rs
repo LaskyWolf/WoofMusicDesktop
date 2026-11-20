@@ -548,6 +548,9 @@ fn art<'a>(
 // MARK: - Keep Listening
 
 const KEEP_COVER: f32 = 60.0;
+/// The card is frosted glass; this is its glass id.
+const KEEP_GLASS: u64 = 15;
+const KEEP_CARD_RADIUS: f32 = 18.0;
 const KEEP_RADIUS: f32 = 10.0;
 const KEEP_PADDING: f32 = 12.0;
 /// Room for the tilted covers' corners inside the scroll area.
@@ -666,17 +669,16 @@ fn keep_listening<'a>(
         bottom: KEEP_PADDING - TILT_ROOM,
         ..Padding::ZERO
     })
-    .width(Length::Fill)
-    .style(keep_card);
+    .width(Length::Fill);
     if spread {
-        card.into()
+        ui::glass_hug(KEEP_GLASS, KEEP_CARD_RADIUS, card)
     } else {
         // Stacked, the whole card spreads it.
-        button(card)
+        let card = button(card)
             .padding(0)
             .on_press(toggle)
             .style(|_, status| button::Style {
-                border: Border::default().rounded(18).width(1).color(
+                border: Border::default().rounded(KEEP_CARD_RADIUS).width(1).color(
                     if status == button::Status::Hovered {
                         Color::from_rgba(1.0, 1.0, 1.0, 0.2)
                     } else {
@@ -685,16 +687,8 @@ fn keep_listening<'a>(
                 ),
                 text_color: theme::TEXT,
                 ..button::Style::default()
-            })
-            .into()
-    }
-}
-
-fn keep_card(_: &iced::Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(theme::CARD)),
-        border: Border::default().rounded(18),
-        ..container::Style::default()
+            });
+        ui::glass_hug(KEEP_GLASS, KEEP_CARD_RADIUS, card)
     }
 }
 
@@ -743,10 +737,14 @@ fn keep_cover<'a>(
         .into()
 }
 
-/// Swift `strokeBorder(cardColor, lineWidth: 2)`: a 2 px ring inside a cover's edge.
+/// Swift `strokeBorder(cardColor, lineWidth: 2)`: a 2 px ring inside a cover's
+/// edge, in the glass card's tint.
 fn ring(size: f32, radius: f32, round: bool) -> Vec<u8> {
-    let [r, g, b, _] = theme::CARD.into_rgba8();
-    let colour = format!("#{r:02X}{g:02X}{b:02X}");
+    let [r, g, b, a] = theme::GLASS_TINT.into_rgba8();
+    let colour = format!(
+        r#"#{r:02X}{g:02X}{b:02X}" stroke-opacity="{:.2}"#,
+        f32::from(a) / 255.0
+    );
     let shape = if round {
         format!(
             r#"<circle cx="{c}" cy="{c}" r="{rr}""#,
@@ -1029,13 +1027,13 @@ fn placeholders<'a>(quick_picks: Option<QuickPicksSize>) -> Vec<Element<'a, Mess
                 .padding(Padding::ZERO.left(index as f32 * STACKED_STEP)),
         );
     }
-    sections.push(
+    sections.push(ui::glass_hug(
+        KEEP_GLASS,
+        KEEP_CARD_RADIUS,
         container(column![shimmer(140.0, 22.0, 6.0), container(fan).padding([4, 0])].spacing(10))
             .padding(12)
-            .width(Length::Fill)
-            .style(keep_card)
-            .into(),
-    );
+            .width(Length::Fill),
+    ));
     if let Some(size) = quick_picks {
         let grid = column((0..size.rows()).map(|_| {
             row((0..size.columns()).map(|_| shimmer(PICK, PICK, 8.0)))

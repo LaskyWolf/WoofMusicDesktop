@@ -125,6 +125,7 @@ impl App {
                 songs(library.liked_count),
                 crate::icons::HEART,
                 Color::from_rgb8(0xFF, 0x2D, 0x55),
+                &library.liked_covers,
                 Route::LikedSongs,
             ),
             (
@@ -132,6 +133,7 @@ impl App {
                 "Most played".to_owned(),
                 crate::icons::TROPHY,
                 Color::from_rgb8(0xFF, 0x95, 0x00),
+                &library.top_covers,
                 Route::TopSongs,
             ),
             (
@@ -142,12 +144,15 @@ impl App {
                 },
                 crate::downloads::icons::DOWNLOAD,
                 Color::from_rgb8(0x2F, 0x6F, 0xDB),
+                &library.downloaded_covers,
                 Route::Downloads,
             ),
         ]
-        .map(|(title, subtitle, glyph, tint, route)| {
+        .map(|(title, subtitle, glyph, tint, urls, route)| {
             let selected = current == &route;
             shortcut_card(
+                &self.covers,
+                urls,
                 title,
                 subtitle,
                 glyph,
@@ -554,9 +559,13 @@ fn nav_item<'a>(
     }
 }
 
-/// Liked Songs, My Top 100 or Downloads: a card in its colour with the
-/// title inside, as on the Library page. Folded, the glyph alone.
+/// Liked Songs, My Top 100 or Downloads (Swift `shortcutTile`): a card in
+/// its colour lit from above, its first two covers fanned, over a big faded
+/// glyph tilted left and cut off by the card's edge. Folded, the glyph alone.
+#[allow(clippy::too_many_arguments)]
 fn shortcut_card<'a>(
+    covers: &'a ui::Covers,
+    urls: &'a [String],
     title: &'a str,
     subtitle: String,
     glyph: &'static [u8],
@@ -566,34 +575,98 @@ fn shortcut_card<'a>(
     message: Message,
 ) -> Element<'a, Message> {
     const RADIUS: f32 = 12.0;
+    // The sidebar's inner width less the ring around the card.
+    const WIDTH: f32 = theme::SIDEBAR_WIDTH - 20.0 - 2.0 * RING;
+    // The hover and selected ring sits in the button's padding: a button
+    // draws its border under its content, which here is opaque.
+    const RING: f32 = 2.0;
+    const HEIGHT: f32 = 58.0;
+    const COVER: f32 = 34.0;
+    // Swift mixes the tint 30 % toward black at the bottom right.
     let darker = Color::from_rgb(tint.r * 0.7, tint.g * 0.7, tint.b * 0.7);
     let fill = Linear::new(Radians(2.4))
         .add_stop(0.0, tint)
         .add_stop(1.0, darker);
     let card: Element<'a, Message> = if folded {
-        container(ui::icon(glyph, 20.0)).center(ROW_ART).into()
+        container(ui::icon(glyph, 20.0))
+            .center(ROW_ART)
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(Gradient::Linear(fill))),
+                border: Border::default().rounded(RADIUS),
+                ..container::Style::default()
+            })
+            .into()
     } else {
+        let paint = move |_: &iced::Theme| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(fill))),
+            border: Border::default().rounded(RADIUS),
+            shadow: iced::Shadow {
+                color: Color { a: 0.4, ..tint },
+                offset: iced::Vector::new(0.0, 4.0),
+                blur_radius: 6.0,
+            },
+            ..container::Style::default()
+        };
+        // Light from above.
+        let light = Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.16))
+            .add_stop(0.5, Color::TRANSPARENT);
+        let area = || Space::new().width(WIDTH).height(HEIGHT);
+        let mut layers = stack![
+            container(area()).style(paint),
+            container(area()).style(move |_| container::Style {
+                background: Some(Background::Gradient(Gradient::Linear(light))),
+                border: Border::default().rounded(RADIUS),
+                ..container::Style::default()
+            }),
+            svg(svg::Handle::from_memory(watermark(
+                glyph, WIDTH, HEIGHT, RADIUS
+            )))
+            .width(WIDTH)
+            .height(HEIGHT),
+        ];
+        // Two covers left of the glyph, the second over the first, tilted
+        // apart as in Swift's `ShortcutCovers`.
+        for (url, tilt, left, top) in urls
+            .iter()
+            .take(2)
+            .zip([(-8.0_f32, 52.0, 12.0), (6.0, 30.0, 10.0)])
+            .map(|(url, (tilt, right, top))| (url, tilt, WIDTH - right - COVER, top))
+        {
+            if let Some(handle) = covers.get(url) {
+                layers = layers.push(
+                    container(
+                        iced::widget::image(handle.clone())
+                            .width(COVER)
+                            .height(COVER)
+                            .content_fit(iced::ContentFit::Cover)
+                            .border_radius(7.0)
+                            .rotation(Radians(tilt.to_radians())),
+                    )
+                    .padding(Padding {
+                        left,
+                        top,
+                        ..Padding::ZERO
+                    }),
+                );
+            }
+        }
         let words = column![
             text(title).size(14).font(theme::weight(Weight::Bold)),
             text(subtitle)
                 .size(12)
-                .font(theme::weight(Weight::Medium))
+                .font(theme::weight(Weight::Semibold))
                 .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
         ]
-        .spacing(1)
-        .width(Length::Fill);
-        row![words, ui::icon(glyph, 26.0).opacity(0.45_f32)]
-            .align_y(Alignment::Center)
-            .padding([9, 12])
+        .spacing(1);
+        layers
+            .push(
+                container(words)
+                    .padding(Padding::ZERO.left(12.0))
+                    .center_y(HEIGHT),
+            )
             .into()
     };
-    let card = container(card)
-        .width(if folded { Length::Shrink } else { Length::Fill })
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(fill))),
-            border: Border::default().rounded(RADIUS),
-            ..container::Style::default()
-        });
     let ring = move |status| {
         if selected {
             Color::from_rgba(1.0, 1.0, 1.0, 0.7)
@@ -604,12 +677,12 @@ fn shortcut_card<'a>(
         }
     };
     let card = button(card)
-        .padding(0)
+        .padding(RING)
         .on_press(message)
         .style(move |_, status| button::Style {
             border: Border::default()
-                .rounded(RADIUS)
-                .width(2)
+                .rounded(RADIUS + RING)
+                .width(RING)
                 .color(ring(status)),
             ..button::Style::default()
         });
@@ -618,6 +691,27 @@ fn shortcut_card<'a>(
     } else {
         card.into()
     }
+}
+
+/// `glyph` 64 px, white at 30 %, tilted 18° left and pushed past the right
+/// edge, inside a `width` × `height` card whose rounded corners cut it off.
+fn watermark(glyph: &[u8], width: f32, height: f32, radius: f32) -> Vec<u8> {
+    const SIZE: f32 = 64.0;
+    let (x, y) = (width - SIZE + 10.0, 2.0);
+    let (cx, cy) = (x + SIZE / 2.0, y + SIZE / 2.0);
+    // The glyph's own document, placed as a nested `<svg>`.
+    // Line glyphs drawn heavier, as Swift's `.semibold` symbol.
+    let inner = String::from_utf8_lossy(glyph)
+        .replacen(
+            "<svg ",
+            &format!(r#"<svg x="{x}" y="{y}" width="{SIZE}" height="{SIZE}" "#),
+            1,
+        )
+        .replace(r#"stroke-width="2""#, r#"stroke-width="3""#);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}"><clipPath id="card"><rect width="{width}" height="{height}" rx="{radius}"/></clipPath><g clip-path="url(#card)" opacity="0.3"><g transform="rotate(-18 {cx} {cy})">{inner}</g></g></svg>"#
+    )
+    .into_bytes()
 }
 
 /// A saved playlist, album, artist or podcast.
