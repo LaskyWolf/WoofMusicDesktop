@@ -872,10 +872,10 @@ fn note<'a>(line: &'a str) -> Element<'a, Message> {
 
 /// Glyphs, 24×24, white; `ui::icon` tints them.
 pub(crate) mod icons {
-    /// `house.fill`.
-    pub const HOME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3.4 3.1 10.9a1 1 0 0 0 1.3 1.5l.6-.5V19a2 2 0 0 0 2 2h3.3v-5a1 1 0 0 1 1-1h1.4a1 1 0 0 1 1 1v5H17a2 2 0 0 0 2-2v-7.1l.6.5a1 1 0 0 0 1.3-1.5z" fill="#fff"/></svg>"##;
-    /// `flame`, as iOS Explore.
-    pub const EXPLORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 21c-3.9 0-6.6-2.7-6.6-6.4 0-3 1.9-5.1 3.5-6.9.9-1 1.7-2.3 1.8-3.8 2.6 1.4 4.3 3.9 4.4 6.4.7-.5 1.2-1.4 1.4-2.3 1.5 1.5 2.5 3.9 2.5 6.4C19 18.2 16.2 21 12 21z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M12 21c-1.7 0-2.9-1.2-2.9-2.8 0-1.6 1.2-2.7 2.3-4 1.6.9 3.5 2.3 3.5 4.2 0 1.5-1.2 2.6-2.9 2.6z" fill="#fff"/></svg>"##;
+    /// `house.fill`: roof and chimney over the house, door cut out.
+    pub const HOME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2.6 11.4L12 3.5l9.4 7.9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="16" y="3.4" width="2.6" height="4.9" rx=".6" fill="#fff"/><path fill="#fff" fill-rule="evenodd" d="M12 7.2l6 5.05v7.25a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19.5v-7.25zM10.2 14.2h3.6v4.9h-3.6z"/></svg>"##;
+    /// `flame.fill`, as iOS Explore: the inner flame cut out.
+    pub const EXPLORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" fill-rule="evenodd" d="M12 21c-3.9 0-6.6-2.7-6.6-6.4 0-3 1.9-5.1 3.5-6.9.9-1 1.7-2.3 1.8-3.8 2.6 1.4 4.3 3.9 4.4 6.4.7-.5 1.2-1.4 1.4-2.3 1.5 1.5 2.5 3.9 2.5 6.4C19 18.2 16.2 21 12 21zM12 19c-1.5 0-2.6-1.1-2.6-2.5 0-1.5 1.1-2.6 2.1-3.8 1.5.9 3.1 2.2 3.1 3.9 0 1.4-1.1 2.4-2.6 2.4z"/></svg>"##;
     /// Two sliders.
     pub const SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 7.5h9.5M18.5 7.5H20M4 16.5h1.5M10.5 16.5H20"/><circle cx="16" cy="7.5" r="2.5"/><circle cx="8" cy="16.5" r="2.5"/></g></svg>"##;
     pub const BELL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></g></svg>"##;

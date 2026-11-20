@@ -1,6 +1,8 @@
 //! Colours and sizes, taken from the WoofMusic identity (same values as the Flutter build).
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use iced::font::{Family, Weight};
 use iced::widget::scrollable;
@@ -138,6 +140,51 @@ pub fn scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::St
     style
 }
 
+/// How long the page's scrollbar stays after the page stops scrolling, then
+/// how long it takes to fade out.
+const SCROLLBAR_STAYS: Duration = Duration::from_millis(900);
+const SCROLLBAR_FADES: Duration = Duration::from_millis(350);
+// ponytail: one clock for the one page on screen; per-scrollable state if two pages ever scroll side by side.
+static PAGE_SCROLLED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The page moved: show its scrollbar for a moment.
+pub fn page_scrolled() {
+    *PAGE_SCROLLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+/// How visible the page's scrollbar is, 0 to 1, from when the page last scrolled.
+pub fn page_scrollbar() -> f32 {
+    let at = *PAGE_SCROLLED.lock().unwrap_or_else(|e| e.into_inner());
+    at.map_or(0.0, |at| shown(at.elapsed()))
+}
+
+/// The scrollbar's visibility this long after the page scrolled.
+fn shown(since: Duration) -> f32 {
+    let gone = since.saturating_sub(SCROLLBAR_STAYS);
+    1.0 - (gone.as_secs_f32() / SCROLLBAR_FADES.as_secs_f32()).min(1.0)
+}
+
+/// `scroll_style` for the content page: hidden until the page scrolls or the
+/// pointer is on the bar.
+pub fn page_scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = scroll_style(theme, status);
+    let on_bar = matches!(
+        status,
+        scrollable::Status::Dragged { .. }
+            | scrollable::Status::Hovered {
+                is_vertical_scrollbar_hovered: true,
+                ..
+            }
+    );
+    if !on_bar {
+        let shown = page_scrollbar();
+        if let Background::Color(color) = &mut style.vertical_rail.scroller.background {
+            color.a *= shown;
+        }
+    }
+    style
+}
+
 /// Window x where the area right of the sidebar begins.
 pub const fn sidebar_edge(folded: bool) -> f32 {
     INSET
@@ -146,4 +193,17 @@ pub const fn sidebar_edge(folded: bool) -> f32 {
         } else {
             SIDEBAR_WIDTH
         }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_scrollbar_stays_then_fades() {
+        assert_eq!(shown(Duration::ZERO), 1.0);
+        assert_eq!(shown(SCROLLBAR_STAYS), 1.0);
+        assert!((shown(SCROLLBAR_STAYS + SCROLLBAR_FADES / 2) - 0.5).abs() < 0.01);
+        assert_eq!(shown(SCROLLBAR_STAYS + SCROLLBAR_FADES), 0.0);
+    }
 }

@@ -1013,6 +1013,7 @@ impl App {
                 Task::batch([self.enter(), scroll_page_to(offset)])
             }
             Message::PageScrolled(offset) => {
+                theme::page_scrolled();
                 if let Some(entry) = self.stack.last_mut() {
                     entry.offset = offset;
                 }
@@ -2622,8 +2623,10 @@ impl App {
         subscriptions.push(self.lyrics_extras.subscription(self.showing_lyrics()));
         subscriptions.push(self.profile.subscription());
         subscriptions.push(self.skip.subscription());
-        // Frames while the player grows, the sidebar folds or search opens.
+        // Frames while the player grows, the sidebar folds, search opens or
+        // the page's scrollbar fades.
         if self.morph().is_some()
+            || theme::page_scrollbar() > 0.0
             || self.folding().is_some()
             || self
                 .search_open

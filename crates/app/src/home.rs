@@ -100,6 +100,7 @@ impl App {
                 })
             }
             Msg::Scrolled(viewport) => {
+                theme::page_scrolled();
                 if let Some(entry) = self.stack.last_mut() {
                     entry.offset = viewport.absolute_offset().y;
                 }
@@ -303,7 +304,7 @@ fn page(sections: Vec<Element<'_, Message>>) -> Element<'_, Message> {
         .id(ui::PAGE_SCROLL)
         .on_scroll(|viewport| Message::Home(Msg::Scrolled(viewport)))
         .direction(theme::scrollbar())
-        .style(theme::scroll_style)
+        .style(theme::page_scroll_style)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

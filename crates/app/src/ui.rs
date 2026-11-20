@@ -55,7 +55,7 @@ pub fn scroll_page<'a>(sections: Vec<Element<'a, Message>>) -> Element<'a, Messa
         .id(PAGE_SCROLL)
         .on_scroll(|viewport| Message::PageScrolled(viewport.absolute_offset().y))
         .direction(theme::scrollbar())
-        .style(theme::scroll_style)
+        .style(theme::page_scroll_style)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
