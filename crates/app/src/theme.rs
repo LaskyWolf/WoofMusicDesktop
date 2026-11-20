@@ -76,7 +76,7 @@ pub const GLASS_TINT: Color = Color::from_rgba(0.08, 0.08, 0.09, 0.55);
 pub const INSET: f32 = 12.0;
 /// The sidebar open, and folded down to its icons.
 pub const SIDEBAR_WIDTH: f32 = 264.0;
-pub const SIDEBAR_FOLDED: f32 = 68.0;
+pub const SIDEBAR_FOLDED: f32 = 76.0;
 /// Space between the sidebar and a page's content.
 pub const GUTTER: f32 = 28.0;
 /// Height of a top-level page's title, under the top bar.

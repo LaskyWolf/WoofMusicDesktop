@@ -54,52 +54,50 @@ impl Route {
 impl App {
     /// The sidebar under the top bar: Home and Explore, then the library,
     /// then Settings. Folded, it keeps the icons and the covers.
+    ///
+    /// One layout for every width: icons and covers stay in one column
+    /// while the panel narrows, the cards shrink to squares and the words
+    /// fade, so folding has no jump between two layouts.
     pub(crate) fn sidebar(&self) -> Element<'_, Message> {
-        // While sliding, the open layout shows, cut to the sidebar's width.
-        let sliding = self.folding().is_some();
-        let folded = self.defaults.sidebar_folded && !sliding;
+        let panel = self.sidebar_edge() - theme::INSET;
+        // 0 open, 1 folded, following the panel's width while it slides.
+        let fold = ((theme::SIDEBAR_WIDTH - panel)
+            / (theme::SIDEBAR_WIDTH - theme::SIDEBAR_FOLDED))
+            .clamp(0.0, 1.0);
         let root = &self.stack[0].route;
         let nav = |glyph, label, route: Route| {
-            nav_item(glyph, label, *root == route, folded, Message::Tab(route))
+            nav_item(glyph, label, *root == route, fold, Message::Tab(route))
         };
         // A row like the pages', above them; folded, its label is the tooltip.
-        let fold = nav_item(
+        let toggle = nav_item(
             icons::SIDEBAR,
-            if folded { "Expand" } else { "Collapse" },
+            if self.defaults.sidebar_folded {
+                "Expand"
+            } else {
+                "Collapse"
+            },
             false,
-            folded,
+            fold,
             Message::FoldSidebar,
         );
         let content = column![
-            fold,
+            toggle,
             Space::new().height(4),
             nav(icons::HOME, "Home", Route::Home),
             nav(icons::EXPLORE, "Explore", Route::Explore),
             Space::new().height(8),
-            self.library_head(folded),
-            self.library_list(folded),
+            self.library_head(fold, panel),
+            self.library_list(fold),
             nav(icons::SETTINGS, "Settings", Route::Settings),
         ]
         .spacing(2)
-        .padding(10);
-        let content: Element<'_, Message> = if sliding {
-            // ponytail: a sideways scroll area lets the open layout keep its
-            // width inside a narrower panel; it only lives for the slide.
-            scrollable(content.width(theme::SIDEBAR_WIDTH))
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::hidden(),
-                ))
-                .into()
-        } else {
-            content.into()
-        };
-        let panel = ui::glass_panel(
-            1,
-            22.0,
-            Length::Fixed(self.sidebar_edge() - theme::INSET),
-            Length::Fill,
-            content,
-        );
+        .padding(Padding {
+            top: 10.0,
+            bottom: 10.0,
+            left: SIDE,
+            right: SIDE,
+        });
+        let panel = ui::glass_panel(1, 22.0, Length::Fixed(panel), Length::Fill, content);
         container(panel)
             .padding(Padding {
                 top: title_bar::HEIGHT,
@@ -112,7 +110,7 @@ impl App {
 
     /// Liked Songs, My Top 100 and Downloads as cards, then the filter chips
     /// over the saved items. Nothing for a guest: the list says how to sign in.
-    fn library_head(&self, folded: bool) -> Element<'_, Message> {
+    fn library_head(&self, fold: f32, panel: f32) -> Element<'_, Message> {
         let (Session::SignedIn(_), Some(Load::Loaded(library))) = (&self.session, &self.library)
         else {
             return Space::new().into();
@@ -153,26 +151,30 @@ impl App {
             shortcut_card(
                 &self.covers,
                 urls,
-                title,
-                subtitle,
-                glyph,
-                tint,
-                folded,
+                Card {
+                    title,
+                    subtitle,
+                    glyph,
+                    tint,
+                },
+                fold,
+                panel,
                 selected,
                 Message::Tab(route),
             )
         });
         let mut head = column(cards).spacing(6);
-        if !folded && let Some(card) = crate::downloads::library_card() {
+        if fold == 0.0
+            && let Some(card) = crate::downloads::library_card()
+        {
             head = head.push(card);
         }
         head = head.push(Space::new().height(10));
-        let plus = plus_chip();
-        if folded {
-            head = head.push(container(plus).center_x(Length::Fill));
-        } else {
-            // Only the kinds the library has: an empty filter shows nothing.
-            // They wrap to a second line rather than run past the edge.
+        // Only the kinds the library has: an empty filter shows nothing.
+        // Laid out at the open width and cut by the panel, so they don't
+        // rewrap while the sidebar slides. A fourth kind wraps under the
+        // others: four chips don't fit beside the "+".
+        let chips: Element<'_, Message> = if fold < 1.0 {
             let chips = row(LibraryFilter::ALL
                 .into_iter()
                 .filter(|(chip, _)| !items_of(library, *chip).is_empty())
@@ -180,22 +182,36 @@ impl App {
                     small_chip(
                         label,
                         self.library_filter == Some(chip),
+                        fade(fold),
                         Message::LibraryFilter(chip),
                     )
                 }))
-            .push(plus)
             .spacing(6)
             .wrap()
             .vertical_spacing(6);
-            head = head.push(container(chips).padding([0, 4]));
-        }
-        head = head.push(Space::new().height(6));
-        head.into()
+            scrollable(container(chips).width(CHIPS))
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .width(Length::Fill)
+                .into()
+        } else {
+            Space::new().width(Length::Fill).into()
+        };
+        // Folded, the "+" lands centred under the icons.
+        let line = row![chips, plus_chip()].spacing(6).padding(Padding {
+            left: SIDE,
+            right: SIDE + (PLUS_FOLDED_RIGHT - SIDE) * fold,
+            ..Padding::ZERO
+        });
+        head.push(line).push(Space::new().height(6)).into()
     }
 
     /// The saved playlists, albums, artists and podcasts, scrolling. A guest
     /// sees how to sign in.
-    fn library_list(&self, folded: bool) -> Element<'_, Message> {
+    fn library_list(&self, fold: f32) -> Element<'_, Message> {
+        let words = fade(fold);
+        let open = words > 0.0;
         let list: Element<'_, Message> = match (&self.session, &self.library) {
             (Session::SignedIn(_), Some(Load::Loaded(library))) => {
                 let current = self.route();
@@ -212,18 +228,21 @@ impl App {
                             let selected =
                                 crate::collections::route_of(item).is_some_and(|r| &r == current);
                             let open = ui::open(item, &no_songs);
-                            library_row(&self.covers, item, subtitle, folded, selected, open)
+                            library_row(&self.covers, item, subtitle, fold, selected, open)
                         }))
                         .spacing(2)
                         .into()
                     });
                 let groups: Vec<Element<'_, Message>> = groups.collect();
-                if groups.is_empty() && !folded {
-                    note(if self.syncing {
-                        "Syncing your library…"
-                    } else {
-                        "Saved playlists, albums and artists show up here."
-                    })
+                if groups.is_empty() && open {
+                    note(
+                        if self.syncing {
+                            "Syncing your library…"
+                        } else {
+                            "Saved playlists, albums and artists show up here."
+                        },
+                        words,
+                    )
                 } else {
                     // A hairline between playlists, albums, artists and podcasts.
                     let mut list = Column::new();
@@ -236,21 +255,25 @@ impl App {
                     list.into()
                 }
             }
-            (Session::SignedIn(_), Some(Load::Failed(_))) if !folded => {
-                note("Your library couldn't load.")
+            (Session::SignedIn(_), Some(Load::Failed(_))) if open => {
+                note("Your library couldn't load.", words)
             }
-            (Session::SignedIn(_), _) if !folded => note("Loading your library…"),
-            (Session::SigningIn, _) if !folded => note("Signing in…"),
-            (Session::Guest, _) if !folded => column![
-                note("Sign in to see your playlists, albums and artists here."),
+            (Session::SignedIn(_), _) if open => note("Loading your library…", words),
+            (Session::SigningIn, _) if open => note("Signing in…", words),
+            (Session::Guest, _) if open => column![
+                note(
+                    "Sign in to see your playlists, albums and artists here.",
+                    words
+                ),
                 container(ui::pill_button("Sign In", Message::SignIn)).padding([4, 12]),
             ]
             .spacing(6)
             .into(),
             _ => Space::new().into(),
         };
-        // Folded, the wheel scrolls it: a scrollbar would squeeze the covers.
-        let bar = if folded {
+        // Folded or sliding, the wheel scrolls it: a scrollbar would squeeze
+        // the covers, and would flicker while the panel narrows.
+        let bar = if fold > 0.0 {
             scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(0).scroller_width(0))
         } else {
             theme::scrollbar()
@@ -518,12 +541,41 @@ impl App {
     }
 }
 
-/// A sidebar row: glyph and label, or the glyph alone when folded.
+/// The sidebar's inner margin on each side.
+const SIDE: f32 = 8.0;
+/// Covers in the list and the box around each nav glyph, the same folded
+/// or not (Swift `DesignTokens.thumbSmall`). Folded, the panel is this plus
+/// its margins: every icon and cover sits in one column.
+const ROW_ART: f32 = 40.0;
+/// Space before a row's icon or cover, inside the row's highlight.
+const ROW_INSET: f32 = (theme::SIDEBAR_FOLDED - 2.0 * SIDE - ROW_ART) / 2.0;
+/// The New Playlist button's width.
+const PLUS: f32 = 30.0;
+/// Room for the filter chips beside it in the open sidebar.
+const CHIPS: f32 = theme::SIDEBAR_WIDTH - 4.0 * SIDE - PLUS - 6.0;
+/// The "+"'s right margin folded, inside the sidebar's, so it is centred
+/// under the icons.
+const PLUS_FOLDED_RIGHT: f32 = (theme::SIDEBAR_FOLDED - PLUS) / 2.0 - SIDE;
+
+/// How visible the sidebar's words are as it folds: gone halfway.
+fn fade(fold: f32) -> f32 {
+    (1.0 - 2.0 * fold).max(0.0)
+}
+
+fn faded(color: Color, alpha: f32) -> Color {
+    Color {
+        a: color.a * alpha,
+        ..color
+    }
+}
+
+/// A sidebar row: glyph and label. Folded, the label is gone and becomes
+/// the tooltip.
 fn nav_item<'a>(
     glyph: &'static [u8],
     label: &'a str,
     selected: bool,
-    folded: bool,
+    fold: f32,
     message: Message,
 ) -> Element<'a, Message> {
     // The selected page in the accent, as iOS tints the selected tab.
@@ -533,106 +585,112 @@ fn nav_item<'a>(
         theme::SECONDARY
     };
     let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
-    let content: Element<'a, Message> = if folded {
-        container(glyph).center_x(Length::Fill).into()
-    } else {
-        row![
-            glyph,
-            text(label)
-                .size(15)
-                .font(theme::weight(Weight::Medium))
-                .color(tint),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .into()
-    };
-    let item = button(content)
-        .padding([8, 12])
+    let content = row![
+        container(glyph).center_x(ROW_ART),
+        text(label)
+            .size(15)
+            .font(theme::weight(Weight::Medium))
+            .color(faded(tint, fade(fold)))
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    let item = button(container(content).clip(true))
+        .padding([8.0, ROW_INSET])
         .width(Length::Fill)
         .on_press(message)
         .style(move |_, status| row_style(selected, status));
-    if folded {
+    if fold >= 1.0 {
         crate::downloads::hint(item, label.to_owned())
     } else {
         item.into()
     }
 }
 
-/// Liked Songs, My Top 100 or Downloads (Swift `shortcutTile`): a card in
-/// its colour lit from above, its first two covers fanned, over a big faded
-/// glyph tilted left and cut off by the card's edge. Folded, the glyph alone.
-#[allow(clippy::too_many_arguments)]
-fn shortcut_card<'a>(
-    covers: &'a ui::Covers,
-    urls: &'a [String],
+/// What a shortcut card shows.
+struct Card<'a> {
     title: &'a str,
     subtitle: String,
     glyph: &'static [u8],
     tint: Color,
-    folded: bool,
+}
+
+/// Liked Songs, My Top 100 or Downloads (Swift `shortcutTile`): a card in
+/// its colour lit from above, its first two covers fanned, over a big faded
+/// glyph tilted left and cut off by the card's edge. Folding, it shrinks to
+/// a square of the glyph alone, in line with the covers below.
+fn shortcut_card<'a>(
+    covers: &'a ui::Covers,
+    urls: &'a [String],
+    card: Card<'a>,
+    fold: f32,
+    panel: f32,
     selected: bool,
     message: Message,
 ) -> Element<'a, Message> {
     const RADIUS: f32 = 12.0;
-    // The sidebar's inner width less the ring around the card.
-    const WIDTH: f32 = theme::SIDEBAR_WIDTH - 20.0 - 2.0 * RING;
     // The hover and selected ring sits in the button's padding: a button
     // draws its border under its content, which here is opaque.
     const RING: f32 = 2.0;
     const HEIGHT: f32 = 58.0;
     const COVER: f32 = 34.0;
+    let Card {
+        title,
+        subtitle,
+        glyph,
+        tint,
+    } = card;
+    // The panel less its margins, the card's and the ring: a 40 px square
+    // folded, as the covers below.
+    let width = panel - 2.0 * (SIDE + ROW_INSET - RING) - 2.0 * RING;
+    let height = HEIGHT + (ROW_ART - HEIGHT) * fold;
     // Swift mixes the tint 30 % toward black at the bottom right.
     let darker = Color::from_rgb(tint.r * 0.7, tint.g * 0.7, tint.b * 0.7);
     let fill = Linear::new(Radians(2.4))
         .add_stop(0.0, tint)
         .add_stop(1.0, darker);
-    // The card's colour, light, glow and tilted glyph at any size.
-    let face = move |width: f32, height: f32| {
-        let paint = move |_: &iced::Theme| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(fill))),
-            border: Border::default().rounded(RADIUS),
-            shadow: iced::Shadow {
-                color: Color { a: 0.4, ..tint },
-                offset: iced::Vector::new(0.0, 4.0),
-                blur_radius: 6.0,
-            },
-            ..container::Style::default()
-        };
-        // Light from above.
-        let light = Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.16))
-            .add_stop(0.5, Color::TRANSPARENT);
-        let area = || Space::new().width(width).height(height);
-        stack![
-            container(area()).style(paint),
-            container(area()).style(move |_| container::Style {
-                background: Some(Background::Gradient(Gradient::Linear(light))),
-                border: Border::default().rounded(RADIUS),
-                ..container::Style::default()
-            }),
-            svg(svg::Handle::from_memory(watermark(
-                glyph, width, height, RADIUS
-            )))
-            .width(width)
-            .height(height)
-            // White by tint: drawn untinted, the faded glyph comes out dark.
-            .style(|_, _| svg::Style {
-                color: Some(Color::WHITE)
-            }),
-        ]
+    let paint = move |_: &iced::Theme| container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(fill))),
+        border: Border::default().rounded(RADIUS),
+        shadow: iced::Shadow {
+            color: Color { a: 0.4, ..tint },
+            offset: iced::Vector::new(0.0, 4.0),
+            blur_radius: 6.0,
+        },
+        ..container::Style::default()
     };
-    let card: Element<'a, Message> = if folded {
-        face(ROW_ART, ROW_ART).into()
-    } else {
-        let mut layers = face(WIDTH, HEIGHT);
+    // Light from above.
+    let light = Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.16))
+        .add_stop(0.5, Color::TRANSPARENT);
+    let area = || Space::new().width(width).height(height);
+    let mut layers = stack![
+        container(area()).style(paint),
+        container(area()).style(move |_| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(light))),
+            border: Border::default().rounded(RADIUS),
+            ..container::Style::default()
+        }),
+        svg(svg::Handle::from_memory(watermark(
+            glyph, width, height, RADIUS
+        )))
+        .width(width)
+        .height(height)
+        // White by tint: drawn untinted, the faded glyph comes out dark.
+        .style(|_, _| svg::Style {
+            color: Some(Color::WHITE)
+        }),
+    ];
+    // The covers go first as the card narrows toward them, then the words.
+    let shown = (1.0 - 3.0 * fold).max(0.0);
+    if shown > 0.0 {
         // Two covers left of the glyph, the second over the first, tilted
         // apart as in Swift's `ShortcutCovers`.
         for (url, tilt, left, top) in urls
             .iter()
             .take(2)
             .zip([(-8.0_f32, 52.0, 12.0), (6.0, 30.0, 10.0)])
-            .map(|(url, (tilt, right, top))| (url, tilt, WIDTH - right - COVER, top))
+            .map(|(url, (tilt, right, top))| (url, tilt, width - right - COVER, top))
         {
             if let Some(handle) = covers.get(url) {
                 layers = layers.push(
@@ -642,7 +700,8 @@ fn shortcut_card<'a>(
                             .height(COVER)
                             .content_fit(iced::ContentFit::Cover)
                             .border_radius(7.0)
-                            .rotation(Radians(tilt.to_radians())),
+                            .rotation(Radians(tilt.to_radians()))
+                            .opacity(shown),
                     )
                     .padding(Padding {
                         left,
@@ -652,22 +711,29 @@ fn shortcut_card<'a>(
                 );
             }
         }
+    }
+    let words = fade(fold);
+    if words > 0.0 {
         let words = column![
-            text(title).size(14).font(theme::weight(Weight::Bold)),
+            text(title)
+                .size(14)
+                .font(theme::weight(Weight::Bold))
+                .color(faded(Color::WHITE, words))
+                .wrapping(text::Wrapping::None),
             text(subtitle)
                 .size(12)
                 .font(theme::weight(Weight::Semibold))
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85 * words))
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(1);
-        layers
-            .push(
-                container(words)
-                    .padding(Padding::ZERO.left(12.0))
-                    .center_y(HEIGHT),
-            )
-            .into()
-    };
+        layers = layers.push(
+            container(words)
+                .padding(Padding::ZERO.left(12.0))
+                .center_y(height)
+                .clip(true),
+        );
+    }
     let ring = move |status| {
         if selected {
             Color::from_rgba(1.0, 1.0, 1.0, 0.7)
@@ -677,18 +743,21 @@ fn shortcut_card<'a>(
             Color::TRANSPARENT
         }
     };
-    let card = button(card)
-        .padding(RING)
-        .on_press(message)
-        .style(move |_, status| button::Style {
-            border: Border::default()
-                .rounded(RADIUS + RING)
-                .width(RING)
-                .color(ring(status)),
-            ..button::Style::default()
-        });
-    if folded {
-        crate::downloads::hint(container(card).center_x(Length::Fill), title.to_owned())
+    let card = container(
+        button(layers)
+            .padding(RING)
+            .on_press(message)
+            .style(move |_, status| button::Style {
+                border: Border::default()
+                    .rounded(RADIUS + RING)
+                    .width(RING)
+                    .color(ring(status)),
+                ..button::Style::default()
+            }),
+    )
+    .padding([0.0, ROW_INSET - RING]);
+    if fold >= 1.0 {
+        crate::downloads::hint(card, title.to_owned())
     } else {
         card.into()
     }
@@ -721,7 +790,7 @@ fn library_row<'a>(
     covers: &'a ui::Covers,
     item: &'a YTItem,
     subtitle: &'a str,
-    folded: bool,
+    fold: f32,
     selected: bool,
     message: Option<Message>,
 ) -> Element<'a, Message> {
@@ -743,60 +812,31 @@ fn library_row<'a>(
         ("", YTItem::Podcast(_)) => "Podcast",
         (subtitle, _) => subtitle,
     };
-    list_button(
-        art,
-        item.title(),
-        Some(subtitle.to_owned()),
-        folded,
-        selected,
-        message,
-    )
-}
-
-/// Covers in the list, the same folded or not (Swift `DesignTokens.thumbSmall`).
-const ROW_ART: f32 = 40.0;
-
-fn list_button<'a>(
-    art: Element<'a, Message>,
-    title: &'a str,
-    subtitle: Option<String>,
-    folded: bool,
-    selected: bool,
-    message: Option<Message>,
-) -> Element<'a, Message> {
-    // The sidebar's inner width less the row's padding, the art and the gap.
-    const TEXT: f32 = theme::SIDEBAR_WIDTH - 20.0 - 16.0 - ROW_ART - 12.0;
-    let content: Element<'a, Message> = if folded {
-        container(art).center_x(Length::Fill).into()
-    } else {
-        let mut words = column![
-            text(ui::fit(title, TEXT, 14.0))
-                .size(14)
-                .font(theme::weight(Weight::Medium))
-                .wrapping(text::Wrapping::None),
-        ];
-        if let Some(subtitle) = subtitle {
-            words = words.push(
-                text(ui::fit(&subtitle, TEXT, 12.0))
-                    .size(12)
-                    .color(theme::SECONDARY)
-                    .wrapping(text::Wrapping::None),
-            );
-        }
-        row![art, words.spacing(1)]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into()
-    };
-    let item = button(content)
-        .padding(if folded { [4, 4] } else { [4, 8] })
+    // The open sidebar's inner width less the row's padding, the art and the gap.
+    const TEXT: f32 = theme::SIDEBAR_WIDTH - 2.0 * SIDE - 2.0 * ROW_INSET - ROW_ART - 12.0;
+    let alpha = fade(fold);
+    let words = column![
+        text(ui::fit(item.title(), TEXT, 14.0))
+            .size(14)
+            .font(theme::weight(Weight::Medium))
+            .color(faded(theme::TEXT, alpha))
+            .wrapping(text::Wrapping::None),
+        text(ui::fit(subtitle, TEXT, 12.0))
+            .size(12)
+            .color(faded(theme::SECONDARY, alpha))
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(1);
+    let content = row![art, words].spacing(12).align_y(Alignment::Center);
+    let row = button(container(content).clip(true))
+        .padding([4.0, ROW_INSET])
         .width(Length::Fill)
         .on_press_maybe(message)
         .style(move |_, status| row_style(selected, status));
-    if folded {
-        crate::downloads::hint(item, title.to_owned())
+    if fold >= 1.0 {
+        crate::downloads::hint(row, item.title().to_owned())
     } else {
-        item.into()
+        row.into()
     }
 }
 
@@ -815,35 +855,47 @@ fn row_style(selected: bool, status: button::Status) -> button::Style {
     }
 }
 
-/// A filter chip sized for the sidebar.
-fn small_chip<'a>(label: &'a str, selected: bool, message: Message) -> Element<'a, Message> {
+/// A filter chip sized for the sidebar, at `alpha` while it folds.
+fn small_chip<'a>(
+    label: &'a str,
+    selected: bool,
+    alpha: f32,
+    message: Message,
+) -> Element<'a, Message> {
     button(text(label).size(12).font(theme::weight(Weight::Medium)))
-        .padding([5, 10])
+        .padding([5, 8])
         .on_press(message)
         .style(move |_, status| button::Style {
-            background: Some(Background::Color(if selected {
-                theme::accent()
-            } else if status == button::Status::Hovered {
-                theme::PRESSED
-            } else {
-                theme::HOVER
-            })),
+            background: Some(Background::Color(faded(
+                if selected {
+                    theme::accent()
+                } else if status == button::Status::Hovered {
+                    theme::PRESSED
+                } else {
+                    theme::HOVER
+                },
+                alpha,
+            ))),
             border: Border::default().rounded(14),
-            text_color: if selected {
-                theme::BACKGROUND
-            } else {
-                theme::TEXT
-            },
+            text_color: faded(
+                if selected {
+                    theme::BACKGROUND
+                } else {
+                    theme::TEXT
+                },
+                alpha,
+            ),
             ..button::Style::default()
         })
         .into()
 }
 
-/// The sidebar's New Playlist button, looking like a filter chip.
+/// The sidebar's New Playlist button, as tall as a filter chip.
 fn plus_chip<'a>() -> Element<'a, Message> {
     crate::downloads::hint(
-        button(ui::icon(crate::playlist_edit::icons::PLUS, 16.0))
-            .padding([5, 9])
+        button(container(ui::icon(crate::playlist_edit::icons::PLUS, 16.0)).center_x(Length::Fill))
+            .padding([5, 0])
+            .width(PLUS)
             .on_press(Message::PlaylistEdit(
                 crate::playlist_edit::Msg::NewPlaylist,
             ))
@@ -958,8 +1010,8 @@ fn divider<'a>() -> Element<'a, Message> {
     .into()
 }
 
-fn note<'a>(line: &'a str) -> Element<'a, Message> {
-    container(text(line).size(13).color(theme::SECONDARY))
+fn note<'a>(line: &'a str, alpha: f32) -> Element<'a, Message> {
+    container(text(line).size(13).color(faded(theme::SECONDARY, alpha)))
         .padding([6, 12])
         .into()
 }

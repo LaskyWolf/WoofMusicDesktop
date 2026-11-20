@@ -1733,6 +1733,14 @@ impl App {
 
     /// Window x where the area right of the sidebar begins, while it slides too.
     pub(crate) fn sidebar_edge(&self) -> f32 {
+        // Dev aid: WOOF_FOLD=0.5 holds the sidebar halfway folded.
+        if let Some(fold) = std::env::var("WOOF_FOLD")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            let open = theme::sidebar_edge(false);
+            return open + (theme::sidebar_edge(true) - open) * fold;
+        }
         let folded = self.defaults.sidebar_folded;
         let to = theme::sidebar_edge(folded);
         match self.folding() {
