@@ -931,6 +931,8 @@ fn titled(content: Element<'_, Message>) -> Element<'_, Message> {
 pub mod icons {
     /// `pin.fill`.
     pub const PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3h7a1 1 0 0 1 .8 1.6L15 6.5v3.8l2.6 2.6a1 1 0 0 1 .4.8V15a1 1 0 0 1-1 1h-4v5l-1 1.5L11 21v-5H7a1 1 0 0 1-1-1v-1.3a1 1 0 0 1 .3-.7L9 10.3V6.5L7.7 4.6A1 1 0 0 1 8.5 3z" fill="#fff"/></svg>"##;
+    /// `pin`: the outline for "Pin to Quick Picks".
+    pub const PIN_OUTLINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3h7a1 1 0 0 1 .8 1.6L15 6.5v3.8l2.6 2.6a1 1 0 0 1 .4.8V15a1 1 0 0 1-1 1h-4v5l-1 1.5L11 21v-5H7a1 1 0 0 1-1-1v-1.3a1 1 0 0 1 .3-.7L9 10.3V6.5L7.7 4.6A1 1 0 0 1 8.5 3z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>"##;
     /// `pin.slash`.
     pub const PIN_SLASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3h7a1 1 0 0 1 .8 1.6L15 6.5v3.8l2.6 2.6a1 1 0 0 1 .4.8V15a1 1 0 0 1-1 1h-4v5l-1 1.5L11 21v-5H7a1 1 0 0 1-1-1v-1.3a1 1 0 0 1 .3-.7L9 10.3V6.5L7.7 4.6A1 1 0 0 1 8.5 3z" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/><path d="M4 4l16 16" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>"##;
 }

@@ -228,7 +228,10 @@ pub fn album<'a>(
             cx,
             songs,
             link,
-            ("Save", "Saved"),
+            [
+                ("Save", crate::song_menu::icons::BOOKMARK),
+                ("Saved", crate::song_menu::icons::BOOKMARK_FILL),
+            ],
             true,
             true,
         )),
@@ -282,7 +285,14 @@ pub fn playlist<'a>(
         &playlist.title,
         vec![line, description],
         (!songs.is_empty()).then(|| Message::PlayQueue(songs.clone(), 0)),
-        Some(collections::actions(cx, songs, link, ("", ""), true, true)),
+        Some(collections::actions(
+            cx,
+            songs,
+            link,
+            [("", &[]); 2],
+            true,
+            true,
+        )),
     )];
     page.push(crate::downloads::collection_actions(
         &playlist.playlist_id,
@@ -327,7 +337,10 @@ pub fn artist<'a>(
             cx,
             songs,
             link,
-            ("Subscribe", "Subscribed"),
+            [
+                ("Subscribe", crate::song_menu::icons::PERSON_PLUS),
+                ("Subscribed", crate::song_menu::icons::PERSON_CHECK),
+            ],
             true,
             false,
         )),
@@ -381,7 +394,10 @@ pub fn podcast<'a>(
             cx,
             songs,
             link,
-            ("Subscribe", "Subscribed"),
+            [
+                ("Subscribe", crate::song_menu::icons::BOOKMARK),
+                ("Subscribed", crate::song_menu::icons::BOOKMARK_FILL),
+            ],
             false,
             false,
         )),

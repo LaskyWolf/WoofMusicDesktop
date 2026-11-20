@@ -506,7 +506,7 @@ impl Profile {
         let open = |interval| track_history.then_some(Message::Profile(Msg::Open(interval)));
         let accounts = accounts(covers, profiles, signed_in, changing);
         let mut recaps = vec![recap_row(
-            SPARKLES,
+            crate::song_menu::icons::SPARKLES,
             "This Month's Recap".to_owned(),
             open(recap::month_to_date(now, &tz)),
         )];
@@ -1124,7 +1124,7 @@ fn artwork_image(artwork: Option<&Artwork>, side: f32, radius: f32) -> Element<'
             let wash = Linear::new(Radians(2.4))
                 .add_stop(0.0, Color::from_rgb(a[0] as f32, a[1] as f32, a[2] as f32))
                 .add_stop(1.0, Color::from_rgb(b[0] as f32, b[1] as f32, b[2] as f32));
-            container(ui::icon(NOTE, side * 0.3))
+            container(ui::icon(crate::song_menu::icons::NOTE, side * 0.3))
                 .center(side)
                 .style(move |_| container::Style {
                     background: Some(Background::Gradient(Gradient::Linear(wash))),
@@ -1607,7 +1607,7 @@ fn accounts<'a>(
         !changing && current.is_some_and(|id| profiles.profiles.iter().any(|p| p.id == id));
     rows.push(row_button(
         row![
-            ui::icon(crate::song_menu::icons::PLUS, 16.0).opacity(if can_add {
+            ui::icon(crate::song_menu::icons::PERSON_PLUS, 16.0).opacity(if can_add {
                 1.0_f32
             } else {
                 0.4
@@ -1707,22 +1707,18 @@ fn chrome_button<'a>(icon: &'static [u8], _label: &str, message: Message) -> Ele
         .into()
 }
 
-/// `sparkles`.
-const SPARKLES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><path d="M10 3.5l1.6 4.6a3 3 0 0 0 1.8 1.8L18 11.5l-4.6 1.6a3 3 0 0 0-1.8 1.8L10 19.5l-1.6-4.6a3 3 0 0 0-1.8-1.8L2 11.5l4.6-1.6a3 3 0 0 0 1.8-1.8z"/><path d="M18.5 2l.7 1.9a1.3 1.3 0 0 0 .8.8l1.9.7-1.9.7a1.3 1.3 0 0 0-.8.8l-.7 1.9-.7-1.9a1.3 1.3 0 0 0-.8-.8L15 5.4l1.9-.7a1.3 1.3 0 0 0 .8-.8z"/></g></svg>"##;
 /// `calendar`.
 const CALENDAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></g></svg>"##;
 const PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z" fill="#fff"/></svg>"##;
 const PAUSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2" fill="#fff"/><rect x="14" y="4.5" width="4" height="15" rx="1.2" fill="#fff"/></svg>"##;
 const CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg>"##;
 /// `arrow.counterclockwise`.
-const REPLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 3.5v4.2h4.2"/></g></svg>"##;
+const REPLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5a7.5 7.5 0 1 1-6.5 3.75"/><path d="M14.5 2L12 4.5 14.5 7"/></g></svg>"##;
 /// `lock.fill`.
 const LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7.5 10V7.5a4.5 4.5 0 0 1 9 0V10" fill="none" stroke="#fff" stroke-width="2.4"/><rect x="4.5" y="10" width="15" height="11" rx="2.5" fill="#fff"/></svg>"##;
-/// `checkmark.seal.fill`.
-const SEAL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 1.8l2.6 1.9 3.2-.1 1 3 2.6 1.9-1 3 1 3-2.6 1.9-1 3-3.2-.1L12 22.2l-2.6-1.9-3.2.1-1-3-2.6-1.9 1-3-1-3 2.6-1.9 1-3 3.2.1z" fill="#fff"/></svg>"##;
+/// `checkmark.seal.fill`'s scalloped badge.
+const SEAL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><circle cx="12" cy="12" r="8.6"/><circle cx="20.60" cy="12.00" r="2.4"/><circle cx="19.45" cy="16.30" r="2.4"/><circle cx="16.30" cy="19.45" r="2.4"/><circle cx="12.00" cy="20.60" r="2.4"/><circle cx="7.70" cy="19.45" r="2.4"/><circle cx="4.55" cy="16.30" r="2.4"/><circle cx="3.40" cy="12.00" r="2.4"/><circle cx="4.55" cy="7.70" r="2.4"/><circle cx="7.70" cy="4.55" r="2.4"/><circle cx="12.00" cy="3.40" r="2.4"/><circle cx="16.30" cy="4.55" r="2.4"/><circle cx="19.45" cy="7.70" r="2.4"/></g></svg>"##;
 const SEAL_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7.8 12.2l2.8 2.8 5.6-5.8" fill="none" stroke="#1C1C1E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-/// `music.note`.
-const NOTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="#fff"/><circle cx="17.5" cy="16" r="2.5" fill="#fff"/></svg>"##;
 
 #[cfg(test)]
 mod tests {

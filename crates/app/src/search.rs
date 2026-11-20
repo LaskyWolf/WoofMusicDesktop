@@ -432,16 +432,12 @@ impl State {
         section: &'a SearchSection,
         playing: Option<&str>,
     ) -> Element<'a, Message> {
-        let open = self.filter == Filter::Section(section.title.clone());
         let mut heading = row![ui::section_title(&section.title)]
             .spacing(4)
             .align_y(Alignment::Center);
         if self.filter != Filter::Library {
-            let glyph = if open {
-                icons::CHEVRON_LEFT
-            } else {
-                icons::CHEVRON_RIGHT
-            };
+            // Swift keeps the chevron pointing right, open or not.
+            let glyph = icons::CHEVRON_RIGHT;
             heading = heading.push(
                 ui::icon(glyph, 18.0).style(|_, _| iced::widget::svg::Style {
                     color: Some(theme::SECONDARY),
@@ -602,7 +598,6 @@ pub mod icons {
     /// `eyeglasses`: incognito.
     pub const GLASSES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.5" cy="14.5" r="3.5"/><circle cx="17.5" cy="14.5" r="3.5"/><path d="M10 14.2c1.3-.9 2.7-.9 4 0M3 14l1.6-6.2A1.8 1.8 0 0 1 6.4 6.5H7M21 14l-1.6-6.2a1.8 1.8 0 0 0-1.8-1.3H17"/></g></svg>"##;
     pub const CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-    pub const CHEVRON_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 }
 
 #[cfg(test)]

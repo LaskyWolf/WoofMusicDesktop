@@ -866,7 +866,7 @@ fn cover_image(
             let wash = Linear::new(Radians(2.4))
                 .add_stop(0.0, colors[1])
                 .add_stop(1.0, colors[0]);
-            container(ui::icon(NOTE, side * 0.3))
+            container(ui::icon(crate::song_menu::icons::NOTE, side * 0.3))
                 .center(side)
                 .style(move |_| container::Style {
                     background: Some(Background::Gradient(Gradient::Linear(wash))),
@@ -1585,9 +1585,6 @@ fn cd_overlay(frame: &mut Frame, size: Size, turn: f32) {
             .with_width(1.0),
     );
 }
-
-/// `music.note`.
-const NOTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="#fff"/><circle cx="17.5" cy="16" r="2.5" fill="#fff"/></svg>"##;
 
 #[cfg(test)]
 mod tests {

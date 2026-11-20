@@ -1694,7 +1694,7 @@ fn member_picture<'a>(
 }
 
 /// `person.2.wave.2`.
-pub const PEOPLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M16 5.5a3 3 0 0 1 0 5M18 14.5c1.5.8 2.4 2.4 2.7 4.5"/></g></svg>"##;
+pub const PEOPLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="10.5" r="2.4"/><circle cx="15.2" cy="9.5" r="2.1"/><path d="M4.8 20c.3-2.7 1.9-4.2 4.2-4.2s3.9 1.5 4.2 4.2M13.4 14.4c.6-.3 1.2-.4 1.8-.4 2.2 0 3.7 1.4 4 4M5 5.5a5.5 5.5 0 0 0 0 7M3 3.5a8.5 8.5 0 0 0 0 11M19 5.5a5.5 5.5 0 0 1 0 7M21 3.5a8.5 8.5 0 0 1 0 11"/></g></svg>"##;
 /// `crown.fill`.
 const CROWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z" fill="#fff"/></svg>"##;
 /// `info.circle`.

@@ -3205,50 +3205,53 @@ impl App {
             bottom_right: 0.0,
             bottom_left: 0.0,
         };
-        let image: Element<'a, Message> = match (artwork, song) {
-            // Swift's aspect fill. The artwork comes cut to the cover's
-            // shape, so the corners rounded on the drawn image stay inside.
-            (Some(artwork), _) => iced::widget::image(artwork.cover.clone())
-                .content_fit(iced::ContentFit::Cover)
-                .width(rect.width)
+        let image: Element<'a, Message> =
+            match (artwork, song) {
+                // Swift's aspect fill. The artwork comes cut to the cover's
+                // shape, so the corners rounded on the drawn image stay inside.
+                (Some(artwork), _) => iced::widget::image(artwork.cover.clone())
+                    .content_fit(iced::ContentFit::Cover)
+                    .width(rect.width)
+                    .height(cover_height)
+                    // ponytail: iced_wgpu 0.14's image shader reads the radii
+                    // turned half a turn (`rounded_box_sdf`), so the top corners
+                    // are passed as the bottom ones. Swap back if iced fixes it.
+                    .border_radius(iced::border::Radius {
+                        top_left: 0.0,
+                        top_right: 0.0,
+                        bottom_right: radius,
+                        bottom_left: radius,
+                    })
+                    .into(),
+                (None, Some(song)) => container(ui::cover(
+                    &self.covers,
+                    song.thumbnail_url.as_deref(),
+                    rect.width.max(cover_height),
+                    radius,
+                ))
+                .center_x(rect.width)
                 .height(cover_height)
-                // ponytail: iced_wgpu 0.14's image shader reads the radii
-                // turned half a turn (`rounded_box_sdf`), so the top corners
-                // are passed as the bottom ones. Swap back if iced fixes it.
-                .border_radius(iced::border::Radius {
-                    top_left: 0.0,
-                    top_right: 0.0,
-                    bottom_right: radius,
-                    bottom_left: radius,
+                .clip(true)
+                .into(),
+                (None, None) => container(ui::icon(song_menu::icons::NOTE, 56.0 * u).style(
+                    |_, _| svg::Style {
+                        color: Some(theme::SECONDARY),
+                    },
+                ))
+                .center_x(rect.width)
+                .center_y(cover_height)
+                .style(move |_| container::Style {
+                    // Fades out like a cover, into the glass.
+                    background: Some(Background::Gradient(iced::Gradient::Linear(
+                        iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                            .add_stop(0.62, theme::PRESSED)
+                            .add_stop(1.0, Color::TRANSPARENT),
+                    ))),
+                    border: Border::default().rounded(corners),
+                    ..container::Style::default()
                 })
                 .into(),
-            (None, Some(song)) => container(ui::cover(
-                &self.covers,
-                song.thumbnail_url.as_deref(),
-                rect.width.max(cover_height),
-                radius,
-            ))
-            .center_x(rect.width)
-            .height(cover_height)
-            .clip(true)
-            .into(),
-            (None, None) => container(ui::icon(icons::MUSIC, 56.0 * u).style(|_, _| svg::Style {
-                color: Some(theme::SECONDARY),
-            }))
-            .center_x(rect.width)
-            .center_y(cover_height)
-            .style(move |_| container::Style {
-                // Fades out like a cover, into the glass.
-                background: Some(Background::Gradient(iced::Gradient::Linear(
-                    iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                        .add_stop(0.62, theme::PRESSED)
-                        .add_stop(1.0, Color::TRANSPARENT),
-                ))),
-                border: Border::default().rounded(corners),
-                ..container::Style::default()
-            })
-            .into(),
-        };
+            };
         let under = if has_song {
             now_playing::color_at(
                 artwork,
@@ -3461,7 +3464,7 @@ impl App {
             })
         };
         let volume = row![
-            dim(song_menu::icons::MUTED),
+            dim(song_menu::icons::SPEAKER),
             slider(0.0..=1.0, volume, Message::Volume)
                 .on_release(Message::SaveDefaults)
                 .step(0.01)
@@ -3873,7 +3876,6 @@ fn save_png(path: &str, shot: &window::Screenshot) -> Result<(), Box<dyn std::er
 
 /// Glyphs, filled white; `ui::icon` tints them.
 mod icons {
-    pub const MUSIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 17.5V6.2a1 1 0 0 1 .8-1l9-1.8a1 1 0 0 1 1.2 1v10.9" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="17.5" r="2.5" fill="#fff"/><circle cx="17.5" cy="15.3" r="2.5" fill="#fff"/></svg>"##;
     pub const PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z" fill="#fff"/></svg>"##;
     pub const PAUSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2" fill="#fff"/><rect x="14" y="4.5" width="4" height="15" rx="1.2" fill="#fff"/></svg>"##;
     /// `quote.bubble`.

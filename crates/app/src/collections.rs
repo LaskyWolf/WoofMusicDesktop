@@ -613,7 +613,7 @@ pub fn actions<'a>(
     cx: Ctx<'a>,
     songs: &Arc<Vec<SongItem>>,
     link: Option<String>,
-    labels: (&'static str, &'static str),
+    labels: [(&'static str, &'static [u8]); 2],
     shuffle: bool,
     select: bool,
 ) -> Element<'a, Message> {
@@ -635,10 +635,10 @@ pub fn actions<'a>(
         false,
     ));
     if let Some(on) = cx.saved {
-        let (off_label, on_label) = labels;
+        let [off, on_] = labels;
         pills = pills.push(pill(
-            if on { on_label } else { off_label },
-            Some(if on { icons::CHECK } else { icons::PLUS }),
+            if on { on_.0 } else { off.0 },
+            Some(if on { on_.1 } else { off.1 }),
             Some(Message::Pages(Msg::ToggleSaved)),
             on,
         ));
@@ -654,7 +654,7 @@ pub fn actions<'a>(
     if select && any {
         pills = pills.push(pill(
             "Select",
-            Some(icons::CHECK),
+            Some(icons::CHECK_CIRCLE),
             Some(Message::Pages(Msg::Select(!cx.state.selecting))),
             cx.state.selecting,
         ));
@@ -709,7 +709,7 @@ pub fn bulk_bar<'a>(cx: Ctx<'a>, total: usize, caps: Caps) -> Element<'a, Messag
             .push(pill("Like", Some(icons::HEART), run(Do::Like), false))
             .push(pill(
                 "Add to Playlist",
-                Some(icons::PLAYLIST),
+                Some(icons::ADD_PLAYLIST),
                 run(Do::AddToPlaylist),
                 false,
             ));
@@ -952,13 +952,18 @@ pub fn overlay<'a>(state: &'a State, window: iced::Size) -> Option<Element<'a, M
                 item(icons::ADD_QUEUE, "Add to Queue", run(Do::Queue)),
             ];
             if let Some(route) = route_of(card) {
-                items.push(item(icons::ALBUM, "Open", Message::Pages(Msg::Open(route))));
+                let glyph = match card.as_ref() {
+                    YTItem::Artist(_) => icons::MIC,
+                    YTItem::Playlist(_) => icons::PLAYLIST,
+                    _ => icons::ALBUM,
+                };
+                items.push(item(glyph, "Open", Message::Pages(Msg::Open(route))));
             }
             if let YTItem::Album(album) = card.as_ref()
                 && let Some(id) = album.artists.iter().find_map(|a| a.id.clone())
             {
                 items.push(item(
-                    icons::ARTIST,
+                    icons::MIC,
                     "Go to Artist",
                     Message::Pages(Msg::Open(Route::Artist(id))),
                 ));
