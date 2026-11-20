@@ -13,7 +13,7 @@ use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padd
 use trop::networking::models::yt_item::YTItem;
 
 use crate::pages::LibraryFilter;
-use crate::{App, Load, Message, Route, Session, search, theme, title_bar, ui};
+use crate::{App, Load, Message, Route, Session, glass, search, theme, title_bar, ui};
 
 /// Id of the sidebar's library list.
 const LIBRARY_SCROLL: &str = "sidebar-library";
@@ -453,37 +453,44 @@ impl App {
             &self.profiles,
             self.changing_account(),
         );
-        let full =
-            (self.window.height - title_bar::HEIGHT - theme::PLAYER_HEIGHT - 3.0 * theme::INSET)
-                .clamp(240.0, 760.0);
+        // It opens where the badge is and takes the badge in: its top-right
+        // corner stays on the badge's, which shows again inside it.
+        let top = (title_bar::HEIGHT - CONTROL) / 2.0;
+        let full = (self.window.height - top - theme::PLAYER_HEIGHT - 3.0 * theme::INSET)
+            .clamp(240.0, 800.0);
         // Ease out from the badge's size to the popup's.
         let t = (opened.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
         let t = 1.0 - (1.0 - t).powi(3);
         let width = CONTROL * 3.0 + (PROFILE_WIDTH - CONTROL * 3.0) * t;
         let height = CONTROL + (full - CONTROL) * t;
-        let radius = 22.0_f32.min(height / 2.0);
-        // From the badge's top down to under the top bar.
-        let top = (title_bar::HEIGHT - CONTROL) / 2.0;
-        let top = top + (title_bar::HEIGHT - top) * t;
+        let radius = (CONTROL / 2.0 + (22.0 - CONTROL / 2.0) * t).min(height / 2.0);
         // The body keeps its full size and is uncovered as the glass grows.
         let content = container(
-            scrollable(container(body).padding([24, 24]))
+            column![
+                container(self.profile_badge()).align_right(Length::Fill),
+                scrollable(container(body).padding(Padding {
+                    top: 8.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                }))
                 .direction(theme::scrollbar())
                 .style(theme::scroll_style)
-                .width(PROFILE_WIDTH)
-                .height(full),
+                .height(Length::Fill),
+            ]
+            .width(PROFILE_WIDTH)
+            .height(full),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .align_right(Length::Fill)
         .clip(true);
-        let panel = ui::glass_panel(
-            7,
-            radius,
-            Length::Fixed(width),
-            Length::Fixed(height),
-            content,
-        );
+        let panel = stack![
+            glass::frosted(7, radius, theme::FROSTED_TINT, theme::FROSTED_BLUR),
+            content
+        ]
+        .width(width)
+        .height(height);
         let outside = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
             .on_press(Message::ToggleProfile);
         Some(

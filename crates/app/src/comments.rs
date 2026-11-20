@@ -19,7 +19,9 @@ use trop::services::comments_service::{CommentsError, CommentsService};
 use crate::ui::{self, Covers};
 use crate::{Message, theme, title_bar};
 
-const WIDTH: f32 = 380.0;
+/// Comments the full player's card shows.
+const PREVIEW: usize = 2;
+const PREVIEW_AVATAR: f32 = 28.0;
 const SCROLL: &str = "comments";
 const AVATAR: f32 = 36.0;
 /// Replies sit under the comment's text, past its avatar.
@@ -117,7 +119,7 @@ impl Comments {
         video_id: Option<&str>,
     ) -> Task<Message> {
         match video_id {
-            Some(id) if self.open && id != self.video_id => self.load(service, id.to_owned()),
+            Some(id) if id != self.video_id => self.load(service, id.to_owned()),
             _ => Task::none(),
         }
     }
@@ -452,21 +454,48 @@ impl Comments {
         if self.can_post() && signed_in {
             panel = panel.push(self.composer());
         }
-        container(ui::glass_panel(
-            5,
-            22.0,
-            Length::Fixed(WIDTH),
-            Length::Fill,
-            panel,
-        ))
-        .padding(Padding {
-            top: title_bar::HEIGHT,
-            right: theme::INSET,
-            bottom: theme::PLAYER_HEIGHT + 2.0 * theme::INSET,
-            left: 0.0,
-        })
-        .align_right(Length::Fill)
-        .into()
+        panel.into()
+    }
+
+    /// The full player's Comments card: the count and the first comments.
+    pub fn preview<'a>(&'a self, covers: &'a Covers) -> Element<'a, Message> {
+        let status = |label: &'a str| -> Element<'a, Message> {
+            text(label).size(14).color(theme::SECONDARY).into()
+        };
+        match &self.phase {
+            Phase::Loading => status("Loading…"),
+            Phase::Disabled => status("Comments are off for this song."),
+            Phase::Failed(_) => status("Comments didn't load."),
+            Phase::Loaded if self.items.is_empty() => status("No comments yet."),
+            Phase::Loaded => Column::with_children(self.items.iter().take(PREVIEW).map(|item| {
+                row![
+                    ui::cover(
+                        covers,
+                        item.author.avatar_url.as_deref(),
+                        PREVIEW_AVATAR,
+                        PREVIEW_AVATAR / 2.0
+                    ),
+                    column![
+                        text(item.author.name.as_str())
+                            .size(12)
+                            .font(theme::weight(Weight::Medium))
+                            .color(theme::SECONDARY),
+                        text(plain(item)).size(14).line_height(1.35),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                ]
+                .spacing(10)
+                .into()
+            }))
+            .spacing(14)
+            .into(),
+        }
+    }
+
+    /// "1.2K comments", once loaded.
+    pub fn count(&self) -> Option<&str> {
+        self.total_count_text.as_deref()
     }
 
     fn list<'a>(&'a self, covers: &'a Covers) -> Element<'a, Message> {
@@ -688,6 +717,24 @@ fn comment_row<'a>(
     ]
     .spacing(12)
     .into()
+}
+
+/// The comment's words as plain text, cut to a preview's length.
+fn plain(item: &CommentItem) -> String {
+    const LIMIT: usize = 160;
+    let words: String = item
+        .runs
+        .iter()
+        .map(|run| match run {
+            CommentTextRun::Text(text)
+            | CommentTextRun::Link { text, .. }
+            | CommentTextRun::Timestamp { text, .. } => text.as_str(),
+        })
+        .collect();
+    match words.char_indices().nth(LIMIT) {
+        Some((end, _)) => format!("{}…", words[..end].trim_end()),
+        None => words,
+    }
 }
 
 /// The comment's words, with links and timestamps that can be clicked.

@@ -63,8 +63,6 @@ pub struct Scene<'a> {
     pub window: Size,
     /// Window x where the player's content begins, right of the sidebar.
     pub left: f32,
-    pub queue_open: bool,
-    pub lyrics_open: bool,
     pub covers: &'a ui::Covers,
     pub sleep_left: Option<Duration>,
 }
@@ -208,33 +206,9 @@ impl Looks {
     }
 }
 
-/// Where the cover sits in the full player (`now_playing::stage`'s maths).
+/// Where the cover sits in the full player.
 fn cover_rect(scene: &Scene<'_>) -> Rectangle {
-    let (w, h) = (scene.window.width, scene.window.height);
-    let top = crate::title_bar::HEIGHT + 8.0;
-    let right = if scene.queue_open {
-        now_playing::QUEUE_WIDTH + theme::INSET + theme::CONTENT_RIGHT
-    } else {
-        theme::CONTENT_RIGHT
-    };
-    let bottom = theme::PLAYER_HEIGHT + 2.0 * theme::INSET + 24.0;
-    let area = Size::new(w - scene.left - right, h - top - bottom);
-    let (width, left) = if scene.lyrics_open && area.width >= now_playing::SPLIT_MIN {
-        ((area.width - now_playing::SPLIT_GAP) * 0.42, scene.left)
-    } else {
-        (area.width, scene.left)
-    };
-    let side = (area.height - now_playing::INFO_HEIGHT)
-        .min(width)
-        .clamp(160.0, now_playing::MAX_COVER);
-    let column = side + 28.0 + now_playing::INFO_HEIGHT - 28.0;
-    Rectangle::new(
-        Point::new(
-            left + (width - side) / 2.0,
-            top + (area.height - column) / 2.0,
-        ),
-        Size::new(side, side),
-    )
+    now_playing::Layout::new(scene.window, scene.left - theme::GUTTER).cover
 }
 
 struct Rings {
@@ -486,7 +460,7 @@ pub fn fullscreen_cover<'a>(
         ..button::Style::default()
     });
     let layers = stack![
-        now_playing::background(artwork, style),
+        now_playing::background(artwork, style, 0.0),
         container(cover)
             .width(Length::Fill)
             .height(Length::Fill)

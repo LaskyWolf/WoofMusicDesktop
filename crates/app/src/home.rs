@@ -242,13 +242,19 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                 {
                     sections.push(podcasts(app, section));
                 }
+                // Swift `sectionView`: only Forgotten Favorites and songs-only
+                // server shelves are rows; Daily Discover and the rest are cards.
                 section => {
-                    let limit = if section.is_songs_only() { 12 } else { 10 };
-                    sections.push(ui::section(
+                    let rows = match section {
+                        HomeSection::ForgottenFavorites(_) => true,
+                        HomeSection::HomePage(shelf, _) => shelf.is_songs_only(),
+                        _ => false,
+                    };
+                    sections.push(ui::shelf(
                         covers,
                         section.display_title(),
                         section.items(),
-                        limit,
+                        rows,
                         playing,
                     ));
                 }
@@ -348,12 +354,16 @@ fn quick_picks<'a>(
     Some(
         column![
             ui::section_title("Quick Picks"),
-            Row::with_children(pages)
-                .spacing(24)
-                .width(Length::Fill)
-                .wrap()
-                .vertical_spacing(8)
-                .align_x(Alignment::Center),
+            // Pages sit as close as the cards inside them. iced centres the
+            // lines against the widest one; the container centres the block.
+            container(
+                Row::with_children(pages)
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(8)
+                    .align_x(Alignment::Center)
+            )
+            .center_x(Length::Fill),
         ]
         .spacing(14)
         .into(),

@@ -6,7 +6,7 @@ struct Uniforms {
     region: vec4<f32>, // where `backdrop` was copied from, physical px: x, y, width, height
     params: vec4<f32>, // window width, window height, corner radius (px), scale factor
     tint: vec4<f32>,   // tint colour, alpha = strength
-    flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied
+    flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied; y: blur (logical px)
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -34,10 +34,10 @@ fn sample_at(px: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(backdrop, backdrop_sampler, uv, 0.0).rgb;
 }
 
-// Small disk blur: frosts the glass without hiding what is behind it.
+// Disk blur: frosts the glass. Wider blurs take more taps so they stay smooth.
 fn frosted(px: vec2<f32>, radius: f32) -> vec3<f32> {
     var sum = sample_at(px);
-    let taps = 12;
+    let taps = i32(clamp(radius / u.params.w * 1.7, 12.0, 48.0));
     for (var i = 0; i < taps; i++) {
         let a = f32(i) * 2.39996; // golden angle spiral
         let r = radius * sqrt((f32(i) + 0.5) / f32(taps));
@@ -78,7 +78,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // with a colour split that grows with the bend, like a lens edge.
         let bend = curve * 22.0 * scale;
         let base = px + n * bend;
-        let blur = 7.0 * scale;
+        let blur = u.flags.y * scale;
         col = vec3(
             frosted(base + n * bend * 0.06, blur).r,
             frosted(base, blur).g,

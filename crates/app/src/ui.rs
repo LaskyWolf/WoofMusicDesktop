@@ -38,8 +38,9 @@ pub type Covers = HashMap<String, image::Handle>;
 
 /// Space around the scrolling content, inside the area the shell gives a
 /// page (right of the sidebar, under the top bar and title): above the player bar.
+/// The top clears the title: the page scrolls up under it (see `fade`).
 pub const CONTENT_PADDING: Padding = Padding {
-    top: 8.0,
+    top: 8.0 + theme::TITLE_HEIGHT,
     right: theme::CONTENT_RIGHT,
     bottom: theme::PLAYER_HEIGHT + 2.0 * theme::INSET + 32.0,
     left: theme::GUTTER,
@@ -105,6 +106,56 @@ pub fn section_items<'a>(
         .vertical_spacing(24)
         .into()
     }
+}
+
+/// Swift `HorizontalSection`: a titled shelf that scrolls sideways. Songs-only
+/// shelves stack their rows four high (`songsSection`); the rest are cards
+/// (`mixedSection`).
+pub fn shelf<'a>(
+    covers: &'a Covers,
+    title: &'a str,
+    items: &'a [YTItem],
+    rows: bool,
+    playing: Option<&str>,
+) -> Element<'a, Message> {
+    let songs = songs_of(items);
+    let is_playing = |item: &YTItem| playing.is_some() && item.video_id() == playing;
+    let content: Element<'a, Message> = if rows {
+        iced::widget::Row::with_children(items.chunks(4).map(|column| {
+            iced::widget::Column::with_children(
+                column
+                    .iter()
+                    .map(|item| song_cell(covers, item, &songs, is_playing(item))),
+            )
+            .spacing(4)
+            .into()
+        }))
+        .spacing(12)
+        .into()
+    } else {
+        iced::widget::Row::with_children(
+            items
+                .iter()
+                .map(|item| tile(covers, item, subtitle(item), &songs, is_playing(item))),
+        )
+        .spacing(20)
+        .align_y(Alignment::Start)
+        .into()
+    };
+    column![
+        section_title(title),
+        scrollable(content)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new()
+                    .width(4)
+                    .scroller_width(4)
+                    .spacing(8),
+            ))
+            .style(theme::scroll_style)
+            .width(Length::Fill),
+    ]
+    .spacing(14)
+    .into()
 }
 
 pub fn section_title<'a>(title: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
@@ -638,37 +689,7 @@ pub fn glass_hug<'a>(
         .into()
 }
 
-/// The fade at the top of a scrolled page, under its title (iOS 26 scroll edge).
-pub fn scroll_edge<'a>() -> Element<'a, Message> {
-    let fade = Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(
-            0.0,
-            Color {
-                a: 0.45,
-                ..theme::BACKGROUND
-            },
-        )
-        .add_stop(
-            0.55,
-            Color {
-                a: 0.2,
-                ..theme::BACKGROUND
-            },
-        )
-        .add_stop(1.0, Color::TRANSPARENT);
-    container(
-        container(Space::new())
-            .width(Length::Fill)
-            .height(24.0)
-            .style(move |_| container::Style {
-                background: Some(Background::Gradient(Gradient::Linear(fade))),
-                ..container::Style::default()
-            }),
-    )
-    .into()
-}
-
-/// A faint wash behind everything.
+/// A faint wash behind everything. `fade.wgsl` repeats its gradient.
 pub fn wash<'a>() -> Element<'a, Message> {
     let (from, to) = theme::PALETTES[4];
     let gradient = Linear::new(Radians(2.4))
@@ -717,5 +738,62 @@ mod format_bytes_tests {
     fn a_size_that_rounds_up_to_1000_moves_to_the_next_unit() {
         assert_eq!(format_bytes(999_999), "1.0 MB");
         assert_eq!(format_bytes(999_950_000), "1.0 GB");
+    }
+}
+
+/// WoofTube's `WatchProgressLine`: an accent strip along the bottom edge of a
+/// rounded card, cut by its corners, with no track behind it.
+pub fn edge_line<'a>(progress: f32, radius: f32) -> Element<'a, Message> {
+    iced::widget::canvas(EdgeLine { progress, radius })
+        .width(Length::Fill)
+        .height(EDGE_LINE)
+        .into()
+}
+
+/// WoofTube draws its line 3 pt tall.
+pub const EDGE_LINE: f32 = 3.0;
+
+struct EdgeLine {
+    progress: f32,
+    radius: f32,
+}
+
+impl iced::widget::canvas::Program<Message> for EdgeLine {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &iced::Theme,
+        bounds: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let (width, height, r) = (bounds.width, bounds.height, self.radius);
+        let end = width * self.progress.clamp(0.0, 1.0);
+        // How far a corner cuts in, `d` px above the bottom edge.
+        let inset = |d: f32| r - (r * r - (r - d).powi(2)).max(0.0).sqrt();
+        const STEPS: u16 = 6;
+        let path = Path::new(|p| {
+            // Down the left corner, then up the right one; the progress cuts both.
+            for i in 0..=STEPS {
+                let d = height * (1.0 - f32::from(i) / f32::from(STEPS));
+                let point = iced::Point::new(inset(d).min(end), height - d);
+                if i == 0 {
+                    p.move_to(point);
+                } else {
+                    p.line_to(point);
+                }
+            }
+            for i in 0..=STEPS {
+                let d = height * f32::from(i) / f32::from(STEPS);
+                p.line_to(iced::Point::new((width - inset(d)).min(end), height - d));
+            }
+            p.close();
+        });
+        frame.fill(&path, theme::accent());
+        vec![frame.into_geometry()]
     }
 }

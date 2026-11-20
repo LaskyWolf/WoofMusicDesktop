@@ -10,10 +10,12 @@ mod corners;
 mod desktop_entry;
 mod downloads;
 mod equalizer;
+mod fade;
 mod feeds;
 mod glass;
 mod home;
 mod integrations;
+mod kinetic;
 mod login;
 mod looks;
 mod lyrics;
@@ -45,7 +47,7 @@ use std::time::{Duration, Instant};
 use iced::font::Weight;
 use iced::widget::operation::{focus, scroll_to};
 use iced::widget::{
-    Space, button, column, container, opaque, row, scrollable, slider, stack, svg, text,
+    Space, button, column, container, mouse_area, opaque, row, scrollable, slider, stack, svg, text,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Size, Subscription,
@@ -300,6 +302,8 @@ struct App {
     switching: bool,
     /// When the profile popup under the account badge opened; `None` while closed.
     profile_open: Option<Instant>,
+    /// When the bar last started growing into the full player, or shrinking back.
+    morph: Option<Instant>,
     maximized: bool,
     /// Never empty: the last entry is the page on screen.
     stack: Vec<Entry>,
@@ -437,6 +441,8 @@ pub enum Message {
     Navigate(Route),
     /// The artist a song menu looked up by name, and the page it was asked from.
     ArtistFound(Route, String),
+    /// An artist's page, looked up by name when the song carries no id.
+    OpenArtist(trop::networking::models::yt_item::YTArtist),
     /// A sidebar tab: start over from that page.
     Tab(Route),
     /// Show the sidebar's icons only, or all of it.
@@ -595,6 +601,7 @@ impl App {
             profiles: Registry::load(),
             switching: false,
             profile_open: None,
+            morph: None,
             services: services.clone(),
             maximized: false,
             stack,
@@ -978,6 +985,16 @@ impl App {
                 self.update(Message::Navigate(Route::Artist(id)))
             }
             Message::ArtistFound(..) => Task::none(),
+            Message::OpenArtist(artist) => match artist.id {
+                Some(id) => self.update(Message::Navigate(Route::Artist(id))),
+                None => {
+                    let from = self.route().clone();
+                    Task::perform(
+                        self.services.clone().artist_id_by_name(artist.name),
+                        move |id| id.map_or(Message::Noop, |id| Message::ArtistFound(from, id)),
+                    )
+                }
+            },
             Message::Tab(route) => {
                 self.now_playing = false;
                 self.stack = vec![Entry { route, offset: 0.0 }];
@@ -1402,8 +1419,7 @@ impl App {
                 if self.now_playing {
                     self.close_now_playing()
                 } else {
-                    self.now_playing = self.player.song().is_some();
-                    Task::none()
+                    self.open_now_playing()
                 }
             }
             Message::ToggleQueue => {
@@ -1411,27 +1427,30 @@ impl App {
                 if !self.queue_open {
                     return Task::none();
                 }
+                // The queue opens in the full player's right column.
+                let open = self.open_now_playing();
                 self.comments.open = false;
                 // The queue panel would cover the lyrics.
                 self.lyrics_open = false;
                 // Open on the playing song, a few rows below the top.
                 let y = (self.player.queue.index.saturating_sub(2)) as f32 * ui::TRACK_ROW;
-                scroll_to(
-                    now_playing::QUEUE_SCROLL,
-                    scrollable::AbsoluteOffset { x: 0.0, y },
-                )
+                Task::batch([
+                    open,
+                    scroll_to(
+                        now_playing::QUEUE_SCROLL,
+                        scrollable::AbsoluteOffset { x: 0.0, y },
+                    ),
+                ])
             }
             Message::ToggleComments => {
                 self.comments.open = !self.comments.open;
                 if !self.comments.open {
                     return Task::none();
                 }
-                // One panel at a time, like Swift's player; this one covers the lyrics too.
+                // One panel at a time, like Swift's player.
                 self.queue_open = false;
                 self.lyrics_open = false;
-                let video_id = self.player.song().map(|song| song.video_id.clone());
-                self.comments
-                    .follow(&self.services.comments, video_id.as_deref())
+                self.open_now_playing()
             }
             Message::Comments(message) => {
                 let task = self.comments.update(message, &self.services.comments);
@@ -1449,7 +1468,7 @@ impl App {
                     self.lyrics_open = true;
                     self.queue_open = false;
                     self.comments.open = false;
-                    self.now_playing = self.player.song().is_some();
+                    return self.open_now_playing();
                 }
                 Task::none()
             }
@@ -1673,12 +1692,40 @@ impl App {
 
     /// Closes Now Playing and puts the page below back where it was scrolled:
     /// it left the widget tree, and with it its scroll position.
+    /// The bar grows into the full player, which loads the song's comments
+    /// for its card.
+    fn open_now_playing(&mut self) -> Task<Message> {
+        if self.now_playing || self.player.song().is_none() {
+            return Task::none();
+        }
+        self.now_playing = true;
+        self.morph = Some(Instant::now());
+        let video_id = self.player.song().map(|song| song.video_id.clone());
+        self.comments
+            .follow(&self.services.comments, video_id.as_deref())
+    }
+
+    /// The full player shrinks back into the bar; it opens on its cards next time.
     fn close_now_playing(&mut self) -> Task<Message> {
         if !self.now_playing {
             return Task::none();
         }
         self.now_playing = false;
+        self.morph = Some(Instant::now());
+        self.queue_open = false;
+        self.comments.open = false;
+        self.lyrics_open = false;
         scroll_page_to(self.stack.last().map_or(0.0, |entry| entry.offset))
+    }
+
+    /// How far the bar has grown into the full player (0 the bar, 1 the
+    /// player), while it grows or shrinks.
+    fn morph(&self) -> Option<f32> {
+        let progress = self.morph?.elapsed().as_secs_f32() / MORPH.as_secs_f32();
+        (progress < 1.0).then(|| {
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            if self.now_playing { eased } else { 1.0 - eased }
+        })
     }
 
     /// Starts loading what the page on screen needs, unless it is loaded or loading.
@@ -1947,13 +1994,7 @@ impl App {
             Action::RemoveDownload => {
                 self.update_download(downloads::Msg::RemoveSongs(vec![song.video_id]))
             }
-            Action::OpenArtist(artist) => {
-                let name = artist.name;
-                let from = self.route().clone();
-                Task::perform(self.services.clone().artist_id_by_name(name), move |id| {
-                    id.map_or(Message::Noop, |id| Message::ArtistFound(from, id))
-                })
-            }
+            Action::OpenArtist(artist) => self.update(Message::OpenArtist(artist)),
             Action::ShowArtists => {
                 let kinds = song_menu::named_artists(&song)
                     .into_iter()
@@ -2317,8 +2358,12 @@ impl App {
             saved,
             self.fetch_lyrics(),
             segments,
-            self.comments
-                .follow(&self.services.comments, Some(&video_id)),
+            if self.now_playing {
+                self.comments
+                    .follow(&self.services.comments, Some(&video_id))
+            } else {
+                Task::none()
+            },
         ])
     }
 
@@ -2543,10 +2588,11 @@ impl App {
         subscriptions.push(self.lyrics_extras.subscription(self.showing_lyrics()));
         subscriptions.push(self.profile.subscription());
         subscriptions.push(self.skip.subscription());
-        // Frames while the profile popup grows.
+        // Frames while the profile popup or the player grows.
         if self
             .profile_open
             .is_some_and(|opened| opened.elapsed() < shell::POP)
+            || self.morph().is_some()
         {
             subscriptions.push(window::frames().map(Message::LooksFrame));
         }
@@ -2581,34 +2627,36 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let now_playing = self.player.song().filter(|_| self.now_playing);
+        let edge = theme::sidebar_edge(self.defaults.sidebar_folded);
+        let morph = self.morph();
+        // The full player, once the bar has grown into it.
+        let now_playing = self
+            .player
+            .song()
+            .filter(|_| self.now_playing && morph.is_none());
         let (backdrop, page) = match now_playing {
-            Some(song) => (
-                now_playing::background(
-                    self.current_artwork(),
-                    self.settings.prefs.player_background_style,
-                ),
-                now_playing::view(
-                    &self.covers,
-                    self.current_artwork(),
-                    song,
-                    self.queue_open,
-                    self.lyrics
-                        .as_ref()
-                        .filter(|(id, _)| self.lyrics_open && *id == song.video_id)
-                        .map(|(_, lyrics)| now_playing::LyricsPane {
-                            lyrics,
-                            time: self.player.seeking.unwrap_or(self.player.position),
-                            prefs: &self.settings.prefs,
-                            extras: &self.lyrics_extras,
-                            video_id: &song.video_id,
-                        }),
-                ),
-            ),
+            Some(song) => {
+                let layout = now_playing::Layout::new(self.window, edge);
+                (
+                    now_playing::background(
+                        self.current_artwork(),
+                        self.settings.prefs.player_background_style,
+                        0.0,
+                    ),
+                    now_playing::view(
+                        &self.covers,
+                        self.current_artwork(),
+                        song,
+                        layout,
+                        edge,
+                        self.full_controls(layout.left.width),
+                        self.player_column(song, layout.right.width),
+                    ),
+                )
+            }
             None => (ui::wash(), self.page()),
         };
-        // Right of the sidebar: the page under the top bar and its title,
-        // the side panels, the player bar.
+        // Right of the sidebar: the page under the top bar and its title.
         let title = now_playing
             .is_none()
             .then(|| self.route().title())
@@ -2616,12 +2664,15 @@ impl App {
         let page = match (now_playing, title) {
             (Some(_), _) => page,
             (None, title) => {
-                let top = title_bar::HEIGHT + title.map_or(0.0, |_| theme::TITLE_HEIGHT);
+                // Pages pad their content by a title's height and scroll up
+                // under the title, or under the top bar when they have none,
+                // fading into the backdrop there.
+                let top = title_bar::HEIGHT + title.map_or(0.0, |_| theme::TITLE_HEIGHT)
+                    - theme::TITLE_HEIGHT;
                 let scrolled = self.stack.last().map_or(0.0, |entry| entry.offset) > 0.0;
                 let mut area = stack![page];
-                // Scrolled content fades out under the title.
                 if scrolled {
-                    area = area.push(ui::scroll_edge());
+                    area = area.push(fade::layer(theme::TITLE_HEIGHT));
                 }
                 container(area)
                     .padding(Padding {
@@ -2638,45 +2689,33 @@ impl App {
                 self.page_title(title)
             ]);
         }
-        if self.comments.open && self.player.song().is_some() {
-            main = main.push(
-                self.comments
-                    .view(&self.covers, matches!(self.session, Session::SignedIn(_))),
-            );
-        }
-        if self.queue_open && self.player.song().is_some() {
-            main = main.push(now_playing::queue(
-                &self.covers,
-                &self.queue_list,
-                &self.player.queue.songs,
-                self.player.queue.index,
-                self.queue_drag,
-            ));
-        }
         if let Some((_, notice)) = &self.notice {
             main = main.push(notice_view(notice));
         }
-        // Bottom to top: the page, the top bar, the player bar, the sidebar.
+        // Bottom to top: the page, the bar growing into the player, the top
+        // bar, the player bar, the sidebar.
         let mut layers = stack![
             backdrop,
             container(main.width(Length::Fill).height(Length::Fill)).padding(Padding {
-                left: theme::sidebar_edge(self.defaults.sidebar_folded),
+                left: edge,
                 ..Padding::ZERO
             }),
-            self.top_bar(self.stack.len() > 1 || now_playing.is_some()),
-            self.player_bar(),
-            self.sidebar(),
         ]
         .width(Length::Fill)
         .height(Length::Fill);
+        if let Some(t) = morph {
+            layers = layers.push(self.morph_layer(t, edge));
+        }
+        layers = layers
+            .push(self.top_bar(self.stack.len() > 1 || now_playing.is_some()))
+            .push(self.player_bar())
+            .push(self.sidebar());
         if now_playing.is_some()
             && let Some(sky) = self.looks.overlay(
                 Instant::now(),
                 &looks::Scene {
                     window: self.window,
                     left: theme::sidebar_edge(self.defaults.sidebar_folded) + theme::GUTTER,
-                    queue_open: self.queue_open,
-                    lyrics_open: self.lyrics_open,
                     covers: &self.covers,
                     sleep_left: self.sleep.left(Instant::now()),
                 },
@@ -2762,7 +2801,135 @@ impl App {
                 layers = layers.push(corners::layer());
             }
         }
-        song_menu::root(layers)
+        kinetic::kinetic(song_menu::root(layers))
+    }
+
+    /// The full player's right column: the Lyrics, Up Next and Comments
+    /// cards, or the one a click opened to the whole column.
+    fn player_column<'a>(&'a self, song: &'a SongItem, width: f32) -> Element<'a, Message> {
+        let signed_in = matches!(self.session, Session::SignedIn(_));
+        let pane = self
+            .lyrics
+            .as_ref()
+            .filter(|(id, _)| *id == song.video_id)
+            .map(|(_, lyrics)| now_playing::LyricsPane {
+                lyrics,
+                time: self.player.seeking.unwrap_or(self.player.position),
+                prefs: &self.settings.prefs,
+                extras: &self.lyrics_extras,
+                video_id: &song.video_id,
+            });
+        if self.comments.open {
+            return now_playing::panel(self.comments.view(&self.covers, signed_in));
+        }
+        if self.queue_open {
+            return now_playing::panel(now_playing::queue(
+                &self.covers,
+                &self.queue_list,
+                &self.player.queue.songs,
+                self.player.queue.index,
+                self.queue_drag,
+                width,
+            ));
+        }
+        if self.lyrics_open
+            && let Some(pane) = pane
+        {
+            return now_playing::panel(
+                column![
+                    now_playing::panel_header("Lyrics", None, Message::ToggleLyrics),
+                    now_playing::lyrics_body(pane),
+                ]
+                .into(),
+            );
+        }
+        let lyrics = match pane {
+            Some(pane) => now_playing::lyrics_preview(pane),
+            None => text("Looking for lyrics…")
+                .size(14)
+                .color(theme::SECONDARY)
+                .into(),
+        };
+        let songs = &self.player.queue.songs;
+        let cards = column![
+            now_playing::card(icons::LYRICS, "Lyrics", None, lyrics, Message::ToggleLyrics),
+            now_playing::card(
+                icons::QUEUE,
+                "Up Next",
+                None,
+                now_playing::up_next(&self.covers, songs, self.player.queue.index),
+                Message::ToggleQueue,
+            ),
+            now_playing::card(
+                comments::icons::COMMENTS,
+                "Comments",
+                self.comments.count(),
+                self.comments.preview(&self.covers),
+                Message::ToggleComments,
+            ),
+        ]
+        .spacing(12);
+        scrollable(cards)
+            .direction(theme::scrollbar())
+            .style(theme::scroll_style)
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// The bar growing into the full player (`t` 0 to 1) or shrinking back:
+    /// the player's colours fill a rounded panel from the bar's place to the
+    /// window, and the cover flies from the bar to its place in the player.
+    fn morph_layer(&self, t: f32, edge: f32) -> Element<'_, Message> {
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        let bar_left = ((self.window.width - self.bar_width()) / 2.0).max(self.bar_min_left());
+        let bar_top = self.window.height - theme::INSET - MINI_HEIGHT;
+        let x = lerp(bar_left, 0.0);
+        let y = lerp(bar_top, 0.0);
+        let width = lerp(self.bar_width(), self.window.width);
+        let height = lerp(MINI_HEIGHT, self.window.height);
+        let panel = container(
+            container(now_playing::background(
+                self.current_artwork(),
+                self.settings.prefs.player_background_style,
+                lerp(MINI_RADIUS, 0.0),
+            ))
+            .width(width)
+            .height(height),
+        )
+        .padding(Padding {
+            top: y,
+            left: x,
+            ..Padding::ZERO
+        });
+        let target = now_playing::Layout::new(self.window, edge).cover;
+        // The mini bar's cover sits 10 px in, centred on its height.
+        let from = iced::Rectangle::new(
+            Point::new(bar_left + 10.0, bar_top + (MINI_HEIGHT - ui::THUMB) / 2.0),
+            Size::new(ui::THUMB, ui::THUMB),
+        );
+        let side = lerp(from.width, target.width);
+        let radius = lerp(6.0, now_playing::COVER_RADIUS);
+        let url = self
+            .player
+            .song()
+            .and_then(|song| song.thumbnail_url.as_deref());
+        let cover: Element<'_, Message> = match self.current_artwork() {
+            Some(artwork) => iced::widget::image(artwork.image.clone())
+                .width(side)
+                .height(side)
+                .border_radius(radius)
+                .into(),
+            None => ui::cover(&self.covers, url, side, radius),
+        };
+        let cover = container(cover).padding(Padding {
+            top: lerp(from.y, target.y),
+            left: lerp(from.x, target.x),
+            ..Padding::ZERO
+        });
+        stack![panel, cover]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn page(&self) -> Element<'_, Message> {
@@ -2865,61 +3032,19 @@ impl App {
         }
     }
 
+    /// The floating bar; the full player has its controls in its left column.
     fn player_bar(&self) -> Element<'_, Message> {
+        if self.now_playing || self.morph().is_some() {
+            return Space::new().into();
+        }
+        self.mini_bar(self.heart())
+    }
+
+    /// Like, in the accent when liked.
+    fn heart(&self) -> Element<'_, Message> {
         let player = &self.player;
-        let now_playing: Element<'_, Message> = match player.song() {
-            Some(song) => row![
-                ui::cover(&self.covers, song.thumbnail_url.as_deref(), ui::THUMB, 6.0),
-                column![
-                    marquee::marquee(
-                        &song.title,
-                        14.0,
-                        ui::SONG_TEXT,
-                        theme::weight(Weight::Medium),
-                        theme::TEXT,
-                        false,
-                    ),
-                    text(match (&player.error, player.starting) {
-                        (Some(error), _) => ui::fit(error, ui::SONG_TEXT, 13.0),
-                        (None, true) => "Loading…".to_owned(),
-                        (None, false) => ui::fit(&ui::artists(&song.artists), ui::SONG_TEXT, 13.0),
-                    })
-                    .size(13)
-                    .color(theme::SECONDARY)
-                    .wrapping(text::Wrapping::None),
-                ]
-                .spacing(2)
-                .clip(true),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into(),
-            None => text("Pick a song to play").color(theme::SECONDARY).into(),
-        };
-        let now_playing = button(now_playing)
-            .padding(4)
-            .on_press_maybe(player.song().map(|_| Message::ToggleNowPlaying))
-            .style(|_, status| button::Style {
-                background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::HOVER)),
-                border: Border::default().rounded(12),
-                text_color: theme::TEXT,
-                ..button::Style::default()
-            });
-        let has_song = player.song().is_some();
-        let playing = player.state == PlayState::Playing;
-        let toggle = |icon, message, on: bool| {
-            transport_button(icon, 20.0, has_song.then_some(message)).style(move |_, status| {
-                button::Style {
-                    background: (on || status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::PRESSED)),
-                    border: Border::default().rounded(22),
-                    ..button::Style::default()
-                }
-            })
-        };
         // Like needs an account (Swift hides it for guests too).
-        let heart: Element<'_, Message> = match player.song() {
+        match player.song() {
             Some(song) if matches!(self.session, Session::SignedIn(_)) => {
                 let liked = self.liked.contains(&song.video_id);
                 let icon = if liked {
@@ -2944,38 +3069,25 @@ impl App {
                 .into()
             }
             _ => Space::new().into(),
-        };
-        // Away from the full player, the bar keeps the song and its main controls.
-        if !self.now_playing {
-            return self.mini_bar(now_playing.into(), heart);
         }
-        let transport = row![
-            toggle(
-                song_menu::icons::SHUFFLE,
-                Message::Shuffle,
-                player.queue.is_shuffle_on
-            ),
-            transport_content(
-                self.skip.glyph(true, 22.0, has_song),
-                has_song.then_some(Message::Previous)
-            ),
-            transport_button(
-                if playing { icons::PAUSE } else { icons::PLAY },
-                30.0,
-                has_song.then_some(Message::TogglePlay),
-            ),
-            transport_content(
-                self.skip.glyph(false, 22.0, player.has_next()),
-                player.has_next().then_some(Message::Next)
-            ),
-            toggle(
-                song_menu::icons::REPEAT,
-                Message::Repeat,
-                player.queue.is_repeat_on
-            ),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+    }
+
+    /// The full player's controls under the title, `width` wide: the
+    /// timeline, the transport, then like, the song's actions and the volume.
+    fn full_controls(&self, width: f32) -> Element<'_, Message> {
+        let player = &self.player;
+        let has_song = player.song().is_some();
+        let playing = player.state == PlayState::Playing;
+        let toggle = |icon, message, on: bool| {
+            transport_button(icon, 20.0, has_song.then_some(message)).style(move |_, status| {
+                button::Style {
+                    background: (on || status == button::Status::Hovered)
+                        .then_some(Background::Color(theme::PRESSED)),
+                    border: Border::default().rounded(22),
+                    ..button::Style::default()
+                }
+            })
+        };
         let position = player.seeking.unwrap_or(player.position);
         // "1:35:37" needs more room than "3:51".
         let time_width = if player.duration >= 3600.0 { 52 } else { 36 };
@@ -2987,26 +3099,67 @@ impl App {
         };
         let seek: Element<'_, Message> = if player.duration > 0.0 {
             row![
-                time(position).align_x(Alignment::End),
+                time(position),
                 slider(0.0..=player.duration, position, Message::Seeking)
                     .on_release(Message::Seek)
                     .step(0.5)
                     .style(seek_style),
-                time(player.duration),
+                time(player.duration).align_x(Alignment::End),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .into()
         } else {
-            Space::new().width(Length::Fill).into()
+            Space::new().height(16).into()
         };
-        let lyrics = toggle(icons::LYRICS, Message::ToggleLyrics, self.showing_lyrics());
-        let comments = toggle(
-            comments::icons::COMMENTS,
-            Message::ToggleComments,
-            self.comments.open,
-        );
-        let queue = toggle(icons::QUEUE, Message::ToggleQueue, self.queue_open);
+        // The accent's round play button, as on the iOS player.
+        let play = button(
+            container(
+                ui::icon(if playing { icons::PAUSE } else { icons::PLAY }, 26.0).style(|_, _| {
+                    svg::Style {
+                        color: Some(theme::BACKGROUND),
+                    }
+                }),
+            )
+            .center(PLAY_SIZE),
+        )
+        .padding(0)
+        .on_press_maybe(has_song.then_some(Message::TogglePlay))
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered {
+                Color {
+                    a: 0.85,
+                    ..theme::accent()
+                }
+            } else {
+                theme::accent()
+            })),
+            border: Border::default().rounded(PLAY_SIZE / 2.0),
+            ..button::Style::default()
+        });
+        let transport = row![
+            toggle(
+                song_menu::icons::SHUFFLE,
+                Message::Shuffle,
+                player.queue.is_shuffle_on
+            ),
+            transport_content(
+                self.skip.glyph(true, 24.0, has_song),
+                has_song.then_some(Message::Previous)
+            ),
+            play,
+            transport_content(
+                self.skip.glyph(false, 24.0, player.has_next()),
+                player.has_next().then_some(Message::Next)
+            ),
+            toggle(
+                song_menu::icons::REPEAT,
+                Message::Repeat,
+                player.queue.is_repeat_on
+            ),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center);
         let download: Element<'_, Message> = match player.song() {
             Some(song) => downloads::bar_button(&self.downloads, song),
             None => Space::new().into(),
@@ -3014,6 +3167,11 @@ impl App {
         let link = self
             .settings
             .copy_link_button(player.song().map(|song| song.video_id.as_str()));
+        let more = transport_button(
+            song_menu::icons::MORE,
+            20.0,
+            has_song.then_some(Message::MoreMenu),
+        );
         let volume = self
             .services
             .player
@@ -3034,62 +3192,85 @@ impl App {
             slider(0.0..=1.0, volume, Message::Volume)
                 .on_release(Message::SaveDefaults)
                 .step(0.01)
-                .width(84)
+                .width(96)
                 .style(seek_style),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        let more = transport_button(
-            song_menu::icons::MORE,
-            20.0,
-            has_song.then_some(Message::MoreMenu),
-        )
-        .style(|_, status| button::Style {
-            background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::PRESSED)),
-            border: Border::default().rounded(22),
-            ..button::Style::default()
-        });
-        // The controls keep their size; the song's side gives way and clips.
-        let content = row![
-            row![container(now_playing).width(Length::Fill).clip(true), heart]
+        let extras = row![
+            row![self.heart(), download, link, more]
                 .spacing(4)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            column![transport, seek]
-                .spacing(2)
-                .align_x(Alignment::Center)
-                .width(SEEK_WIDTH),
-            row![
-                row![download, lyrics, comments, queue, link, more].spacing(4),
-                volume
-            ]
-            .spacing(14)
-            .align_y(Alignment::Center),
+                .align_y(Alignment::Center),
+            Space::new().width(Length::Fill),
+            volume,
         ]
-        .spacing(16)
-        .padding([0, 14])
-        .height(Length::Fill)
         .align_y(Alignment::Center);
-        self.floating(ui::glass_panel(
-            2,
-            24.0,
-            Length::Fixed(self.bar_width()),
-            Length::Fixed(theme::PLAYER_HEIGHT),
-            content,
-        ))
+        column![seek, transport, extras]
+            .spacing(14)
+            .width(width)
+            .align_x(Alignment::Center)
+            .into()
     }
 
     /// Swift `MiniPlayerBarView`: the song on the left, like and the
-    /// transport on the right, the timeline along the bottom edge.
-    fn mini_bar<'a>(
-        &'a self,
-        song: Element<'a, Message>,
-        heart: Element<'a, Message>,
-    ) -> Element<'a, Message> {
+    /// transport on the right, the timeline along the bottom edge. A click
+    /// anywhere else opens the full player; the artist opens their page.
+    fn mini_bar<'a>(&'a self, heart: Element<'a, Message>) -> Element<'a, Message> {
         let player = &self.player;
         let has_song = player.song().is_some();
         let playing = player.state == PlayState::Playing;
+        let song: Element<'a, Message> = match player.song() {
+            Some(song) => {
+                let artist: Element<'a, Message> = match (&player.error, player.starting) {
+                    (Some(error), _) => text(ui::fit(error, ui::SONG_TEXT, 13.0))
+                        .size(13)
+                        .color(theme::SECONDARY)
+                        .into(),
+                    (None, true) => text("Loading…").size(13).color(theme::SECONDARY).into(),
+                    // ponytail: several artists open the first; the song menu asks which.
+                    (None, false) => button(
+                        text(ui::fit(&ui::artists(&song.artists), ui::SONG_TEXT, 13.0))
+                            .size(13)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding(0)
+                    .on_press_maybe(
+                        song_menu::named_artists(song)
+                            .first()
+                            .map(|artist| Message::OpenArtist((*artist).clone())),
+                    )
+                    .style(|_, status| button::Style {
+                        text_color: if status == button::Status::Hovered {
+                            theme::TEXT
+                        } else {
+                            theme::SECONDARY
+                        },
+                        ..button::Style::default()
+                    })
+                    .into(),
+                };
+                row![
+                    ui::cover(&self.covers, song.thumbnail_url.as_deref(), ui::THUMB, 6.0),
+                    column![
+                        marquee::marquee(
+                            &song.title,
+                            14.0,
+                            ui::SONG_TEXT,
+                            theme::weight(Weight::Medium),
+                            theme::TEXT,
+                            false,
+                        ),
+                        artist,
+                    ]
+                    .spacing(2)
+                    .clip(true),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .into()
+            }
+            None => text("Pick a song to play").color(theme::SECONDARY).into(),
+        };
         let controls = row![
             heart,
             transport_content(
@@ -3113,47 +3294,45 @@ impl App {
         ]
         .spacing(4)
         .align_y(Alignment::Center);
-        let line: Element<'a, Message> = if player.duration > 0.0 {
-            slider(
-                0.0..=player.duration,
-                player.seeking.unwrap_or(player.position),
-                Message::Seeking,
-            )
-            .on_release(Message::Seek)
-            .step(0.5)
-            .height(LINE)
-            .style(line_style)
-            .into()
+        let progress = if player.duration > 0.0 {
+            (player.position / player.duration) as f32
         } else {
-            Space::new().height(LINE).into()
+            0.0
         };
-        let content = column![
+        let content = stack![
             row![container(song).width(Length::Fill).clip(true), controls]
                 .spacing(8)
                 .padding(Padding {
                     top: 0.0,
                     bottom: 0.0,
-                    left: 8.0,
+                    left: 10.0,
                     right: 12.0,
                 })
                 .height(Length::Fill)
                 .align_y(Alignment::Center),
-            // Inside the rounded corners.
-            container(line).padding([0.0, MINI_RADIUS * 0.75]),
+            container(ui::edge_line(progress, MINI_RADIUS)).align_bottom(Length::Fill),
         ];
-        self.floating(ui::glass_panel(
+        let bar = ui::glass_panel(
             2,
             MINI_RADIUS,
             Length::Fixed(self.bar_width()),
             Length::Fixed(MINI_HEIGHT),
             content,
-        ))
+        );
+        if !has_song {
+            return self.floating(bar);
+        }
+        self.floating(
+            mouse_area(bar)
+                .on_press(Message::ToggleNowPlaying)
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into(),
+        )
     }
 
-    /// The player bar's width: narrower than the window, wider in the full player.
+    /// The player bar's width: narrower than the window.
     fn bar_width(&self) -> f32 {
-        let widest = if self.now_playing { 1040.0 } else { 680.0 };
-        (self.window.width - self.bar_min_left() - theme::INSET).min(widest)
+        (self.window.width - self.bar_min_left() - theme::INSET).min(MINI_WIDTH)
     }
 
     /// The bar never slides under the sidebar, which sits above it.
@@ -3176,27 +3355,12 @@ impl App {
 }
 
 const MINI_HEIGHT: f32 = 60.0;
-/// The full bar's transport and seek bar.
-const SEEK_WIDTH: f32 = 320.0;
+const MINI_WIDTH: f32 = 680.0;
+/// The full player's play button.
+const PLAY_SIZE: f32 = 56.0;
+/// How long the bar takes to grow into the full player, and back.
+const MORPH: Duration = Duration::from_millis(420);
 const MINI_RADIUS: f32 = 20.0;
-/// The mini bar's timeline: its height, the rail thinner inside it.
-const LINE: f32 = 6.0;
-
-/// The mini bar's timeline: a hairline, the knob only on hover and drag.
-fn line_style(iced_theme: &iced::Theme, status: slider::Status) -> slider::Style {
-    let mut style = seek_style(iced_theme, status);
-    // Swift `MiniPlayerProgressLine` fills with the accent.
-    style.rail.width = 3.0;
-    style.rail.backgrounds.0 = Background::Color(theme::accent());
-    style.handle.background = Background::Color(theme::accent());
-    style.handle.shape = slider::HandleShape::Circle {
-        radius: match status {
-            slider::Status::Active => 0.0,
-            slider::Status::Hovered | slider::Status::Dragged => 5.0,
-        },
-    };
-    style
-}
 
 /// Keys that act anywhere, unless a text field took them: Space plays or
 /// pauses, Escape closes the queue or Now Playing, Alt+Left goes back.
@@ -3486,6 +3650,7 @@ mod tests {
             profiles: Registry::default(),
             switching: false,
             profile_open: None,
+            morph: None,
             settings: settings::State::new(&services),
             lyrics_extras: lyrics::State::new(&services),
             services,

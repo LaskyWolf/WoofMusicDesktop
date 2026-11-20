@@ -17,16 +17,35 @@ const MARGIN: f32 = 32.0;
 
 /// A glass surface. `id` must be unique among the glass surfaces on screen.
 pub fn glass<'a, Message: 'a>(id: u64, radius: f32, tint: Color) -> Element<'a, Message> {
-    iced::widget::shader(Glass { id, radius, tint })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    frosted(id, radius, tint, BLUR)
 }
+
+/// Glass with a stronger blur, for text over a busy page. `blur` in logical px.
+pub fn frosted<'a, Message: 'a>(
+    id: u64,
+    radius: f32,
+    tint: Color,
+    blur: f32,
+) -> Element<'a, Message> {
+    iced::widget::shader(Glass {
+        id,
+        radius,
+        tint,
+        blur,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// The controls' blur, logical px.
+const BLUR: f32 = 7.0;
 
 struct Glass {
     id: u64,
     radius: f32,
     tint: Color,
+    blur: f32,
 }
 
 impl<Message> shader::Program<Message> for Glass {
@@ -38,6 +57,7 @@ impl<Message> shader::Program<Message> for Glass {
             id: self.id,
             radius: self.radius,
             tint: self.tint,
+            blur: self.blur,
         }
     }
 }
@@ -47,6 +67,7 @@ pub struct Primitive {
     id: u64,
     radius: f32,
     tint: Color,
+    blur: f32,
 }
 
 #[repr(C)]
@@ -197,7 +218,7 @@ impl shader::Primitive for Primitive {
         let rect = *bounds * scale;
 
         // The window area the shader samples: the glass plus a margin, inside the window.
-        let margin = MARGIN * scale;
+        let margin = (MARGIN - BLUR + self.blur) * scale;
         let x0 = (rect.x - margin).floor().clamp(0.0, size.width as f32) as u32;
         let y0 = (rect.y - margin).floor().clamp(0.0, size.height as f32) as u32;
         let x1 = (rect.x + rect.width + margin)
@@ -234,7 +255,7 @@ impl shader::Primitive for Primitive {
             tint: [self.tint.r, self.tint.g, self.tint.b, self.tint.a],
             flags: [
                 f32::from(u8::from(pipeline.can_copy.load(Ordering::Relaxed))),
-                0.0,
+                self.blur,
                 0.0,
                 0.0,
             ],

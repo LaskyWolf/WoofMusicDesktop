@@ -57,6 +57,9 @@ pub fn set_accent(name: &str) {
 pub const PLACEHOLDER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.06);
 /// Dark tint over the glass, so white text on it keeps its contrast.
 pub const GLASS_TINT: Color = Color::from_rgba(0.08, 0.08, 0.09, 0.55);
+/// Popups full of text: a denser tint over a wider blur.
+pub const FROSTED_TINT: Color = Color::from_rgba(0.07, 0.07, 0.08, 0.78);
+pub const FROSTED_BLUR: f32 = 24.0;
 
 pub const INSET: f32 = 12.0;
 /// The sidebar open, and folded down to its icons.

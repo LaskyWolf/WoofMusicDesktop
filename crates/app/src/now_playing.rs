@@ -6,12 +6,12 @@ use std::sync::Arc;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{
-    Column, Space, button, column, container, image, mouse_area, progress_bar, responsive,
-    rich_text, row, scrollable, text,
+    Column, Space, button, column, container, image, mouse_area, progress_bar, rich_text, row,
+    scrollable, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow,
-    Vector,
+    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Point, Radians,
+    Rectangle, Shadow, Size, Vector,
 };
 use trop::networking::models::yt_item::SongItem;
 use trop::settings::settings_store::{LyricsAlignment, PlayerBackgroundStyle, SettingsStore};
@@ -21,10 +21,9 @@ use crate::services::{Artwork, Lyrics};
 use crate::ui::{self, Covers};
 use crate::{Load, Message, Route, theme, title_bar, virtual_list};
 
-pub const QUEUE_WIDTH: f32 = 360.0;
 pub const QUEUE_SCROLL: &str = "queue";
-/// Text width of a queue row: the panel minus padding, cover, gaps, the length and the grip.
-const QUEUE_TEXT: f32 = QUEUE_WIDTH - 168.0;
+/// A queue row's width beside its text: padding, cover, gaps, the length and the grip.
+const QUEUE_CHROME: f32 = 168.0;
 const GRIP_WIDTH: f32 = 28.0;
 
 /// A song dragged by its grip in the queue panel (Swift `QueueView.onMove`).
@@ -60,9 +59,7 @@ impl QueueDrag {
 /// Room the title, artists and album take under the cover.
 pub(crate) const INFO_HEIGHT: f32 = 120.0;
 pub(crate) const MAX_COVER: f32 = 640.0;
-const COVER_RADIUS: f32 = 18.0;
-/// Below this content width the lyrics take the whole stage, without the cover.
-pub(crate) const SPLIT_MIN: f32 = 760.0;
+pub(crate) const COVER_RADIUS: f32 = 18.0;
 /// The current lyric line sits two fifths down the lyrics column.
 const LINES_ABOVE: u16 = 2;
 const LINES_BELOW: u16 = 3;
@@ -71,9 +68,11 @@ const LINES_BELOW: u16 = 3;
 /// white text reads on them, top to bottom, with a glow of the first one at
 /// the top. `None` while the artwork loads: Swift's fallback pair. `Solid`
 /// fills with the first colour alone.
+/// `radius` rounds it while the bar grows into the player.
 pub fn background<'a>(
     artwork: Option<&Artwork>,
     style: PlayerBackgroundStyle,
+    radius: f32,
 ) -> Element<'a, Message> {
     let [top, bottom] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors);
     let (top, bottom) = (readable(top), readable(bottom));
@@ -83,6 +82,7 @@ pub fn background<'a>(
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(top)),
+                border: Border::default().rounded(radius),
                 ..container::Style::default()
             })
             .into();
@@ -101,6 +101,7 @@ pub fn background<'a>(
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Gradient(Gradient::Linear(gradient))),
+                border: Border::default().rounded(radius),
                 ..container::Style::default()
             })
     };
@@ -123,58 +124,271 @@ pub struct LyricsPane<'a> {
     pub video_id: &'a str,
 }
 
-/// The cover as large as the content area allows, title and links under it;
-/// with `lyrics`, the cover moves left and the lyrics fill the right.
+/// Where the full player puts its columns, in window coordinates. The bar
+/// grows into this layout, so the morph and the view share it.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    /// The left column: cover, title, controls.
+    pub left: Rectangle,
+    /// The cover, at the top of the left column.
+    pub cover: Rectangle,
+    /// The cards on the right.
+    pub right: Rectangle,
+}
+
+/// Space between the columns.
+const GAP: f32 = 40.0;
+/// The timeline, transport and buttons under the title.
+pub(crate) const CONTROLS_HEIGHT: f32 = 150.0;
+const LEFT_MIN: f32 = 280.0;
+const LEFT_MAX: f32 = 440.0;
+
+impl Layout {
+    /// The columns right of the sidebar's `edge`, under the top bar.
+    pub fn new(window: Size, edge: f32) -> Self {
+        let x = edge + theme::GUTTER;
+        let y = title_bar::HEIGHT + 8.0;
+        let width = window.width - theme::CONTENT_RIGHT - x;
+        let height = window.height - 2.0 * theme::INSET - y;
+        let left = ((width - GAP) * 0.4).clamp(LEFT_MIN, LEFT_MAX);
+        let side = (height - CONTROLS_HEIGHT - INFO_HEIGHT)
+            .min(left)
+            .clamp(160.0, MAX_COVER);
+        Layout {
+            left: Rectangle::new(Point::new(x, y), Size::new(left, height)),
+            cover: Rectangle::new(
+                Point::new(x + (left - side) / 2.0, y),
+                Size::new(side, side),
+            ),
+            right: Rectangle::new(
+                Point::new(x + left + GAP, y),
+                Size::new((width - left - GAP).max(0.0), height),
+            ),
+        }
+    }
+}
+
+/// The full player: the cover, title and `controls` on the left, `right`
+/// (the cards, or the one a click opened) beside them.
 pub fn view<'a>(
     covers: &'a Covers,
     artwork: Option<&'a Artwork>,
     song: &'a SongItem,
-    queue_open: bool,
-    lyrics: Option<LyricsPane<'a>>,
+    layout: Layout,
+    edge: f32,
+    controls: Element<'a, Message>,
+    right: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let content = responsive(move |size| match lyrics {
-        None => container(stage(covers, artwork, song, size.width, size.height))
-            .center(Length::Fill)
-            .into(),
-        Some(pane) if size.width < SPLIT_MIN => lyric_lines(pane),
-        Some(pane) => {
-            let width = (size.width - SPLIT_GAP) * 0.42;
-            row![
-                container(stage(covers, artwork, song, width, size.height))
-                    .width(width)
-                    .center_y(Length::Fill),
-                container(lyric_lines(pane)).width(Length::Fill),
-            ]
-            .spacing(SPLIT_GAP)
-            .into()
-        }
-    });
-    container(content)
-        .padding(Padding {
-            top: title_bar::HEIGHT + 8.0,
-            // An open queue panel takes the right side: the cover centres in what is left.
-            right: if queue_open {
-                QUEUE_WIDTH + theme::INSET + theme::CONTENT_RIGHT
-            } else {
-                theme::CONTENT_RIGHT
-            },
-            bottom: theme::PLAYER_HEIGHT + 2.0 * theme::INSET + 24.0,
-            left: theme::GUTTER,
-        })
+    let left = column![stage(covers, artwork, song, layout.cover.width), controls,]
+        .spacing(20)
+        .align_x(Alignment::Center)
+        .width(layout.left.width);
+    row![
+        left,
+        container(right)
+            .width(layout.right.width)
+            .height(layout.right.height)
+    ]
+    .spacing(GAP)
+    .padding(Padding {
+        top: layout.left.y,
+        left: layout.left.x - edge,
+        ..Padding::ZERO
+    })
+    .into()
+}
+
+/// A card of the full player's right column: a title, a preview, and a click
+/// that opens it to the whole column.
+pub fn card<'a>(
+    glyph: &'static [u8],
+    title: &'a str,
+    detail: Option<&'a str>,
+    preview: Element<'a, Message>,
+    open: Message,
+) -> Element<'a, Message> {
+    let head = row![
+        ui::icon(glyph, 16.0).style(|_, _| iced::widget::svg::Style {
+            color: Some(theme::accent())
+        }),
+        text(title).size(15).font(theme::weight(Weight::Semibold)),
+        Space::new().width(Length::Fill),
+    ]
+    .push(detail.map(|detail| text(detail).size(12).color(theme::SECONDARY)))
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let card = container(column![head, preview].spacing(12))
+        .padding([14, 16])
+        .width(Length::Fill)
+        .style(card_style);
+    mouse_area(card)
+        .on_press(open)
+        .interaction(iced::mouse::Interaction::Pointer)
         .into()
 }
 
-pub(crate) const SPLIT_GAP: f32 = 56.0;
+/// An opened card: the whole column, its own header with a close button.
+pub fn panel<'a>(body: Element<'a, Message>) -> Element<'a, Message> {
+    container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(card_style)
+        .into()
+}
 
-/// The cover, as large as `width` × `height` allows, with the title and links under it.
+/// A panel's title row, closed with `close`.
+pub fn panel_header<'a>(
+    title: &'a str,
+    detail: Option<String>,
+    close: Message,
+) -> Element<'a, Message> {
+    row![
+        text(title).size(18).font(theme::weight(Weight::Bold)),
+        Space::new().width(Length::Fill),
+    ]
+    .push(detail.map(|detail| text(detail).size(13).color(theme::SECONDARY)))
+    .push(
+        button(ui::icon(title_bar::icons::CLOSE, 16.0))
+            .padding(6)
+            .on_press(close)
+            .style(|_, status| button::Style {
+                background: (status == button::Status::Hovered)
+                    .then_some(Background::Color(theme::HOVER)),
+                border: Border::default().rounded(16),
+                ..button::Style::default()
+            }),
+    )
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .padding(Padding {
+        top: 14.0,
+        right: 10.0,
+        bottom: 8.0,
+        left: 18.0,
+    })
+    .into()
+}
+
+fn card_style(_: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color {
+            a: 0.07,
+            ..Color::WHITE
+        })),
+        border: Border::default().rounded(14).width(1).color(Color {
+            a: 0.08,
+            ..Color::WHITE
+        }),
+        ..container::Style::default()
+    }
+}
+
+/// The Lyrics card: the current line and the next ones, or the first lines
+/// of untimed lyrics.
+pub fn lyrics_preview(pane: LyricsPane<'_>) -> Element<'_, Message> {
+    const LINES: usize = 4;
+    let status = |label: &'static str| -> Element<'_, Message> {
+        text(label).size(14).color(theme::SECONDARY).into()
+    };
+    let lyrics = match pane.lyrics {
+        Load::Loading => return status("Looking for lyrics…"),
+        Load::Failed(_) => return status("Lyrics didn't load."),
+        Load::Loaded(lyrics) if lyrics.lines.is_empty() => {
+            return status("No lyrics for this song.");
+        }
+        Load::Loaded(lyrics) => lyrics,
+    };
+    let time = pane.time + pane.prefs.lyrics_offset_seconds;
+    let current = lyrics
+        .synced()
+        .then(|| {
+            lyrics
+                .lines
+                .iter()
+                .rposition(|line| line.start_time.is_some_and(|start| start <= time))
+        })
+        .flatten();
+    let first = current.unwrap_or(0);
+    Column::with_children(
+        lyrics
+            .lines
+            .iter()
+            .enumerate()
+            .skip(first)
+            .filter(|(_, line)| !line.text.trim().is_empty())
+            .take(LINES)
+            .map(|(index, line)| {
+                text(line.text.as_str())
+                    .size(17)
+                    .font(theme::weight(Weight::Bold))
+                    .color(if Some(index) == current {
+                        theme::accent()
+                    } else {
+                        theme::SECONDARY
+                    })
+                    .into()
+            }),
+    )
+    .spacing(6)
+    .into()
+}
+
+/// The full Lyrics panel's body.
+pub fn lyrics_body(pane: LyricsPane<'_>) -> Element<'_, Message> {
+    container(lyric_lines(pane)).padding([0, 18]).into()
+}
+
+/// The Up Next card: the songs after the current one.
+pub fn up_next<'a>(
+    covers: &'a Covers,
+    songs: &'a [SongItem],
+    current: usize,
+) -> Element<'a, Message> {
+    const ROWS: usize = 3;
+    let next: Vec<&SongItem> = songs.iter().skip(current + 1).take(ROWS).collect();
+    if next.is_empty() {
+        return text("Nothing after this song.")
+            .size(14)
+            .color(theme::SECONDARY)
+            .into();
+    }
+    Column::with_children(next.into_iter().map(|song| {
+        row![
+            ui::cover(
+                covers,
+                song.thumbnail_url.as_deref(),
+                ui::THUMB,
+                ui::THUMB_RADIUS
+            ),
+            column![
+                text(song.title.as_str())
+                    .size(14)
+                    .font(theme::weight(Weight::Medium))
+                    .wrapping(text::Wrapping::None),
+                text(ui::artists(&song.artists))
+                    .size(13)
+                    .color(theme::SECONDARY)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(2)
+            .clip(true),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+    }))
+    .spacing(8)
+    .into()
+}
+
+/// The cover, `side` wide, with the title and links under it.
 fn stage<'a>(
     covers: &'a Covers,
     artwork: Option<&'a Artwork>,
     song: &'a SongItem,
-    width: f32,
-    height: f32,
+    side: f32,
 ) -> Element<'a, Message> {
-    let side = (height - INFO_HEIGHT).min(width).clamp(160.0, MAX_COVER);
+    let width = side;
     let cover: Element<'a, Message> = match artwork {
         Some(artwork) => image(artwork.image.clone())
             .width(side)
@@ -504,26 +718,25 @@ fn link(label: &str, size: f32, route: Option<Route>) -> Element<'_, Message> {
         .into()
 }
 
-/// The queue at the right edge, over the page: every song, the current one in teal.
+/// The opened Up Next card: every song, the current one in the accent,
+/// reordered by their grips. `width` is the panel's.
 pub fn queue<'a>(
     covers: &'a Covers,
     state: &virtual_list::State,
     songs: &Arc<Vec<SongItem>>,
     current: usize,
     drag: Option<QueueDrag>,
+    width: f32,
 ) -> Element<'a, Message> {
-    let header = row![
-        text("Queue").size(18).font(theme::weight(Weight::Bold)),
-        Space::new().width(Length::Fill),
-        text(match songs.len() {
+    let header = panel_header(
+        "Up Next",
+        Some(match songs.len() {
             1 => "1 song".to_owned(),
             n => format!("{n} songs"),
-        })
-        .size(13)
-        .color(theme::SECONDARY),
-    ]
-    .align_y(Alignment::Center)
-    .padding([16, 18]);
+        }),
+        Message::ToggleQueue,
+    );
+    let text_width = width - QUEUE_CHROME;
     let list = {
         let songs = songs.clone();
         virtual_list::view(
@@ -542,7 +755,7 @@ pub fn queue<'a>(
                     true,
                     index == current,
                     subtitle,
-                    Some(QUEUE_TEXT),
+                    Some(text_width),
                 );
                 let grip = mouse_area(
                     container(
@@ -576,21 +789,7 @@ pub fn queue<'a>(
             .on_move(|point| Message::QueueDragMove(point.y))
             .interaction(iced::mouse::Interaction::Grabbing);
     }
-    container(ui::glass_panel(
-        3,
-        22.0,
-        Length::Fixed(QUEUE_WIDTH),
-        Length::Fill,
-        column![header, list],
-    ))
-    .padding(Padding {
-        top: title_bar::HEIGHT,
-        right: theme::INSET,
-        bottom: theme::PLAYER_HEIGHT + 2.0 * theme::INSET,
-        left: 0.0,
-    })
-    .align_right(Length::Fill)
-    .into()
+    column![header, list].into()
 }
 
 mod icons {
