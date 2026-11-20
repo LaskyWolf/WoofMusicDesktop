@@ -227,7 +227,15 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             match section {
                 HomeSection::QuickPicks(items) => {
                     let size = app.settings.prefs.quick_picks_size;
-                    sections.extend(quick_picks(covers, items, &app.home.pins, playing, size));
+                    let side = pick_side(app.page_width());
+                    sections.extend(quick_picks(
+                        covers,
+                        items,
+                        &app.home.pins,
+                        playing,
+                        size,
+                        side,
+                    ));
                 }
                 HomeSection::KeepListening(items) => {
                     if !has_recap {
@@ -304,6 +312,17 @@ fn page(sections: Vec<Element<'_, Message>>) -> Element<'_, Message> {
 // MARK: - Quick Picks
 
 const PICK: f32 = ui::ART_MEDIUM;
+/// Space between Quick Picks cards, and between their pages.
+const PICK_GAP: f32 = 8.0;
+
+/// Quick Picks cards' side: as many columns as fit at Swift's `artMedium`,
+/// grown to fill the page's `width` exactly.
+fn pick_side(width: f32) -> f32 {
+    let across = ((width + PICK_GAP) / (PICK + PICK_GAP)).floor().max(1.0);
+    ((width - PICK_GAP * (across - 1.0)) / across)
+        .floor()
+        .max(PICK)
+}
 
 /// Pinned songs, then the section's songs that aren't pinned, in pages of the Quick Picks size
 /// that wrap side by side.
@@ -313,6 +332,7 @@ fn quick_picks<'a>(
     pins: &'a [SongItem],
     playing: Option<&str>,
     size: QuickPicksSize,
+    side: f32,
 ) -> Option<Element<'a, Message>> {
     let pinned: HashSet<&str> = pins.iter().map(|song| song.video_id.as_str()).collect();
     let picks = items.iter().filter_map(|item| match item {
@@ -342,21 +362,23 @@ fn quick_picks<'a>(
                         row(cards.iter().enumerate().map(|(column, (song, is_pinned))| {
                             let index = page * size.per_page() + line * size.columns() + column;
                             let is_playing = playing == Some(song.video_id.as_str());
-                            quick_pick(covers, song, *is_pinned, &queue, index, is_playing)
+                            quick_pick(covers, song, *is_pinned, &queue, index, is_playing, side)
                         }))
-                        .spacing(8)
+                        .spacing(PICK_GAP)
                         .into()
                     }),
             )
-            .spacing(8)
+            .spacing(PICK_GAP)
             .into()
         });
     Some(
         column![
             ui::section_title("Quick Picks"),
             // Pages side by side, as close as the cards inside them, centred.
-            container(crate::dots::shelf(Row::with_children(pages).spacing(8)))
-                .center_x(Length::Fill),
+            container(crate::dots::shelf(
+                Row::with_children(pages).spacing(PICK_GAP)
+            ))
+            .center_x(Length::Fill),
         ]
         .spacing(14)
         .into(),
@@ -371,12 +393,13 @@ fn quick_pick<'a>(
     queue: &Arc<Vec<SongItem>>,
     index: usize,
     playing: bool,
+    side: f32,
 ) -> Element<'a, Message> {
     let fade = Linear::new(Radians(std::f32::consts::PI))
         .add_stop(0.0, Color::TRANSPARENT)
         .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.7));
     let caption = container(
-        text(ui::fit(&song.title, PICK - 16.0, 13.0))
+        text(ui::fit(&song.title, side - 16.0, 13.0))
             .size(13)
             .font(theme::weight(Weight::Semibold))
             .color(if playing {
@@ -392,7 +415,7 @@ fn quick_pick<'a>(
         left: 8.0,
         right: 8.0,
     })
-    .width(PICK)
+    .width(side)
     .style(move |_| container::Style {
         background: Some(Background::Gradient(Gradient::Linear(fade))),
         border: Border::default().rounded(iced::border::bottom(8)),
@@ -402,12 +425,12 @@ fn quick_pick<'a>(
         art(
             covers,
             song.thumbnail_url.as_deref(),
-            PICK,
+            side,
             8.0,
             0.0,
             song.is_available()
         ),
-        container(caption).align_bottom(PICK),
+        container(caption).align_bottom(side),
     ];
     if is_pinned {
         card = card.push(
@@ -415,7 +438,7 @@ fn quick_pick<'a>(
                 color: Some(theme::accent()),
             }))
             .padding(6)
-            .align_right(PICK),
+            .align_right(side),
         );
     }
     crate::song_menu::on_right_click(
@@ -910,4 +933,22 @@ pub mod icons {
     pub const PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3h7a1 1 0 0 1 .8 1.6L15 6.5v3.8l2.6 2.6a1 1 0 0 1 .4.8V15a1 1 0 0 1-1 1h-4v5l-1 1.5L11 21v-5H7a1 1 0 0 1-1-1v-1.3a1 1 0 0 1 .3-.7L9 10.3V6.5L7.7 4.6A1 1 0 0 1 8.5 3z" fill="#fff"/></svg>"##;
     /// `pin.slash`.
     pub const PIN_SLASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3h7a1 1 0 0 1 .8 1.6L15 6.5v3.8l2.6 2.6a1 1 0 0 1 .4.8V15a1 1 0 0 1-1 1h-4v5l-1 1.5L11 21v-5H7a1 1 0 0 1-1-1v-1.3a1 1 0 0 1 .3-.7L9 10.3V6.5L7.7 4.6A1 1 0 0 1 8.5 3z" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/><path d="M4 4l16 16" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>"##;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PICK, PICK_GAP, pick_side};
+
+    /// The columns that fit fill the page edge to edge.
+    #[test]
+    fn quick_picks_fill_the_page() {
+        for width in [574.0, 770.0, 1200.0] {
+            let side = pick_side(width);
+            assert!(side >= PICK);
+            let across = ((width + PICK_GAP) / (side + PICK_GAP)).floor();
+            let used = across * side + (across - 1.0) * PICK_GAP;
+            assert!(width - used < across, "{width}: {used}");
+        }
+        assert_eq!(pick_side(50.0), PICK);
+    }
 }

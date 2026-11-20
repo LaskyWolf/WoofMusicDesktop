@@ -17,8 +17,8 @@ use crate::{Message, Route, glass, theme};
 
 // Cover sizes and corners from Swift `DesignTokens`, logical px. Covers are
 // fetched at twice the size for HiDPI.
-/// Carousel cards (`artLarge`).
-pub const TILE: f32 = 160.0;
+/// Carousel cards: Swift `artLarge` (160) made bigger for the desktop.
+pub const TILE: f32 = 180.0;
 /// Quick Picks cards and the radio dials' covers (`artMedium`).
 pub const ART_MEDIUM: f32 = 115.0;
 /// Song rows (`YouTubeListItemView.artSize`).
@@ -31,7 +31,7 @@ pub const ROW_RADIUS: f32 = 5.0;
 /// Cards and their covers (`cardRadius`).
 pub const CARD_RADIUS: f32 = 8.0;
 /// Width of the text next to a row cover in a song cell.
-pub const SONG_TEXT: f32 = 236.0;
+pub const SONG_TEXT: f32 = 216.0;
 
 /// Downloaded covers by their original URL.
 pub type Covers = HashMap<String, image::Handle>;
@@ -138,7 +138,7 @@ pub fn shelf<'a>(
                 .iter()
                 .map(|item| tile(covers, item, subtitle(item), &songs, is_playing(item))),
         )
-        .spacing(20)
+        .spacing(4)
         .align_y(Alignment::Start)
         .into()
     };
@@ -272,7 +272,7 @@ pub fn song_cell<'a>(
     ]
     .spacing(12)
     .align_y(Alignment::Center)
-    .width(300);
+    .width(SONG_TEXT + ROW_COVER + 12.0);
     song_menu(item, clickable(content, open(item, songs), 8.0))
 }
 

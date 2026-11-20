@@ -722,7 +722,7 @@ impl App {
             .ok()
             .and_then(|v| v.parse().ok())
         {
-            Some(offset) => Task::future(tokio::time::sleep(Duration::from_secs(4)))
+            Some(offset) => Task::future(tokio::time::sleep(Duration::from_secs(10)))
                 .then(move |_| scroll_page_to(offset)),
             None => Task::none(),
         };
@@ -3116,6 +3116,17 @@ impl App {
         }
     }
 
+    /// Width of a page's content: between the sidebar and the player panel,
+    /// inside the page's padding.
+    pub(crate) fn page_width(&self) -> f32 {
+        self.window.width
+            - self.sidebar_edge()
+            - self.panel_width()
+            - theme::INSET
+            - ui::CONTENT_PADDING.left
+            - ui::CONTENT_PADDING.right
+    }
+
     /// The player panel's width: the phone's shape at the panel's height.
     pub(crate) fn panel_width(&self) -> f32 {
         let height = self.window.height - title_bar::HEIGHT - theme::INSET;
@@ -3203,8 +3214,11 @@ impl App {
         let style = self.settings.prefs.player_background_style;
         let clickable = |content: Element<'a, Message>| opens_player(content, opens && has_song);
 
-        // The cover: 58% of the height, its last 38% fading.
-        let cover_height = rect.height * now_playing::COVER_SHARE;
+        // The cover: what the rows under it leave, 58% of a phone-shaped
+        // rect. Any other shape grows or shrinks the cover, never the gaps.
+        // Its last 38% fades.
+        let below = now_playing::PHONE.height * (1.0 - now_playing::COVER_SHARE) * u;
+        let cover_height = (rect.height - below).max(rect.height * 0.3);
         let corners = iced::border::Radius {
             top_left: radius,
             top_right: radius,
