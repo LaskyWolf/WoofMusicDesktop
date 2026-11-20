@@ -15,13 +15,14 @@ const STRIP: f32 = 22.0;
 /// More screens than this share the last dot.
 const MOST: usize = 12;
 
-/// `content` in a sideways scroll area with dots under it.
+/// `content` in a sideways scroll area with dots under it, as wide as the
+/// content up to the room there is.
 pub fn shelf<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let area = scrollable(content)
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::hidden(),
         ))
-        .width(Length::Fill);
+        .width(Length::Shrink);
     Element::new(Dots {
         content: area.into(),
     })
@@ -94,7 +95,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Dots<'_, Message>
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Shrink)
+        Size::new(Length::Shrink, Length::Shrink)
     }
 
     fn layout(

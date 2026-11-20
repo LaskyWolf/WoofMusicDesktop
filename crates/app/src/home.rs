@@ -354,8 +354,9 @@ fn quick_picks<'a>(
     Some(
         column![
             ui::section_title("Quick Picks"),
-            // Pages side by side, as close as the cards inside them.
-            crate::dots::shelf(Row::with_children(pages).spacing(8)),
+            // Pages side by side, as close as the cards inside them, centred.
+            container(crate::dots::shelf(Row::with_children(pages).spacing(8)))
+                .center_x(Length::Fill),
         ]
         .spacing(14)
         .into(),

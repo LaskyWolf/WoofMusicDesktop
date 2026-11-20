@@ -108,6 +108,26 @@ pub fn background<'a>(
     iced::widget::stack![fill(base), fill(glow)].into()
 }
 
+/// The background's colour `at` (0 top, 1 bottom) of its height, so the
+/// panel's cover can fade into it.
+pub fn color_at(artwork: Option<&Artwork>, style: PlayerBackgroundStyle, at: f32) -> Color {
+    let [top, bottom] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors);
+    let (top, bottom) = (readable(top), readable(bottom));
+    if style == PlayerBackgroundStyle::Solid {
+        return top;
+    }
+    let mix = |a: Color, b: Color, t: f32| {
+        Color::from_rgb(
+            a.r + (b.r - a.r) * t,
+            a.g + (b.g - a.g) * t,
+            a.b + (b.b - a.b) * t,
+        )
+    };
+    // The base gradient, then the glow `background` lays over its top 60%.
+    let glow = 0.45 * (1.0 - at / 0.6).max(0.0);
+    mix(mix(top, bottom, at), top, glow)
+}
+
 fn readable(color: Rgb) -> Color {
     let [r, g, b] = darkened(color, 0.18);
     Color::from_rgb(r as f32, g as f32, b as f32)

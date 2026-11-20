@@ -460,7 +460,7 @@ impl State {
             Tab::Diagnostics => self.diagnostics(services, session),
         };
         let page = column![tabs, Space::new().height(28), body,].max_width(720);
-        ui::scroll_page(vec![page.into()])
+        ui::scroll_page(vec![container(page).center_x(Length::Fill).into()])
     }
 
     /// A switch that saves `change` with its new state.
