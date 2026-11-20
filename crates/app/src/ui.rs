@@ -544,8 +544,9 @@ pub fn chip<'a>(label: &'a str, selected: bool, message: Message) -> Element<'a,
         .padding([7, 16])
         .on_press(message)
         .style(move |_, status| button::Style {
+            // Swift `FilterChipBar`: the selected chip in the accent.
             background: Some(Background::Color(match (selected, status) {
-                (true, _) => theme::TEXT,
+                (true, _) => theme::accent(),
                 (false, button::Status::Hovered) => theme::PRESSED,
                 (false, _) => theme::HOVER,
             })),

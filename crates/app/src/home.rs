@@ -350,8 +350,10 @@ fn quick_picks<'a>(
             ui::section_title("Quick Picks"),
             Row::with_children(pages)
                 .spacing(24)
+                .width(Length::Fill)
                 .wrap()
-                .vertical_spacing(8),
+                .vertical_spacing(8)
+                .align_x(Alignment::Center),
         ]
         .spacing(14)
         .into(),

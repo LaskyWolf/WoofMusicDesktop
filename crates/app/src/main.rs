@@ -2656,17 +2656,19 @@ impl App {
         if let Some((_, notice)) = &self.notice {
             main = main.push(notice_view(notice));
         }
+        // Bottom to top: the page, the top bar, the player bar, the sidebar.
         let mut layers = stack![
             backdrop,
-            row![
-                self.sidebar(),
-                main.width(Length::Fill).height(Length::Fill)
-            ]
+            container(main.width(Length::Fill).height(Length::Fill)).padding(Padding {
+                left: theme::sidebar_edge(self.defaults.sidebar_folded),
+                ..Padding::ZERO
+            }),
+            self.top_bar(self.stack.len() > 1 || now_playing.is_some()),
+            self.player_bar(),
+            self.sidebar(),
         ]
         .width(Length::Fill)
-        .height(Length::Fill)
-        .push(self.top_bar(self.stack.len() > 1 || now_playing.is_some()))
-        .push(self.player_bar());
+        .height(Length::Fill);
         if now_playing.is_some()
             && let Some(sky) = self.looks.overlay(
                 Instant::now(),
@@ -2925,9 +2927,12 @@ impl App {
                 } else {
                     song_menu::icons::HEART
                 };
-                transport_button(
-                    icon,
-                    20.0,
+                // Liked in the accent (Swift `RowHeartButton`).
+                let tint = if liked { theme::accent() } else { theme::TEXT };
+                transport_content(
+                    ui::icon(icon, 20.0)
+                        .style(move |_, _| svg::Style { color: Some(tint) })
+                        .into(),
                     Some(Message::Like(Box::new(song.clone()), !liked)),
                 )
                 .style(|_, status| button::Style {
@@ -3045,31 +3050,28 @@ impl App {
             border: Border::default().rounded(22),
             ..button::Style::default()
         });
+        // The controls keep their size; the song's side gives way and clips.
         let content = row![
-            row![container(now_playing).width(Length::Shrink), heart]
+            row![container(now_playing).width(Length::Fill).clip(true), heart]
                 .spacing(4)
                 .align_y(Alignment::Center)
-                .width(Length::FillPortion(1)),
-            // The seek bar sits under the transport, so the buttons on the
-            // right never squeeze it out; equal thirds keep it centred.
+                .width(Length::Fill),
             column![transport, seek]
                 .spacing(2)
                 .align_x(Alignment::Center)
-                .width(Length::FillPortion(1)),
+                .width(SEEK_WIDTH),
             row![
-                Space::new().width(Length::Fill),
                 row![download, lyrics, comments, queue, link, more].spacing(4),
                 volume
             ]
             .spacing(14)
-            .align_y(Alignment::Center)
-            .width(Length::FillPortion(1)),
+            .align_y(Alignment::Center),
         ]
         .spacing(16)
         .padding([0, 14])
         .height(Length::Fill)
         .align_y(Alignment::Center);
-        floating(ui::glass_panel(
+        self.floating(ui::glass_panel(
             2,
             24.0,
             Length::Fixed(self.bar_width()),
@@ -3094,9 +3096,14 @@ impl App {
                 self.skip.glyph(true, 20.0, has_song),
                 has_song.then_some(Message::Previous)
             ),
-            transport_button(
-                if playing { icons::PAUSE } else { icons::PLAY },
-                26.0,
+            // Swift's mini player draws play and pause in the accent.
+            transport_content(
+                ui::icon(if playing { icons::PAUSE } else { icons::PLAY }, 26.0)
+                    .opacity(if has_song { 1.0_f32 } else { 0.3 })
+                    .style(|_, _| svg::Style {
+                        color: Some(theme::accent())
+                    })
+                    .into(),
                 has_song.then_some(Message::TogglePlay),
             ),
             transport_content(
@@ -3134,7 +3141,7 @@ impl App {
             // Inside the rounded corners.
             container(line).padding([0.0, MINI_RADIUS * 0.75]),
         ];
-        floating(ui::glass_panel(
+        self.floating(ui::glass_panel(
             2,
             MINI_RADIUS,
             Length::Fixed(self.bar_width()),
@@ -3146,40 +3153,42 @@ impl App {
     /// The player bar's width: narrower than the window, wider in the full player.
     fn bar_width(&self) -> f32 {
         let widest = if self.now_playing { 1040.0 } else { 680.0 };
-        (self.window.width - 2.0 * theme::INSET).min(widest)
+        (self.window.width - self.bar_min_left() - theme::INSET).min(widest)
     }
 
-    /// Height of the player bar now showing.
-    pub(crate) fn bar_height(&self) -> f32 {
-        if self.now_playing {
-            theme::PLAYER_HEIGHT
-        } else {
-            MINI_HEIGHT
-        }
+    /// The bar never slides under the sidebar, which sits above it.
+    fn bar_min_left(&self) -> f32 {
+        theme::sidebar_edge(self.defaults.sidebar_folded) + theme::INSET
+    }
+
+    /// The player bar at the bottom, centred on the window where the sidebar allows.
+    fn floating<'a>(&self, bar: Element<'a, Message>) -> Element<'a, Message> {
+        let left = ((self.window.width - self.bar_width()) / 2.0).max(self.bar_min_left());
+        container(bar)
+            .padding(Padding {
+                bottom: theme::INSET,
+                left,
+                ..Padding::ZERO
+            })
+            .align_bottom(Length::Fill)
+            .into()
     }
 }
 
 const MINI_HEIGHT: f32 = 60.0;
+/// The full bar's transport and seek bar.
+const SEEK_WIDTH: f32 = 320.0;
 const MINI_RADIUS: f32 = 20.0;
 /// The mini bar's timeline: its height, the rail thinner inside it.
 const LINE: f32 = 6.0;
 
-/// The player bar floating at the bottom centre of the window.
-fn floating(bar: Element<'_, Message>) -> Element<'_, Message> {
-    container(bar)
-        .padding(Padding {
-            bottom: theme::INSET,
-            ..Padding::ZERO
-        })
-        .align_bottom(Length::Fill)
-        .center_x(Length::Fill)
-        .into()
-}
-
 /// The mini bar's timeline: a hairline, the knob only on hover and drag.
-fn line_style(theme: &iced::Theme, status: slider::Status) -> slider::Style {
-    let mut style = seek_style(theme, status);
+fn line_style(iced_theme: &iced::Theme, status: slider::Status) -> slider::Style {
+    let mut style = seek_style(iced_theme, status);
+    // Swift `MiniPlayerProgressLine` fills with the accent.
     style.rail.width = 3.0;
+    style.rail.backgrounds.0 = Background::Color(theme::accent());
+    style.handle.background = Background::Color(theme::accent());
     style.handle.shape = slider::HandleShape::Circle {
         radius: match status {
             slider::Status::Active => 0.0,
@@ -3450,10 +3459,10 @@ fn save_png(path: &str, shot: &window::Screenshot) -> Result<(), Box<dyn std::er
 mod icons {
     pub const PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z" fill="#fff"/></svg>"##;
     pub const PAUSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2" fill="#fff"/><rect x="14" y="4.5" width="4" height="15" rx="1.2" fill="#fff"/></svg>"##;
-    /// A speech bubble with two lines of text.
-    /// `quote.bubble`: the lyrics, apart from the comments' text bubble.
-    pub const LYRICS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 4.5c4.7 0 8.5 3 8.5 6.8s-3.8 6.8-8.5 6.8c-.9 0-1.8-.1-2.6-.3l-3.9 2.2a.5.5 0 0 1-.7-.6l.8-3.1C4 15 3.5 13.2 3.5 11.3 3.5 7.5 7.3 4.5 12 4.5z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M8.6 9.4h2.2v2.2c0 1-.5 1.8-1.5 2.2M13.2 9.4h2.2v2.2c0 1-.5 1.8-1.5 2.2" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-    pub const QUEUE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 6h11M4 12h11M4 18h7"/></g><path d="M16 14.6v6.8a.6.6 0 0 0 .9.5l5.2-3.4a.6.6 0 0 0 0-1l-5.2-3.4a.6.6 0 0 0-.9.5z" fill="#fff"/></svg>"##;
+    /// `quote.bubble`.
+    pub const LYRICS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 4.5c-4.7 0-8.3 2.9-8.3 6.6 0 2 1 3.8 2.7 5l-.7 3.4 3.9-2c.8.2 1.6.3 2.4.3 4.7 0 8.3-2.9 8.3-6.7S16.7 4.5 12 4.5z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><g fill="#fff"><circle cx="9.6" cy="10.4" r="1.4"/><circle cx="14.2" cy="10.4" r="1.4"/></g><path d="M11 10.4c0 1.3-.6 2.3-1.7 2.9M15.6 10.4c0 1.3-.6 2.3-1.7 2.9" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
+    /// `list.bullet`.
+    pub const QUEUE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><circle cx="5" cy="6.5" r="1.6"/><circle cx="5" cy="12" r="1.6"/><circle cx="5" cy="17.5" r="1.6"/></g><path d="M9.5 6.5H20M9.5 12H20M9.5 17.5H20" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>"##;
     pub const HEART: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.1 5 3 1.4-1.9 2.9-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2z" fill="#fff"/></svg>"##;
     pub const TROPHY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 3h10v2h3.2a.8.8 0 0 1 .8.8V8a4 4 0 0 1-4.3 4A5 5 0 0 1 13 14.9V18h3a1 1 0 0 1 1 1v2H7v-2a1 1 0 0 1 1-1h3v-3.1A5 5 0 0 1 7.3 12 4 4 0 0 1 3 8V5.8a.8.8 0 0 1 .8-.8H7zm0 4H5v1a2 2 0 0 0 2 2zm10 0v3a2 2 0 0 0 2-2V7z" fill="#fff"/></svg>"##;
     pub const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
