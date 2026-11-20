@@ -1,16 +1,17 @@
 //! The taskbar icon on Linux. A Wayland compositor finds a window's icon
 //! through the desktop entry named after its app id; winit can't send one.
 //! When no package installed that entry, the app writes its own to the
-//! user's data folder, as AppImage integration does.
+//! user's data folder, as AppImage integration does. Its icon is the logo
+//! in the accent, one file per accent, so the taskbar picks up a change.
 
 use std::path::{Path, PathBuf};
 
 const DESKTOP: &str = include_str!("../../../packaging/linux/com.laskywolf.woofmusic.desktop");
 const ICON: &[u8] = include_bytes!("../assets/woofmusic.svg");
 
-/// Writes the entry and the icon unless an installed one exists. Failing
-/// only costs the icon, so errors go to the log.
-pub fn ensure() {
+/// Writes the entry and the icon in `accent` unless an installed one
+/// exists. Failing only costs the icon, so errors go to the log.
+pub fn ensure(accent: iced::Color) {
     let Some(home) = dirs::data_dir() else {
         return;
     };
@@ -26,14 +27,30 @@ pub fn ensure() {
     let Some(exe) = exe else {
         return;
     };
-    let entry = entry(&exe);
+    let [r, g, b, _] = accent.into_rgba8();
+    let hex = format!("{r:02X}{g:02X}{b:02X}");
+    // A new name, not a rewritten file: the taskbar caches icons by name and
+    // reloads them when the entry changes.
+    let name = format!("woofmusic-{}", hex.to_lowercase());
+    let entry = entry(&exe, &name);
     if std::fs::read_to_string(&own).is_ok_and(|old| old == entry) {
         return;
     }
-    let icon = home.join("icons/hicolor/scalable/apps/woofmusic.svg");
-    let written = write(&icon, ICON).and_then(|()| write(&own, entry.as_bytes()));
+    let icons = home.join("icons/hicolor/scalable/apps");
+    let svg = String::from_utf8_lossy(ICON).replace("#007AFF", &format!("#{hex}"));
+    let written = write(&icons.join(format!("{name}.svg")), svg.as_bytes())
+        .and_then(|()| write(&own, entry.as_bytes()));
     if let Err(error) = written {
         log::warn!("The desktop entry could not be written: {error}");
+        return;
+    }
+    // The other accents' icons.
+    for old in std::fs::read_dir(&icons).into_iter().flatten().flatten() {
+        let file = old.file_name();
+        let file = file.to_string_lossy();
+        if file.starts_with("woofmusic") && file != format!("{name}.svg") {
+            let _ = std::fs::remove_file(old.path());
+        }
     }
 }
 
@@ -48,13 +65,18 @@ fn installed(name: &str, own: &Path) -> bool {
         .any(|path| path != own && path.exists())
 }
 
-/// The packaged entry, starting this executable.
-fn entry(exe: &Path) -> String {
+/// The packaged entry, starting this executable, with the icon `icon`.
+fn entry(exe: &Path, icon: &str) -> String {
     DESKTOP
         .lines()
-        .map(|line| match line.strip_prefix("Exec=woofmusic") {
-            Some(args) => format!("Exec=\"{}\"{args}", exe.display()),
-            None => line.to_owned(),
+        .map(|line| {
+            if let Some(args) = line.strip_prefix("Exec=woofmusic") {
+                format!("Exec=\"{}\"{args}", exe.display())
+            } else if line.starts_with("Icon=") {
+                format!("Icon={icon}")
+            } else {
+                line.to_owned()
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -74,8 +96,8 @@ mod tests {
 
     #[test]
     fn the_entry_starts_this_executable() {
-        let entry = entry(Path::new("/opt/woof music/woofmusic"));
+        let entry = entry(Path::new("/opt/woof music/woofmusic"), "woofmusic-45bfb3");
         assert!(entry.contains("\nExec=\"/opt/woof music/woofmusic\" %u\n"));
-        assert!(entry.contains("\nIcon=woofmusic\n"));
+        assert!(entry.contains("\nIcon=woofmusic-45bfb3\n"));
     }
 }

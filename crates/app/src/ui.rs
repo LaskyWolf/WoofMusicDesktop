@@ -783,3 +783,13 @@ mod format_bytes_tests {
         assert_eq!(format_bytes(999_950_000), "1.0 GB");
     }
 }
+
+/// SwiftUI's `spring(duration:bounce:)` going from 0 to 1, `t` seconds in:
+/// stiffness (2π / duration)², damped to `1 - bounce` of critical.
+pub fn spring(t: f32, duration: f32, bounce: f32) -> f32 {
+    let omega = std::f32::consts::TAU / duration;
+    let zeta = 1.0 - bounce;
+    let damped = omega * (1.0 - zeta * zeta).sqrt();
+    let decay = (-zeta * omega * t).exp();
+    1.0 - decay * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
+}

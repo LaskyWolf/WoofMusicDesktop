@@ -83,6 +83,11 @@ impl Downloads {
             .any(|download| matches!(download.state, DownloadState::Downloading(_)))
     }
 
+    /// The song is downloading now.
+    pub(crate) fn downloading(&self, video_id: &str) -> bool {
+        matches!(self.state(video_id), Some(DownloadState::Downloading(_)))
+    }
+
     fn state(&self, video_id: &str) -> Option<&DownloadState> {
         self.active
             .iter()

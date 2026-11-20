@@ -33,6 +33,7 @@ mod share_card;
 mod shell;
 mod skip_glyph;
 mod song_menu;
+mod speed_dial;
 mod theme;
 mod title_bar;
 mod together;
@@ -96,8 +97,6 @@ pub fn main() -> iced::Result {
     }
     // RUST_LOG=info shows the player's and the crossfade's log.
     problems::init();
-    #[cfg(target_os = "linux")]
-    desktop_entry::ensure();
     iced::application(App::new, App::update, App::view)
         .title("WoofMusic")
         .subscription(App::subscription)
@@ -305,6 +304,8 @@ struct App {
     morph: Option<Instant>,
     /// When the sidebar last started folding or unfolding.
     fold: Option<Instant>,
+    /// The speed dial under the player's timeline, opening or closing.
+    speed_dial: Option<speed_dial::Dial>,
     /// When the search button grew into the field; `None` while it is a button.
     search_open: Option<Instant>,
     maximized: bool,
@@ -456,8 +457,10 @@ pub enum Message {
     /// The search button grows into the field, or the field shrinks back.
     OpenSearch,
     CloseSearch,
-    /// The speed menu, from the player's speed pill.
-    SpeedMenu,
+    /// Opens or closes the speed dial, from the player's speed chip.
+    SpeedDial(bool),
+    /// From the speed dial: clamped to 0.5...3 and snapped to 0.05.
+    SetSpeed(f64),
     Back,
     PageScrolled(f32),
     LibraryLoaded(Result<Library, String>),
@@ -607,6 +610,7 @@ impl App {
             switching: false,
             morph: None,
             fold: None,
+            speed_dial: None,
             search_open: None,
             services: services.clone(),
             maximized: false,
@@ -676,7 +680,8 @@ impl App {
             settings,
         };
         // Swift `restoreQueueIfNeeded`: back on the last song, not playing.
-        if app.settings.prefs.persist_queue
+        // WOOF_MENU restores it too, for the menu on a profile without network.
+        if (app.settings.prefs.persist_queue || std::env::var("WOOF_MENU").is_ok())
             && let Some(saved) = SavedQueue::default_path().map(|path| SavedQueue::load(&path))
             && let Some(queue) = Queue::restored(&saved)
         {
@@ -721,6 +726,12 @@ impl App {
             None => Task::none(),
         };
         let stats = app.settings.stats(&services);
+        let menu = if app.player.song().is_some() && std::env::var("WOOF_MENU").is_ok() {
+            // Once the window is up and the session back.
+            Task::future(tokio::time::sleep(Duration::from_secs(2))).then(|_| dev_menu())
+        } else {
+            Task::none()
+        };
         (
             app,
             Task::batch([
@@ -737,6 +748,7 @@ impl App {
                 stats,
                 profile::dev_open(),
                 backdrop::apply(),
+                menu,
             ]),
         )
     }
@@ -792,7 +804,21 @@ impl App {
                 });
                 Task::none()
             }
-            Message::MoreMenu | Message::SpeedMenu => {
+            Message::SpeedDial(open) => {
+                self.speed_dial = Some(speed_dial::Dial::new(open));
+                Task::none()
+            }
+            Message::SetSpeed(rate) => {
+                // A mix sets the speed itself: end it first, like a seek (Swift `setSpeed`).
+                let finished = self.finish_transition();
+                if let Some(rate) = self.speed.set(rate)
+                    && let Some(player) = &self.services.player
+                {
+                    player.set_speed(rate);
+                }
+                Task::batch([finished, self.save_defaults()])
+            }
+            Message::MoreMenu => {
                 if let Some(song) = self.player.song() {
                     // Under the player panel's title row.
                     let panel = self.panel_rect();
@@ -800,16 +826,11 @@ impl App {
                         self.window.width - theme::INSET,
                         panel.y + panel.height * 0.62,
                     );
-                    let page = if matches!(message, Message::SpeedMenu) {
-                        song_menu::Page::Speed
-                    } else {
-                        song_menu::Page::Actions
-                    };
                     self.menu = Some(song_menu::Menu {
                         song: song.clone(),
                         at,
                         queue_index: None,
-                        page,
+                        page: song_menu::Page::Actions,
                     });
                 }
                 Task::none()
@@ -1316,27 +1337,7 @@ impl App {
                     }
                 };
                 self.read_player();
-                // Dev aid: WOOF_MENU=1 opens the playing song's menu;
-                // =radio, =new-playlist, =details and =artists open those pages of it; =share-card its studio.
-                let menu = match std::env::var("WOOF_MENU").as_deref() {
-                    Ok("radio") => Task::done(Message::MoreMenu).chain(Task::done(
-                        Message::MenuAction(song_menu::Action::StartRadio),
-                    )),
-                    Ok("new-playlist") => Task::done(Message::MoreMenu).chain(Task::done(
-                        Message::MenuAction(song_menu::Action::NewPlaylist),
-                    )),
-                    Ok("share-card") => Task::done(Message::MoreMenu).chain(Task::done(
-                        Message::MenuAction(song_menu::Action::ShareCard),
-                    )),
-                    Ok("details") => Task::done(Message::MoreMenu).chain(Task::done(
-                        Message::MenuAction(song_menu::Action::ShowDetails),
-                    )),
-                    Ok("artists") => Task::done(Message::MoreMenu).chain(Task::done(
-                        Message::MenuAction(song_menu::Action::ShowArtists),
-                    )),
-                    Ok(_) => Task::done(Message::MoreMenu),
-                    Err(_) => Task::none(),
-                };
+                let menu = dev_menu();
                 Task::batch([self.dev_download(), menu])
             }
             Message::TogglePlay => {
@@ -1515,6 +1516,8 @@ impl App {
             Message::Dismiss => {
                 if self.looks.cover.take().is_some() {
                     Task::none()
+                } else if self.speed_dial.is_some_and(|dial| dial.open) {
+                    self.update(Message::SpeedDial(false))
                 } else if self.studio.is_some() {
                     self.update(Message::Studio(share_card::Msg::Back))
                 } else if self.together.open {
@@ -1993,11 +1996,7 @@ impl App {
                 self.now_playing = false;
                 self.update(Message::Navigate(route))
             }
-            Action::CopyLink => Task::batch([
-                self.settings
-                    .update(settings::Message::CopyLink(song.video_id), &self.services),
-                self.notify("Song link copied"),
-            ]),
+            Action::ShareLyrics => self.update(Message::Lyrics(lyrics::Message::ShareCard)),
             Action::Suggest => {
                 self.menu = None;
                 self.update(Message::Together(together::Msg::Suggest(Box::new(song))))
@@ -2081,16 +2080,6 @@ impl App {
             Action::SleepAtSongEnd => {
                 self.sleep.stop_at_song_end();
                 self.notify("Pausing at the end of this song")
-            }
-            Action::Speed(rate) => {
-                // A mix sets the speed itself: end it first, like a seek (Swift `setSpeed`).
-                let finished = self.finish_transition();
-                if let Some(rate) = self.speed.set(rate)
-                    && let Some(player) = &self.services.player
-                {
-                    player.set_speed(rate);
-                }
-                Task::batch([finished, self.save_defaults()])
             }
         }
     }
@@ -2633,6 +2622,7 @@ impl App {
             || theme::page_scrollbar() > 0.0
             || self.home.spreading()
             || self.folding().is_some()
+            || self.speed_dial.is_some_and(|dial| dial.moving())
             || self
                 .search_open
                 .is_some_and(|opened| opened.elapsed() < shell::POP)
@@ -2795,6 +2785,7 @@ impl App {
             let context = song_menu::Context {
                 liked: self.liked.contains(&menu.song.video_id),
                 downloaded: self.downloads.saved.contains(&menu.song.video_id),
+                downloading: self.downloads.downloading(&menu.song.video_id),
                 account: matches!(self.session, Session::SignedIn(_)),
                 playing: self
                     .player
@@ -2803,7 +2794,7 @@ impl App {
                 sleep: &self.sleep,
                 room: self.together.room_code(),
                 guest: self.together.is_guest(),
-                speed: self.speed.rate,
+                lyrics: matches!(&self.lyrics, Some((id, Load::Loaded(_))) if *id == menu.song.video_id),
                 pinned: self
                     .home
                     .pins
@@ -3224,8 +3215,11 @@ impl App {
         // The cover: what the rows under it leave, 58% of a phone-shaped
         // rect. Any other shape grows or shrinks the cover, never the gaps.
         // Its last 38% fades.
+        // The open speed dial takes its room from the cover (Swift).
+        let dial = self.speed_dial.map_or(0.0, |dial| dial.amount());
+        let shift = speed_dial::ROOM * dial;
         let below = now_playing::PHONE.height * (1.0 - now_playing::COVER_SHARE) * u;
-        let cover_height = (rect.height - below).max(rect.height * 0.3);
+        let cover_height = (rect.height - below - shift * u).max(rect.height * 0.3);
         let corners = iced::border::Radius {
             top_left: radius,
             top_right: radius,
@@ -3421,29 +3415,62 @@ impl App {
                 .size(time_size)
                 .color(theme::SECONDARY)
         };
+        // Swift's chip: accent-filled away from 1×; the open dial stands in for it.
+        let rate = self.speed.rate;
+        let changed = (rate - 1.0).abs() > 0.001;
+        let shown = 1.0 - dial.clamp(0.0, 1.0);
         let speed = button(
-            text(PlaybackSpeed::label(self.speed.rate))
+            text(PlaybackSpeed::label(rate))
                 .size(time_size)
-                .font(theme::weight(Weight::Semibold)),
+                .font(theme::weight(Weight::Bold)),
         )
-        .padding([2.0 * u, 10.0 * u])
-        .on_press_maybe(has_song.then_some(Message::SpeedMenu))
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(if status == button::Status::Hovered {
-                theme::PRESSED
+        .padding([3.0 * u, 9.0 * u])
+        .on_press_maybe((has_song && shown == 1.0).then_some(Message::SpeedDial(true)))
+        .style(move |_, status| {
+            let (fill, edge) = if changed {
+                (
+                    Color {
+                        a: 0.55,
+                        ..theme::accent()
+                    },
+                    theme::accent(),
+                )
+            } else if status == button::Status::Hovered {
+                (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.2),
+                )
             } else {
-                theme::HOVER
-            })),
-            border: Border::default().rounded(12).width(1).color(theme::PRESSED),
-            text_color: theme::TEXT,
-            ..button::Style::default()
+                (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.2),
+                )
+            };
+            let fade = |color: Color| Color {
+                a: color.a * shown,
+                ..color
+            };
+            button::Style {
+                background: Some(Background::Color(fade(fill))),
+                border: Border::default().rounded(12).width(1).color(fade(edge)),
+                text_color: fade(theme::TEXT),
+                ..button::Style::default()
+            }
         });
+        // Away from 1×: the time left at that speed.
+        let end = if changed {
+            text(format!("−{}", ui::clock((duration - time).max(0.0) / rate)))
+                .size(time_size)
+                .color(theme::SECONDARY)
+        } else {
+            clock(duration)
+        };
         let times = row![
             clock(time),
             Space::new().width(Length::Fill),
             speed,
             Space::new().width(Length::Fill),
-            clock(duration),
+            end,
         ]
         .align_y(Alignment::Center);
 
@@ -3516,12 +3543,12 @@ impl App {
         };
         // A stack's first layer gets the stack's size as its minimum: the
         // container lets the cover keep its own height.
-        let layout = stack![
+        let mut layout = stack![
             container(cover),
-            at(243.0, 52.0 * u, side, title_row.into()),
-            at(186.0, 24.0 * u, side, lyric),
-            at(164.0, SLIDER, 40.0 * u, seek.into()),
-            at(137.0, 24.0 * u, side, times.into()),
+            at(243.0 + shift, 52.0 * u, side, title_row.into()),
+            at(186.0 + shift, 24.0 * u, side, lyric),
+            at(164.0 + shift, SLIDER, 40.0 * u, seek.into()),
+            at(137.0 + shift, 24.0 * u, side, times.into()),
             at(
                 63.0,
                 play_size + 12.0,
@@ -3532,6 +3559,23 @@ impl App {
         ]
         .width(rect.width)
         .height(rect.height);
+        // The dial unfolds downward from 16 pt under the times; its content
+        // keeps its size, cut by a hidden scroll area while it unfolds.
+        if dial > 0.0 {
+            let full = speed_dial::HEIGHT * u;
+            let card = speed_dial::view(rate, (duration > 0.0).then_some(duration - time), u);
+            let card = iced::widget::scrollable(container(card).height(full))
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    iced::widget::scrollable::Scrollbar::hidden(),
+                ))
+                .height(full * dial.min(1.0));
+            layout = layout.push(container(card).padding(Padding {
+                top: (bottom - (109.0 + shift) * u).max(0.0),
+                left: 22.0 * u,
+                right: 22.0 * u,
+                bottom: 0.0,
+            }));
+        }
         container(layout)
             .padding(Padding {
                 top: rect.y,
@@ -3804,6 +3848,41 @@ fn is_music_link(text: &str) -> bool {
         || trop::odesli::odesli::Odesli::is_convertible(text)
 }
 
+/// Dev aid: WOOF_MENU=1 opens the playing song's menu;
+/// =radio, =new-playlist, =details and =artists open those pages of it; =share-card its studio;
+/// =more, =go-to and =remove its submenus; =speed the speed dial.
+/// Runs once a song starts, or at launch on a restored queue.
+fn dev_menu() -> Task<Message> {
+    let page = |page| {
+        Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
+            song_menu::Action::Open(page),
+        )))
+    };
+    match std::env::var("WOOF_MENU").as_deref() {
+        Ok("more") => page(song_menu::Page::More),
+        Ok("go-to") => page(song_menu::Page::GoTo),
+        Ok("remove") => page(song_menu::Page::Remove),
+        Ok("speed") => Task::done(Message::SpeedDial(true)),
+        Ok("radio") => Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
+            song_menu::Action::StartRadio,
+        ))),
+        Ok("new-playlist") => Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
+            song_menu::Action::NewPlaylist,
+        ))),
+        Ok("share-card") => Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
+            song_menu::Action::ShareCard,
+        ))),
+        Ok("details") => Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
+            song_menu::Action::ShowDetails,
+        ))),
+        Ok("artists") => Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
+            song_menu::Action::ShowArtists,
+        ))),
+        Ok(_) => Task::done(Message::MoreMenu),
+        Err(_) => Task::none(),
+    }
+}
+
 /// WOOF_PLAY=1 plays from Home, or from the results when WOOF_SEARCH is set.
 fn dev_autoplay(search: bool) -> bool {
     std::env::var("WOOF_PLAY").is_ok() && std::env::var("WOOF_SEARCH").is_ok() == search
@@ -3933,6 +4012,7 @@ mod tests {
             switching: false,
             morph: None,
             fold: None,
+            speed_dial: None,
             search_open: None,
             settings: settings::State::new(&services),
             lyrics_extras: lyrics::State::new(&services),
@@ -4174,13 +4254,14 @@ mod tests {
                     song_menu::Context {
                         liked: false,
                         downloaded,
+                        downloading: false,
                         account: false,
                         playing: false,
                         sleep: &timer,
                         room: None,
                         guest: false,
                         pinned: false,
-                        speed: 1.0,
+                        lyrics: true,
                         window: Size::new(880.0, 560.0),
                     },
                 );

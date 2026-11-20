@@ -17,6 +17,8 @@ pub enum Message {
     Minimize,
     Close,
     Resize(Direction),
+    /// The system's window menu (move, size, keep above…) at the pointer.
+    SystemMenu,
 }
 
 /// Two presses this close together are a double click.
@@ -34,15 +36,20 @@ pub fn update<T: Send + 'static>(message: Message) -> Task<T> {
         Message::Minimize => latest.and_then(|id| window::minimize(id, true)),
         Message::Close => latest.and_then(window::close),
         Message::Resize(direction) => latest.and_then(move |id| window::drag_resize(id, direction)),
+        Message::SystemMenu => latest.and_then(window::show_system_menu),
     }
 }
 
 /// Height of the strip at the top of the window that moves it.
 pub const HEIGHT: f32 = 52.0;
 
-/// An empty area that moves the window when dragged and maximizes it on double click.
+/// An empty area that moves the window when dragged and maximizes it on
+/// double click; a right-click opens the system's window menu.
 pub fn drag_area<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    mouse_area(content).on_press(Message::Drag).into()
+    mouse_area(content)
+        .on_press(Message::Drag)
+        .on_right_press(Message::SystemMenu)
+        .into()
 }
 
 /// Whether a press at `now` follows the last one closely enough. The time
@@ -58,9 +65,10 @@ fn double_click(now: Instant) -> bool {
     double
 }
 
-/// Minimize, maximize/restore and close.
+/// Minimize, maximize/restore and close; a right-click on them opens the
+/// system's window menu too.
 pub fn buttons<'a>(maximized: bool) -> Element<'a, Message> {
-    row![
+    let buttons = row![
         window_button(icons::MINIMIZE, Message::Minimize, false),
         window_button(
             if maximized {
@@ -73,8 +81,10 @@ pub fn buttons<'a>(maximized: bool) -> Element<'a, Message> {
         ),
         window_button(icons::CLOSE, Message::Close, true),
     ]
-    .spacing(4)
-    .into()
+    .spacing(4);
+    mouse_area(buttons)
+        .on_right_press(Message::SystemMenu)
+        .into()
 }
 
 fn window_button<'a>(icon: &'static [u8], message: Message, close: bool) -> Element<'a, Message> {

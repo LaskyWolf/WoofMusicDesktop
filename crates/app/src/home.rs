@@ -569,17 +569,12 @@ const SPRING_BOUNCE: f32 = 0.25;
 /// The spring has settled by then.
 const SPREAD_TIME: Duration = Duration::from_secs(1);
 
-/// SwiftUI's `spring(duration:bounce:)` going from 0 to 1, `t` seconds in:
-/// stiffness (2π / duration)², damped to `1 - bounce` of critical.
+/// Keep Listening's spring, `t` seconds in, settled after `SPREAD_TIME`.
 fn spring(t: f32) -> f32 {
     if t >= SPREAD_TIME.as_secs_f32() {
         return 1.0;
     }
-    let omega = std::f32::consts::TAU / SPRING_DURATION;
-    let zeta = 1.0 - SPRING_BOUNCE;
-    let damped = omega * (1.0 - zeta * zeta).sqrt();
-    let decay = (-zeta * omega * t).exp();
-    1.0 - decay * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
+    ui::spring(t, SPRING_DURATION, SPRING_BOUNCE)
 }
 
 /// Keep Listening as one card: the title on top, covers fanned in a stack
