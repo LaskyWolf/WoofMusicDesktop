@@ -10,7 +10,8 @@
 struct Uniforms {
     // The fade's rectangle in physical px: x, y, width, height.
     rect: vec4<f32>,
-    // The window in physical px, then the clear colour's alpha.
+    // The window in physical px, the clear colour's alpha, then how far
+    // down from the rect's top everything is gone, physical px.
     window: vec4<f32>,
     // `ui::wash` stops 0 and 0.55, linear and straight (not premultiplied).
     from_: vec4<f32>,
@@ -30,7 +31,8 @@ fn inside(p: vec2<f32>) -> bool {
 }
 
 fn keep(p: vec2<f32>) -> f32 {
-    return smoothstep(0.0, 1.0, (p.y - u.rect.y) / u.rect.w);
+    let solid = u.window.w;
+    return smoothstep(0.0, 1.0, (p.y - u.rect.y - solid) / max(u.rect.w - solid, 1.0));
 }
 
 // iced's `Linear::new(Radians(2.4))` across the window.

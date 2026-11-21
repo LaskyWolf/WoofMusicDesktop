@@ -9,26 +9,31 @@ use iced::{Element, Length, Rectangle, mouse, wgpu};
 use crate::{backdrop, theme};
 
 /// The fade, as tall as the layer it is given.
-pub fn layer<'a, Message: 'a>(height: f32) -> Element<'a, Message> {
-    iced::widget::shader(Fade)
+/// `solid` px from the top are gone entirely; the rest fades back in.
+pub fn layer<'a, Message: 'a>(height: f32, solid: f32) -> Element<'a, Message> {
+    iced::widget::shader(Fade { solid })
         .width(Length::Fill)
         .height(height)
         .into()
 }
 
-struct Fade;
+struct Fade {
+    solid: f32,
+}
 
 impl<Message> shader::Program<Message> for Fade {
     type State = ();
     type Primitive = Primitive;
 
     fn draw(&self, _: &(), _: mouse::Cursor, _: Rectangle) -> Primitive {
-        Primitive
+        Primitive { solid: self.solid }
     }
 }
 
 #[derive(Debug)]
-pub struct Primitive;
+pub struct Primitive {
+    solid: f32,
+}
 
 pub struct Pipeline {
     /// An sRGB target takes linear colours; another takes them as they are.
@@ -167,7 +172,7 @@ impl shader::Primitive for Primitive {
             size.width as f32,
             size.height as f32,
             backdrop::color().a,
-            0.0,
+            self.solid * scale,
             from[0],
             from[1],
             from[2],

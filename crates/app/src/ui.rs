@@ -25,11 +25,13 @@ pub const ART_MEDIUM: f32 = 115.0;
 pub const ROW_COVER: f32 = 56.0;
 /// Small row covers: the sidebar and the player bar (`thumbSmall`).
 pub const THUMB: f32 = 40.0;
-pub const THUMB_RADIUS: f32 = 4.0;
+// Radii rounder than the Swift tokens: those draw continuous (squircle)
+// corners, which read rounder than iced's circular ones at the same size.
+pub const THUMB_RADIUS: f32 = 8.0;
 /// Song rows' covers (`YouTubeListItemView.artRadius`).
-pub const ROW_RADIUS: f32 = 5.0;
+pub const ROW_RADIUS: f32 = 10.0;
 /// Cards and their covers (`cardRadius`).
-pub const CARD_RADIUS: f32 = 8.0;
+pub const CARD_RADIUS: f32 = 12.0;
 /// Width of the text next to a row cover in a song cell.
 pub const SONG_TEXT: f32 = 216.0;
 

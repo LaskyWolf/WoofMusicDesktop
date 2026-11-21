@@ -88,7 +88,6 @@ impl App {
             Space::new().height(8),
             self.library_head(fold, panel),
             self.library_list(fold),
-            nav(icons::SETTINGS, "Settings", Route::Settings),
         ]
         .spacing(2)
         .padding(Padding {
@@ -97,7 +96,7 @@ impl App {
             left: SIDE,
             right: SIDE,
         });
-        let panel = ui::glass_panel(1, 22.0, Length::Fixed(panel), Length::Fill, content);
+        let panel = ui::glass_panel(1, PANEL_RADIUS, Length::Fixed(panel), Length::Fill, content);
         container(panel)
             .padding(Padding {
                 top: title_bar::HEIGHT,
@@ -471,10 +470,8 @@ impl App {
         place(bar.into())
     }
 
-    /// The account's photo and name in a glass capsule, or a person glyph
-    /// for a guest. Opens the profile.
-    fn profile_badge(&self) -> Element<'_, Message> {
-        const FACE: f32 = CONTROL - 8.0;
+    /// The account's photo URL, once loaded, and its name as the badge shows it.
+    fn who(&self) -> (Option<&str>, &str) {
         let (photo, name) = match &self.session {
             Session::SignedIn(Some(Ok(info))) => {
                 (info.thumbnail_url.as_deref(), info.name.as_str())
@@ -483,7 +480,26 @@ impl App {
             Session::SigningIn => (None, "Signing in…"),
             Session::Guest => (None, "Guest"),
         };
-        let face: Element<'_, Message> = match photo.filter(|url| self.covers.contains_key(*url)) {
+        (photo.filter(|url| self.covers.contains_key(*url)), name)
+    }
+
+    /// The account, for the menu under the badge.
+    pub(crate) fn account(&self) -> crate::account_menu::Account<'_> {
+        const FACE: f32 = 40.0;
+        let (photo, name) = self.who();
+        crate::account_menu::Account {
+            photo: photo.map(|url| ui::cover(&self.covers, Some(url), FACE, FACE / 2.0)),
+            name,
+            signed_in: matches!(self.session, Session::SignedIn(_)),
+        }
+    }
+
+    /// The account's photo and name in a glass capsule, or a person glyph
+    /// for a guest. Opens the account menu (Swift's avatar opens Settings).
+    fn profile_badge(&self) -> Element<'_, Message> {
+        const FACE: f32 = CONTROL - 8.0;
+        let (photo, name) = self.who();
+        let face: Element<'_, Message> = match photo {
             Some(url) => ui::cover(&self.covers, Some(url), FACE, FACE / 2.0),
             None => container(ui::icon(icons::PERSON, 16.0))
                 .center(FACE)
@@ -494,7 +510,7 @@ impl App {
                 })
                 .into(),
         };
-        let open = *self.route() == Route::Profile;
+        let open = self.account_menu;
         let badge = button(
             row![
                 face,
@@ -513,7 +529,7 @@ impl App {
             right: 14.0,
         })
         .height(CONTROL)
-        .on_press(Message::Navigate(Route::Profile))
+        .on_press(Message::AccountMenu(!open))
         .style(move |_, status| button::Style {
             background: (open || status == button::Status::Hovered)
                 .then_some(Background::Color(theme::HOVER)),
@@ -543,6 +559,8 @@ impl App {
 
 /// The sidebar's inner margin on each side.
 const SIDE: f32 = 8.0;
+/// The sidebar panel's corners.
+const PANEL_RADIUS: f32 = 26.0;
 /// Covers in the list and the box around each nav glyph, the same folded
 /// or not (Swift `DesignTokens.thumbSmall`). Folded, the panel is this plus
 /// its margins: every icon and cover sits in one column.
@@ -632,7 +650,8 @@ fn shortcut_card<'a>(
     selected: bool,
     message: Message,
 ) -> Element<'a, Message> {
-    const RADIUS: f32 = 12.0;
+    // Rounder open; folded, a 40 px square rounded as an app icon is.
+    let radius = 16.0 - 6.0 * fold;
     // The hover and selected ring sits in the button's padding: a button
     // draws its border under its content, which here is opaque.
     const RING: f32 = 2.0;
@@ -655,7 +674,7 @@ fn shortcut_card<'a>(
         .add_stop(1.0, darker);
     let paint = move |_: &iced::Theme| container::Style {
         background: Some(Background::Gradient(Gradient::Linear(fill))),
-        border: Border::default().rounded(RADIUS),
+        border: Border::default().rounded(radius),
         shadow: iced::Shadow {
             color: Color { a: 0.4, ..tint },
             offset: iced::Vector::new(0.0, 4.0),
@@ -672,11 +691,11 @@ fn shortcut_card<'a>(
         container(area()).style(paint),
         container(area()).style(move |_| container::Style {
             background: Some(Background::Gradient(Gradient::Linear(light))),
-            border: Border::default().rounded(RADIUS),
+            border: Border::default().rounded(radius),
             ..container::Style::default()
         }),
         svg(svg::Handle::from_memory(watermark(
-            glyph, width, height, RADIUS
+            glyph, width, height, radius
         )))
         .width(width)
         .height(height)
@@ -753,7 +772,7 @@ fn shortcut_card<'a>(
             .on_press(message)
             .style(move |_, status| button::Style {
                 border: Border::default()
-                    .rounded(RADIUS + RING)
+                    .rounded(radius + RING)
                     .width(RING)
                     .color(ring(status)),
                 ..button::Style::default()
@@ -855,7 +874,8 @@ fn row_style(selected: bool, status: button::Status) -> button::Style {
         } else {
             None
         },
-        border: Border::default().rounded(10),
+        // Concentric with the panel: its radius less the margin.
+        border: Border::default().rounded(PANEL_RADIUS - SIDE),
         text_color: theme::TEXT,
         ..button::Style::default()
     }
@@ -1028,11 +1048,10 @@ pub(crate) mod icons {
     pub const HOME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2.6 11.4L12 3.5l9.4 7.9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="16" y="3.4" width="2.6" height="4.9" rx=".6" fill="#fff"/><path fill="#fff" fill-rule="evenodd" d="M12 7.2l6 5.05v7.25a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19.5v-7.25zM10.2 14.2h3.6v4.9h-3.6z"/></svg>"##;
     /// `flame.fill`, as iOS Explore: the inner flame cut out.
     pub const EXPLORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" fill-rule="evenodd" d="M12 21c-3.9 0-6.6-2.7-6.6-6.4 0-3 1.9-5.1 3.5-6.9.9-1 1.7-2.3 1.8-3.8 2.6 1.4 4.3 3.9 4.4 6.4.7-.5 1.2-1.4 1.4-2.3 1.5 1.5 2.5 3.9 2.5 6.4C19 18.2 16.2 21 12 21zM12 19c-1.5 0-2.6-1.1-2.6-2.5 0-1.5 1.1-2.6 2.1-3.8 1.5.9 3.1 2.2 3.1 3.9 0 1.4-1.1 2.4-2.6 2.4z"/></svg>"##;
-    /// Two sliders.
-    pub const SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 7.5h9.5M18.5 7.5H20M4 16.5h1.5M10.5 16.5H20"/><circle cx="16" cy="7.5" r="2.5"/><circle cx="8" cy="16.5" r="2.5"/></g></svg>"##;
     pub const BELL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></g></svg>"##;
-    /// A window with its left column: shows or hides the sidebar.
-    pub const SIDEBAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></g></svg>"##;
+    /// A window with its left column filled, as Home and Explore are
+    /// filled: shows or hides the sidebar.
+    pub const SIDEBAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" fill-rule="evenodd" d="M6.5 3.5h11a3.5 3.5 0 0 1 3.5 3.5v10a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 17V7a3.5 3.5 0 0 1 3.5-3.5zM11 5.6v12.8h6.5a1.4 1.4 0 0 0 1.4-1.4V7a1.4 1.4 0 0 0-1.4-1.4z"/></svg>"##;
     /// `person.crop.circle.fill`.
     pub const PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zM12 5.9a3.6 3.6 0 1 0 0 7.2a3.6 3.6 0 1 0 0-7.2zM5.5 19.4c1.5-2.8 3.8-4.4 6.5-4.4s5 1.6 6.5 4.4A9.9 9.9 0 0 1 5.5 19.4z"/></svg>"##;
 }

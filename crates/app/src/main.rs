@@ -5,6 +5,7 @@
 mod backdrop;
 mod collections;
 mod comments;
+mod account_menu;
 mod corners;
 #[cfg(target_os = "linux")]
 // Tests never write the real desktop entry, so its code is unused there.
@@ -90,6 +91,8 @@ const RESTART_AFTER: f64 = 3.0;
 
 /// Tall enough for Home's Quick Picks to show whole above the player bar.
 const WINDOW_SIZE: Size = Size::new(1280.0, 840.0);
+/// How far past the title (and Home's chips) the page fades back in.
+const FADE_PAST: f32 = 16.0;
 
 pub fn main() -> iced::Result {
     match std::env::args().nth(1).as_deref() {
@@ -366,6 +369,8 @@ struct App {
     right_click: Point,
     /// Where the last left press was, in the window.
     press: Point,
+    /// The menu under the account badge is open.
+    account_menu: bool,
     window: Size,
     /// The account's liked songs (Swift `LikeStore`).
     liked: HashSet<String>,
@@ -557,6 +562,10 @@ pub enum Message {
     RightClickAt(Point),
     /// Sent by `song_menu::root` on a left press: a submenu opens over it.
     PressAt(Point),
+    /// Opens or closes the menu under the account badge.
+    AccountMenu(bool),
+    /// From the account menu: a settings category, or `None` for the profile.
+    AccountMenuPick(Option<settings::Tab>),
     /// Opens the song menu; the index is the song's place in the queue panel.
     SongMenu(Box<SongItem>, Option<usize>),
     /// The player bar's More button: the menu of the playing song.
@@ -665,6 +674,7 @@ impl App {
             menu: None,
             right_click: Point::ORIGIN,
             press: Point::ORIGIN,
+            account_menu: false,
             window: dev_size().unwrap_or(WINDOW_SIZE),
             liked: HashSet::new(),
             notice: None,
@@ -733,7 +743,9 @@ impl App {
             None => Task::none(),
         };
         let stats = app.settings.stats(&services);
-        let menu = if app.player.song().is_some() && std::env::var("WOOF_MENU").is_ok() {
+        let menu = if (app.player.song().is_some() && std::env::var("WOOF_MENU").is_ok())
+            || std::env::var("WOOF_MENU").as_deref() == Ok("account")
+        {
             // Once the window is up and the session back.
             Task::future(tokio::time::sleep(Duration::from_secs(2))).then(|_| dev_menu())
         } else {
@@ -805,6 +817,20 @@ impl App {
             Message::PressAt(at) => {
                 self.press = at;
                 Task::none()
+            }
+            Message::AccountMenu(open) => {
+                self.account_menu = open;
+                Task::none()
+            }
+            Message::AccountMenuPick(pick) => {
+                self.account_menu = false;
+                match pick {
+                    None => self.update(Message::Navigate(Route::Profile)),
+                    Some(tab) => Task::batch([
+                        self.update(Message::Navigate(Route::Settings)),
+                        self.update(Message::Settings(settings::Message::Tab(tab))),
+                    ]),
+                }
             }
             Message::SongMenu(song, queue_index) => {
                 self.menu = Some(song_menu::Menu {
@@ -2713,7 +2739,12 @@ impl App {
                 let scrolled = self.stack.last().map_or(0.0, |entry| entry.offset) > 0.0;
                 let mut area = stack![page];
                 if scrolled {
-                    area = area.push(fade::layer(theme::TITLE_HEIGHT + chips_height));
+                    // Gone down to the title's middle, back in just
+                    // past the chips.
+                    area = area.push(fade::layer(
+                        theme::TITLE_HEIGHT + chips_height + FADE_PAST,
+                        theme::TITLE_HEIGHT / 2.0,
+                    ));
                 }
                 container(area)
                     .padding(Padding {
@@ -2817,6 +2848,14 @@ impl App {
                 window: self.window,
             };
             layers = layers.push(song_menu::view(menu, context));
+        }
+        if self.account_menu {
+            layers = layers.push(account_menu::view(
+                self.account(),
+                self.window,
+                self.panel_width() + theme::INSET + theme::CONTENT_RIGHT,
+                account_menu::top(),
+            ));
         }
         if let Some(card) = collections::overlay(&self.collections, self.window) {
             layers = layers.push(card);
@@ -3672,7 +3711,7 @@ impl App {
 
 /// Height of the phone player's sliders, their touch area.
 const SLIDER: f32 = 16.0;
-const PANEL_RADIUS: f32 = 22.0;
+const PANEL_RADIUS: f32 = 26.0;
 /// How long the bar takes to grow into the full player, and back.
 const MORPH: Duration = Duration::from_millis(420);
 /// How long the sidebar takes to fold or unfold.
@@ -3864,7 +3903,7 @@ fn is_music_link(text: &str) -> bool {
 
 /// Dev aid: WOOF_MENU=1 opens the playing song's menu;
 /// =radio, =new-playlist, =details and =artists open those pages of it; =share-card its studio;
-/// =more, =go-to and =remove its submenus; =speed the speed dial.
+/// =more, =go-to and =remove its submenus; =speed the speed dial; =account the account menu.
 /// Runs once a song starts, or at launch on a restored queue.
 fn dev_menu() -> Task<Message> {
     let page = |page| {
@@ -3876,6 +3915,7 @@ fn dev_menu() -> Task<Message> {
         Ok("more") => page(song_menu::Page::More),
         Ok("go-to") => page(song_menu::Page::GoTo),
         Ok("remove") => page(song_menu::Page::Remove),
+        Ok("account") => Task::done(Message::AccountMenu(true)),
         Ok("speed") => Task::done(Message::SpeedDial(true)),
         Ok("radio") => Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
             song_menu::Action::StartRadio,
@@ -4062,6 +4102,7 @@ mod tests {
             menu: None,
             right_click: Point::ORIGIN,
             press: Point::ORIGIN,
+            account_menu: false,
             window: WINDOW_SIZE,
             liked: HashSet::new(),
             notice: None,

@@ -199,8 +199,10 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
 
 /// The submenu panel's glass id, apart from the actions' under it.
 const SUB_GLASS: u64 = 17;
-/// The menu panels' corner radius.
-const RADIUS: f32 = 14.0;
+/// The menu panels' corner radius, round as iOS 26's menus.
+const RADIUS: f32 = 20.0;
+/// A row's highlight, concentric with the panel: its radius less the margin.
+pub(crate) const ROW_RADIUS: f32 = RADIUS - PAD;
 /// How far right a submenu sits from the actions under it.
 const SUB_NUDGE: f32 = 12.0;
 /// Blur under the menu, logical px: frosted enough to read over covers.
@@ -250,32 +252,43 @@ fn panel<'a>(
         ]),
     };
     // Like, Add to Playlist and Share over the actions (Swift's compact `ControlGroup`).
-    let top = matches!(page, Page::Actions).then(|| compact_row(context));
+    let top = matches!(page, Page::Actions).then(|| (compact_row(context), COMPACT));
     let width = match page {
         Page::Details(_) => DETAILS_WIDTH,
         _ => WIDTH,
     };
+    frame(top, sections, width, glass, window)
+}
+
+/// A frosted menu panel `width` wide: `top` (with its height) over the
+/// `sections` of `ITEM`-tall rows, a hairline between each. Returns it with
+/// its width and height, at most the window's.
+pub(crate) fn frame<'a>(
+    top: Option<(Element<'a, Message>, f32)>,
+    sections: Vec<Vec<Element<'a, Message>>>,
+    width: f32,
+    glass: u64,
+    window: Size,
+) -> (Element<'a, Message>, f32, f32) {
     let sections: Vec<_> = sections.into_iter().filter(|s| !s.is_empty()).collect();
     let rows = sections.iter().map(Vec::len).sum::<usize>() as f32;
     let mut gaps = sections.len().saturating_sub(1) as f32;
     let mut list = column![];
-    if let Some(top) = top {
+    let mut above = 0.0;
+    let topped = top.is_some();
+    if let Some((top, height)) = top {
         list = list.push(top);
+        above = height;
         gaps += 1.0;
     }
     for (index, section) in sections.into_iter().enumerate() {
-        if index > 0 || matches!(page, Page::Actions) {
+        if index > 0 || topped {
             list = list.push(separator());
         }
         list = list.extend(section);
     }
-    let compact = if matches!(page, Page::Actions) {
-        COMPACT
-    } else {
-        0.0
-    };
     let height =
-        (rows * ITEM + gaps * GAP + compact + 2.0 * PAD).min(window.height - 2.0 * theme::INSET);
+        (rows * ITEM + gaps * GAP + above + 2.0 * PAD).min(window.height - 2.0 * theme::INSET);
     let list = scrollable(list.padding(PAD)).direction(scrollable::Direction::Vertical(
         scrollable::Scrollbar::hidden(),
     ));
@@ -382,7 +395,7 @@ fn compact_row<'a>(context: &Context<'_>) -> Element<'a, Message> {
                     theme::HOVER
                 },
             )),
-            border: Border::default().rounded(10),
+            border: Border::default().rounded(ROW_RADIUS),
             text_color: theme::TEXT,
             ..button::Style::default()
         })
@@ -515,6 +528,15 @@ fn opens<'a>(
     )
 }
 
+/// A menu row with a chevron, sending `message`.
+pub(crate) fn chevron_row<'a>(
+    icon: &'static [u8],
+    label: &str,
+    message: Message,
+) -> Element<'a, Message> {
+    menu_row(icon, label, Some(icons::FORWARD), theme::TEXT, message)
+}
+
 /// A submenu's name on top: back to the actions.
 fn back<'a>(icon: &'static [u8], title: &str) -> Element<'a, Message> {
     let content = row![
@@ -543,7 +565,7 @@ fn back<'a>(icon: &'static [u8], title: &str) -> Element<'a, Message> {
                     theme::HOVER
                 },
             )),
-            border: Border::default().rounded(8),
+            border: Border::default().rounded(ROW_RADIUS),
             text_color: theme::TEXT,
             ..button::Style::default()
         })
@@ -781,7 +803,7 @@ fn radio_items<'a>(options: &RadioOptions) -> Vec<Element<'a, Message>> {
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                 .then_some(Background::Color(theme::PRESSED)),
-            border: Border::default().rounded(8),
+            border: Border::default().rounded(ROW_RADIUS),
             ..button::Style::default()
         })
     };
@@ -844,7 +866,7 @@ fn checked<'a>(label: &str, action: Action, on: bool) -> Element<'a, Message> {
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                 .then_some(Background::Color(theme::PRESSED)),
-            border: Border::default().rounded(8),
+            border: Border::default().rounded(ROW_RADIUS),
             text_color: theme::TEXT,
             ..button::Style::default()
         })
@@ -900,7 +922,7 @@ fn menu_row<'a>(
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                 .then_some(Background::Color(theme::PRESSED)),
-            border: Border::default().rounded(8),
+            border: Border::default().rounded(ROW_RADIUS),
             text_color: theme::TEXT,
             ..button::Style::default()
         })
