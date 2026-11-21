@@ -585,15 +585,19 @@ fn nav_item<'a>(
         theme::SECONDARY
     };
     let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
+    // The gap is the label's padding, not row spacing: a row takes its
+    // spacing off the top, which folded would squeeze the glyph's box.
     let content = row![
         container(glyph).center_x(ROW_ART),
-        text(label)
-            .size(15)
-            .font(theme::weight(Weight::Medium))
-            .color(faded(tint, fade(fold)))
-            .wrapping(text::Wrapping::None),
+        container(
+            text(label)
+                .size(15)
+                .font(theme::weight(Weight::Medium))
+                .color(faded(tint, fade(fold)))
+                .wrapping(text::Wrapping::None),
+        )
+        .padding(Padding::ZERO.left(12.0)),
     ]
-    .spacing(12)
     .align_y(Alignment::Center);
     let item = button(container(content).clip(true))
         .padding([8.0, ROW_INSET])
@@ -826,8 +830,10 @@ fn library_row<'a>(
             .color(faded(theme::SECONDARY, alpha))
             .wrapping(text::Wrapping::None),
     ]
-    .spacing(1);
-    let content = row![art, words].spacing(12).align_y(Alignment::Center);
+    .spacing(1)
+    // Padding, not row spacing, so folded the cover keeps its 40 px.
+    .padding(Padding::ZERO.left(12.0));
+    let content = row![art, words].align_y(Alignment::Center);
     let row = button(container(content).clip(true))
         .padding([4.0, ROW_INSET])
         .width(Length::Fill)

@@ -7,6 +7,8 @@ mod collections;
 mod comments;
 mod corners;
 #[cfg(target_os = "linux")]
+// Tests never write the real desktop entry, so its code is unused there.
+#[cfg_attr(test, allow(dead_code))]
 mod desktop_entry;
 mod downloads;
 mod equalizer;
@@ -362,6 +364,8 @@ struct App {
     menu: Option<song_menu::Menu>,
     /// Where the last right-click was, in the window: the song menu opens there.
     right_click: Point,
+    /// Where the last left press was, in the window.
+    press: Point,
     window: Size,
     /// The account's liked songs (Swift `LikeStore`).
     liked: HashSet<String>,
@@ -551,6 +555,8 @@ pub enum Message {
     Transitions(TransitionSettings),
     /// Sent by `song_menu::root` before the song under the cursor sends `SongMenu`.
     RightClickAt(Point),
+    /// Sent by `song_menu::root` on a left press: a submenu opens over it.
+    PressAt(Point),
     /// Opens the song menu; the index is the song's place in the queue panel.
     SongMenu(Box<SongItem>, Option<usize>),
     /// The player bar's More button: the menu of the playing song.
@@ -658,6 +664,7 @@ impl App {
             downloads: downloads::Downloads::default(),
             menu: None,
             right_click: Point::ORIGIN,
+            press: Point::ORIGIN,
             window: dev_size().unwrap_or(WINDOW_SIZE),
             liked: HashSet::new(),
             notice: None,
@@ -795,12 +802,17 @@ impl App {
                 self.right_click = at;
                 Task::none()
             }
+            Message::PressAt(at) => {
+                self.press = at;
+                Task::none()
+            }
             Message::SongMenu(song, queue_index) => {
                 self.menu = Some(song_menu::Menu {
                     song: *song,
                     at: self.right_click,
                     queue_index,
                     page: song_menu::Page::Actions,
+                    opened_at: self.right_click,
                 });
                 Task::none()
             }
@@ -831,6 +843,7 @@ impl App {
                         at,
                         queue_index: None,
                         page: song_menu::Page::Actions,
+                        opened_at: at,
                     });
                 }
                 Task::none()
@@ -2065,6 +2078,7 @@ impl App {
             }
             Action::Open(page) => {
                 menu.page = page;
+                menu.opened_at = self.press;
                 self.menu = Some(menu);
                 Task::none()
             }
@@ -4047,6 +4061,7 @@ mod tests {
             downloads: downloads::Downloads::default(),
             menu: None,
             right_click: Point::ORIGIN,
+            press: Point::ORIGIN,
             window: WINDOW_SIZE,
             liked: HashSet::new(),
             notice: None,
@@ -4248,6 +4263,7 @@ mod tests {
                     at: Point::new(870.0, 550.0),
                     queue_index: Some(0),
                     page: page.clone(),
+                    opened_at: Point::new(880.0, 600.0),
                 };
                 let _ = song_menu::view(
                     &menu,

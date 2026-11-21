@@ -41,6 +41,8 @@ pub struct Menu {
     /// The song's place in the queue, when the menu came from the queue panel.
     pub queue_index: Option<usize>,
     pub page: Page,
+    /// Window position of the click that opened `page`: a submenu lands there.
+    pub opened_at: Point,
 }
 
 /// What the menu panel lists.
@@ -143,16 +145,84 @@ const GAP: f32 = 9.0;
 /// Swift's destructive red, for Remove from….
 const RED: iced::Color = iced::Color::from_rgb(1.0, 0.27, 0.23);
 
-/// The menu over the whole window: a click outside closes it.
+/// The menu over the whole window: a click outside closes it. A submenu
+/// opens on top of the actions, over the row that opened it (as iOS's);
+/// the actions stay dimmed under it, and a click on them goes back.
 pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
     let window = context.window;
+    let (actions, width, height) = panel(menu, &Page::Actions, &context, GLASS);
+    // Below and right of the cursor, flipped where the window ends.
+    let x = menu
+        .at
+        .x
+        .min(window.width - width - theme::INSET)
+        .max(theme::INSET);
+    let y = if menu.at.y + height > window.height - theme::INSET {
+        (menu.at.y - height).max(theme::INSET)
+    } else {
+        menu.at.y
+    };
+    let place = |panel, x: f32, y: f32| {
+        container(panel).padding(Padding {
+            top: y,
+            left: x,
+            ..Padding::ZERO
+        })
+    };
+    let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .on_press(Message::CloseMenu)
+        .on_right_press(Message::CloseMenu);
+    let mut layers = iced::widget::stack![backdrop, place(actions, x, y)];
+    if !matches!(menu.page, Page::Actions) {
+        let back = Message::MenuAction(Action::Open(Page::Actions));
+        let dim = mouse_area(
+            container(Space::new().width(width).height(height)).style(|_| container::Style {
+                background: Some(Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.3))),
+                border: Border::default().rounded(RADIUS),
+                ..container::Style::default()
+            }),
+        )
+        .on_press(back.clone())
+        .on_right_press(back);
+        let (sub, sub_width, sub_height) = panel(menu, &menu.page, &context, SUB_GLASS);
+        // Its first row over the row clicked, nudged right so both edges show.
+        let sub_x = (x + SUB_NUDGE)
+            .min(window.width - sub_width - theme::INSET)
+            .max(theme::INSET);
+        let sub_y = (menu.opened_at.y - PAD - ITEM / 2.0)
+            .min(window.height - sub_height - theme::INSET)
+            .max(theme::INSET);
+        layers = layers.push(place(dim.into(), x, y)).push(place(sub, sub_x, sub_y));
+    }
+    layers.into()
+}
+
+/// The submenu panel's glass id, apart from the actions' under it.
+const SUB_GLASS: u64 = 17;
+/// The menu panels' corner radius.
+const RADIUS: f32 = 14.0;
+/// How far right a submenu sits from the actions under it.
+const SUB_NUDGE: f32 = 12.0;
+/// Blur under the menu, logical px: frosted enough to read over covers.
+const FROST: f32 = 20.0;
+/// The menu glass's tint, darker than the controls' so the text stays legible.
+const MENU_TINT: iced::Color = iced::Color::from_rgba(0.07, 0.07, 0.08, 0.72);
+
+/// One page's glass panel, with its width and height.
+fn panel<'a>(
+    menu: &'a Menu,
+    page: &'a Page,
+    context: &Context<'_>,
+    glass: u64,
+) -> (Element<'a, Message>, f32, f32) {
+    let window = context.window;
     let one = |items| vec![items];
-    // A submenu opens in place, its name on top going back (as iOS's).
+    // A submenu's name on top goes back (as iOS's).
     let submenu = |icon, title, items| vec![vec![back(icon, title)], items];
-    let sections: Vec<Vec<Element<'a, Message>>> = match &menu.page {
-        Page::Actions => actions(menu, &context),
-        Page::More => submenu(icons::MORE_CIRCLE, "More", more_items(&context)),
-        Page::Remove => submenu(icons::REMOVE, "Remove from…", remove_items(menu, &context)),
+    let sections: Vec<Vec<Element<'a, Message>>> = match page {
+        Page::Actions => actions(menu, context),
+        Page::More => submenu(icons::MORE_CIRCLE, "More", more_items(context)),
+        Page::Remove => submenu(icons::REMOVE, "Remove from…", remove_items(menu, context)),
         Page::GoTo => submenu(icons::GO_TO, "Go To", go_to_items(&menu.song)),
         Page::Sleep => one(sleep_items(context.sleep)),
         Page::Radio(options) => one(radio_items(options)),
@@ -180,8 +250,8 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
         ]),
     };
     // Like, Add to Playlist and Share over the actions (Swift's compact `ControlGroup`).
-    let top = matches!(menu.page, Page::Actions).then(|| compact_row(&context));
-    let width = match menu.page {
+    let top = matches!(page, Page::Actions).then(|| compact_row(context));
+    let width = match page {
         Page::Details(_) => DETAILS_WIDTH,
         _ => WIDTH,
     };
@@ -194,12 +264,12 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
         gaps += 1.0;
     }
     for (index, section) in sections.into_iter().enumerate() {
-        if index > 0 || matches!(menu.page, Page::Actions) {
+        if index > 0 || matches!(page, Page::Actions) {
             list = list.push(separator());
         }
         list = list.extend(section);
     }
-    let compact = if matches!(menu.page, Page::Actions) {
+    let compact = if matches!(page, Page::Actions) {
         COMPACT
     } else {
         0.0
@@ -209,36 +279,13 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
     let list = scrollable(list.padding(PAD)).direction(scrollable::Direction::Vertical(
         scrollable::Scrollbar::hidden(),
     ));
-    let panel = ui::glass_panel(
-        GLASS,
-        14.0,
-        Length::Fixed(width),
-        Length::Fixed(height),
-        list,
-    );
-    // Below and right of the cursor, flipped where the window ends.
-    let x = menu
-        .at
-        .x
-        .min(window.width - width - theme::INSET)
-        .max(theme::INSET);
-    let y = if menu.at.y + height > window.height - theme::INSET {
-        (menu.at.y - height).max(theme::INSET)
-    } else {
-        menu.at.y
-    };
-    let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-        .on_press(Message::CloseMenu)
-        .on_right_press(Message::CloseMenu);
-    iced::widget::stack![
-        backdrop,
-        container(panel).padding(Padding {
-            top: y,
-            left: x,
-            ..Padding::ZERO
-        }),
+    let panel = iced::widget::stack![
+        crate::glass::frosted(glass, RADIUS, MENU_TINT, FROST),
+        list
     ]
-    .into()
+    .width(width)
+    .height(height);
+    (panel.into(), width, height)
 }
 
 /// The menu's sections, as Swift's: the adder, the queue, then Download,
@@ -939,10 +986,15 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
+        if let Event::Mouse(mouse::Event::ButtonPressed(button)) = event
             && let Some(at) = cursor.position()
         {
-            shell.publish(Message::RightClickAt(at));
+            match button {
+                mouse::Button::Right => shell.publish(Message::RightClickAt(at)),
+                // Where a submenu's row was clicked, so it opens over it.
+                mouse::Button::Left => shell.publish(Message::PressAt(at)),
+                _ => {}
+            }
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
