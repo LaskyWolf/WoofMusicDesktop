@@ -652,7 +652,7 @@ pub fn actions<'a>(
         ));
     }
     if page.busy {
-        pills = pills.push(text("Saving…").size(13).color(theme::SECONDARY));
+        pills = pills.push(text("Saving…").size(13).color(theme::secondary()));
     }
     let mut parts = column![pills].spacing(14);
 
@@ -733,7 +733,7 @@ fn people_list<'a>(
         } else {
             "Loading people…"
         };
-        return text(note).size(13).color(theme::SECONDARY).into();
+        return text(note).size(13).color(theme::secondary()).into();
     }
     let rows = people.iter().map(|person| {
         let mut line = row![
@@ -786,7 +786,7 @@ fn add_panel<'a>(
                         .wrapping(text::Wrapping::None),
                     text(ui::fit(&ui::artists(&song.artists), 360.0, 13.0))
                         .size(13)
-                        .color(theme::SECONDARY)
+                        .color(theme::secondary())
                         .wrapping(text::Wrapping::None),
                 ]
                 .spacing(2)
@@ -812,7 +812,7 @@ fn add_panel<'a>(
             "No library songs match."
         })
         .size(13)
-        .color(theme::SECONDARY)
+        .color(theme::secondary())
         .into()
     } else {
         column(rows).spacing(2).into()
@@ -832,7 +832,7 @@ fn add_panel<'a>(
     .padding(14)
     .max_width(640)
     .style(|_| container::Style {
-        background: Some(Background::Color(theme::PLACEHOLDER)),
+        background: Some(Background::Color(theme::placeholder())),
         border: Border::default().rounded(16),
         ..container::Style::default()
     })
@@ -893,9 +893,9 @@ pub(crate) fn pill<'a>(
 ) -> Element<'a, Message> {
     let enabled = message.is_some();
     let ink = if selected {
-        theme::BACKGROUND
+        theme::background()
     } else {
-        theme::TEXT
+        theme::text()
     };
     let mut content = row![].spacing(6).align_y(Alignment::Center);
     if let Some(glyph) = glyph {
@@ -913,15 +913,15 @@ pub(crate) fn pill<'a>(
         .on_press_maybe(message)
         .style(move |_, status| button::Style {
             background: Some(Background::Color(match (selected, status) {
-                (true, _) => theme::TEXT,
-                (false, button::Status::Hovered) => theme::PRESSED,
-                _ => theme::HOVER,
+                (true, _) => theme::text(),
+                (false, button::Status::Hovered) => theme::pressed(),
+                _ => theme::hover(),
             })),
             border: Border::default().rounded(18),
             text_color: match (selected, enabled) {
-                (true, _) => theme::BACKGROUND,
-                (false, true) => theme::TEXT,
-                (false, false) => theme::SECONDARY,
+                (true, _) => theme::background(),
+                (false, true) => theme::text(),
+                (false, false) => theme::secondary(),
             },
             ..button::Style::default()
         })
@@ -939,7 +939,7 @@ pub(crate) fn danger_button<'a>(label: &'a str, message: Message) -> Element<'a,
                 theme::CLOSE
             })),
             border: Border::default().rounded(18),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -957,7 +957,7 @@ fn round_button<'a>(
             .on_press_maybe(message)
             .style(|_, status| button::Style {
                 background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::HOVER)),
+                    .then_some(Background::Color(theme::hover())),
                 border: Border::default().rounded(16),
                 ..button::Style::default()
             }),

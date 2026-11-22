@@ -157,7 +157,8 @@ impl App {
         let storage_changed = matches!(
             message,
             Msg::Finished(..) | Msg::Deleted(..) | Msg::Removed(_)
-        ) && *self.route() == Route::Settings;
+        ) && *self.route()
+            == Route::SettingsTab(crate::settings::Tab::Downloads);
         let mut task = self.step_download(message);
         if storage_changed {
             task = Task::batch([task, self.settings.stats(&self.services)]);
@@ -427,7 +428,7 @@ pub fn page<'a>(
                      in the player bar to keep it for offline listening.",
                 )
                 .size(15)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .into(),
             );
         }
@@ -564,7 +565,7 @@ pub fn library_card() -> Option<Element<'static, Message>> {
         ),
         column![
             text(title).size(14).font(theme::weight(Weight::Bold)),
-            text(detail).size(12).color(theme::SECONDARY),
+            text(detail).size(12).color(theme::secondary()),
         ]
         .spacing(1)
         .width(Length::Fill),
@@ -612,7 +613,7 @@ pub fn library_card() -> Option<Element<'static, Message>> {
     ])
     .clip(true)
     .style(|_| container::Style {
-        background: Some(Background::Color(theme::HOVER)),
+        background: Some(Background::Color(theme::hover())),
         border: Border::default().rounded(14),
         ..container::Style::default()
     });
@@ -668,7 +669,7 @@ fn active_row<'a>(covers: &'a Covers, download: &'a ActiveDownload) -> Element<'
             progress_bar(0.0..=1.0, *progress as f32)
                 .girth(4)
                 .style(|_| progress_bar::Style {
-                    background: Background::Color(theme::PRESSED),
+                    background: Background::Color(theme::pressed()),
                     bar: Background::Color(theme::accent()),
                     border: Border::default().rounded(2),
                 })
@@ -676,7 +677,7 @@ fn active_row<'a>(covers: &'a Covers, download: &'a ActiveDownload) -> Element<'
             row![
                 text(percent(*progress))
                     .size(13)
-                    .color(theme::SECONDARY)
+                    .color(theme::secondary())
                     .width(40)
                     .align_x(Alignment::End),
                 ui::pill_button("Cancel", Message::Download(Msg::Cancel(id))),
@@ -707,7 +708,7 @@ fn active_row<'a>(covers: &'a Covers, download: &'a ActiveDownload) -> Element<'
                 .wrapping(text::Wrapping::None),
             text(ui::artists(&song.artists))
                 .size(13)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .wrapping(text::Wrapping::None),
             status,
         ]
@@ -738,8 +739,8 @@ pub(crate) fn icon_button<'a>(glyph: &'static [u8], message: Message) -> Element
         .on_press(message)
         .style(|_, status| button::Style {
             background: match status {
-                button::Status::Hovered => Some(Background::Color(theme::HOVER)),
-                button::Status::Pressed => Some(Background::Color(theme::PRESSED)),
+                button::Status::Hovered => Some(Background::Color(theme::hover())),
+                button::Status::Pressed => Some(Background::Color(theme::pressed())),
                 _ => None,
             },
             border: Border::default().rounded(18),
@@ -758,9 +759,9 @@ pub(crate) fn hint<'a>(
         container(text(label).size(12))
             .padding([6, 10])
             .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgb8(0x26, 0x26, 0x29))),
+                background: Some(Background::Color(theme::menu())),
                 border: Border::default().rounded(8),
-                text_color: Some(theme::TEXT),
+                text_color: Some(theme::text()),
                 ..container::Style::default()
             }),
         tooltip::Position::Top,

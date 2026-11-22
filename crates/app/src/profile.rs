@@ -227,7 +227,7 @@ impl Profile {
             .on_press(Message::Settings(settings::Message::Change(hidden)))
             .style(|_, status| button::Style {
                 background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::PRESSED)),
+                    .then_some(Background::Color(theme::pressed())),
                 border: Border::default().rounded(14),
                 ..button::Style::default()
             });
@@ -470,7 +470,7 @@ impl Profile {
                 "Recap and badges use this computer's history"
             })
             .size(14)
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
         ]
         .spacing(10)
         .align_x(Alignment::Center)
@@ -536,7 +536,7 @@ impl Profile {
                 .padding(0)
                 .on_press(Message::Profile(Msg::Select(Some(badge.kind))))
                 .style(|_, _| button::Style {
-                    text_color: theme::TEXT,
+                    text_color: theme::text(),
                     ..button::Style::default()
                 })
                 .into()
@@ -1487,7 +1487,7 @@ fn badge_tile(badge: &RecapBadge, is_new: bool) -> Element<'_, Message> {
         name,
         text(detail)
             .size(11)
-            .color(theme::SECONDARY)
+            .color(theme::secondary())
             .align_x(Alignment::Center)
             .width(WIDTH),
     ]
@@ -1525,11 +1525,11 @@ fn badge_detail(badge: &RecapBadge) -> Element<'_, Message> {
         column![
             text(badge.progress_text.as_str())
                 .size(14)
-                .color(theme::SECONDARY),
+                .color(theme::secondary()),
             progress_bar(0.0..=1.0, badge.progress as f32)
                 .girth(6)
                 .style(move |_| progress_bar::Style {
-                    background: Background::Color(theme::PRESSED),
+                    background: Background::Color(theme::pressed()),
                     bar: Background::Color(accent),
                     border: Border::default().rounded(3),
                 }),
@@ -1546,7 +1546,7 @@ fn badge_detail(badge: &RecapBadge) -> Element<'_, Message> {
                 .font(theme::weight(Weight::Bold)),
             text(badge.kind.summary())
                 .size(15)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .align_x(Alignment::Center),
             Space::new().height(4),
             status,
@@ -1557,9 +1557,9 @@ fn badge_detail(badge: &RecapBadge) -> Element<'_, Message> {
     .padding([32, 24])
     .width(380)
     .style(|_| container::Style {
-        background: Some(Background::Color(Color::from_rgb8(0x1C, 0x1C, 0x1E))),
+        background: Some(Background::Color(theme::menu())),
         border: Border::default().rounded(20),
-        text_color: Some(theme::TEXT),
+        text_color: Some(theme::text()),
         ..container::Style::default()
     })
     .into()
@@ -1615,7 +1615,7 @@ fn accounts<'a>(
             text("Add Account").size(15).color(if can_add {
                 theme::accent()
             } else {
-                theme::SECONDARY
+                theme::secondary()
             }),
         ]
         .spacing(12)
@@ -1645,9 +1645,9 @@ fn row_button<'a>(label: Element<'a, Message>, message: Option<Message>) -> Elem
         .on_press_maybe(message)
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(16),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -1674,7 +1674,7 @@ fn recap_row<'a>(
                 .size(15)
                 .color(Color {
                     a: fade,
-                    ..theme::TEXT
+                    ..theme::text()
                 })
                 .width(Length::Fill),
             ui::icon(PLAY, 12.0).opacity(0.5 * fade),

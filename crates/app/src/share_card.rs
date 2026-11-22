@@ -509,7 +509,7 @@ impl Studio {
             .align_y(Alignment::Center),
             text(ui::fit(&self.content.title, TRAY, 13.0))
                 .size(13)
-                .color(theme::SECONDARY),
+                .color(theme::secondary()),
             group("Background"),
             chips(
                 BACKDROPS
@@ -553,9 +553,9 @@ impl Studio {
                         .rounded(15)
                         .width(if selected { 3 } else { 1 })
                         .color(if selected {
-                            theme::TEXT
+                            theme::text()
                         } else {
-                            theme::PRESSED
+                            theme::pressed()
                         }),
                     ..button::Style::default()
                 })
@@ -594,7 +594,7 @@ impl Studio {
             .push(
                 text("Drag to move, scroll to resize, click to remove.")
                     .size(11)
-                    .color(theme::SECONDARY),
+                    .color(theme::secondary()),
             );
         let mut toggles = row![].spacing(6);
         if self.content.start_time.is_some() {
@@ -615,7 +615,7 @@ impl Studio {
         let status: Element<'_, Message> = match &self.saved {
             Some(Ok(path)) => text(format!("Saved to {}", path.display()))
                 .size(12)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .into(),
             Some(Err(error)) => text(format!("The image was not saved: {error}"))
                 .size(12)
@@ -673,7 +673,7 @@ fn group(title: &str) -> Element<'_, Message> {
         text(title.to_uppercase())
             .size(11)
             .font(theme::weight(Weight::Semibold))
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
     )
     .padding(iced::Padding::ZERO.top(6))
     .into()
@@ -686,14 +686,14 @@ fn chip<'a>(label: String, selected: bool, message: Message) -> Element<'a, Mess
         .style(move |_, status| button::Style {
             background: Some(Background::Color(match (selected, status) {
                 (true, _) => theme::accent(),
-                (false, button::Status::Hovered) => theme::PRESSED,
-                (false, _) => theme::HOVER,
+                (false, button::Status::Hovered) => theme::pressed(),
+                (false, _) => theme::hover(),
             })),
             border: Border::default().rounded(16),
             text_color: if selected {
-                theme::BACKGROUND
+                theme::background()
             } else {
-                theme::TEXT
+                theme::text()
             },
             ..button::Style::default()
         })
@@ -703,12 +703,12 @@ fn chip<'a>(label: String, selected: bool, message: Message) -> Element<'a, Mess
 fn round_button(_: &iced::Theme, status: button::Status) -> button::Style {
     button::Style {
         background: Some(Background::Color(if status == button::Status::Hovered {
-            theme::PRESSED
+            theme::pressed()
         } else {
-            theme::HOVER
+            theme::hover()
         })),
         border: Border::default().rounded(17),
-        text_color: theme::TEXT,
+        text_color: theme::text(),
         ..button::Style::default()
     }
 }

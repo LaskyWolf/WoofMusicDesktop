@@ -1,21 +1,119 @@
 //! Colours and sizes, taken from the WoofMusic identity (same values as the Flutter build).
 
+use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::font::{Family, Weight};
 use iced::widget::scrollable;
-use iced::{Background, Border, Color, Font, Theme};
+use iced::{
+    Background, Border, Color, Element, Event, Font, Length, Rectangle, Size, Theme, Vector,
+};
+use trop::settings::settings_store::ThemeMode;
 
-pub const BACKGROUND: Color = Color::BLACK;
-pub const TEXT: Color = Color::WHITE;
-pub const SECONDARY: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.70);
-pub const HOVER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
-pub const PRESSED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
+/// Light or dark, from the Theme Mode setting (Swift `ThemeMode`) and,
+/// on System, the desktop's preference.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Set while a surface that is always dark (the player, over its
+    /// darkened artwork) builds or draws: see `always_dark`.
+    static FORCED_DARK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The Theme Mode setting, and what the desktop prefers (for System).
+static MODE: Mutex<(ThemeMode, bool)> = Mutex::new((ThemeMode::System, false));
+
+/// The Theme Mode setting changed.
+pub fn set_mode(mode: ThemeMode) {
+    let mut both = MODE.lock().unwrap_or_else(|e| e.into_inner());
+    both.0 = mode;
+    set_light(resolve(*both));
+}
+
+/// The desktop's light or dark preference changed.
+pub fn set_system(mode: iced::theme::Mode) {
+    let mut both = MODE.lock().unwrap_or_else(|e| e.into_inner());
+    both.1 = mode == iced::theme::Mode::Light;
+    set_light(resolve(*both));
+}
+
+/// Light or not, from the setting and the desktop's preference. A desktop
+/// that states none reads as dark, the app's own look.
+fn resolve((mode, system_light): (ThemeMode, bool)) -> bool {
+    match mode {
+        ThemeMode::System => system_light,
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+    }
+}
+
+fn set_light(light: bool) {
+    LIGHT.store(light, Ordering::Relaxed);
+}
+
+/// Whether the light colours apply here.
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed) && !FORCED_DARK.with(Cell::get)
+}
+
+fn pick(dark: Color, light: Color) -> Color {
+    if self::light() { light } else { dark }
+}
+
+/// iOS `systemGroupedBackground` in light mode.
+pub fn background() -> Color {
+    pick(Color::BLACK, rgb(0xF2, 0xF2, 0xF7))
+}
+pub fn text() -> Color {
+    pick(Color::WHITE, Color::BLACK)
+}
+/// iOS `secondaryLabel` in light mode.
+pub fn secondary() -> Color {
+    pick(
+        Color::from_rgba(1.0, 1.0, 1.0, 0.70),
+        Color::from_rgba(0.24, 0.24, 0.26, 0.70),
+    )
+}
+pub fn hover() -> Color {
+    pick(
+        Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+        Color::from_rgba(0.0, 0.0, 0.0, 0.05),
+    )
+}
+pub fn pressed() -> Color {
+    pick(
+        Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+        Color::from_rgba(0.0, 0.0, 0.0, 0.09),
+    )
+}
 /// A text field's fill: solid, so what's behind glass doesn't show through
 /// the text.
-pub const FIELD: Color = rgb(0x1E, 0x1E, 0x22);
+pub fn field() -> Color {
+    pick(rgb(0x1E, 0x1E, 0x22), rgb(0xFF, 0xFF, 0xFF))
+}
+/// A popup menu's solid fill (iOS `secondarySystemBackground`, dark).
+pub fn menu() -> Color {
+    pick(rgb(0x1C, 0x1C, 0x1E), rgb(0xFF, 0xFF, 0xFF))
+}
+
+/// A surface that stays dark in light mode (Swift forces `.dark` on the
+/// full player): built and drawn with the dark colours.
+pub fn dark<'a, Message: 'a>(build: impl FnOnce() -> Element<'a, Message>) -> Element<'a, Message> {
+    always_dark(dark_view(build))
+}
+
+/// Runs `view` with the dark colours: those it picks while building.
+fn dark_view<T>(view: impl FnOnce() -> T) -> T {
+    let before = FORCED_DARK.with(|forced| forced.replace(true));
+    let built = view();
+    FORCED_DARK.with(|forced| forced.set(before));
+    built
+}
+
 /// Orange: a download run that finished with failures.
 pub const WARNING: Color = rgb(0xFF, 0x95, 0x00);
 pub const CLOSE: Color = rgb(0xE5, 0x48, 0x4D);
@@ -69,9 +167,20 @@ pub fn set_accent(name: &str) {
     ACCENT_INDEX.store(index, Ordering::Relaxed);
 }
 /// Cover placeholder while the image downloads.
-pub const PLACEHOLDER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.06);
-/// Dark tint over the glass, so white text on it keeps its contrast.
-pub const GLASS_TINT: Color = Color::from_rgba(0.08, 0.08, 0.09, 0.55);
+pub fn placeholder() -> Color {
+    pick(
+        Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+        Color::from_rgba(0.0, 0.0, 0.0, 0.05),
+    )
+}
+/// The tint over the glass: a neutral grey like iOS materials, dark enough
+/// for white text, or a milky white for black text in light mode.
+pub fn glass_tint() -> Color {
+    pick(
+        Color::from_rgba(0.17, 0.17, 0.17, 0.50),
+        Color::from_rgba(0.97, 0.97, 0.97, 0.62),
+    )
+}
 
 pub const INSET: f32 = 12.0;
 /// The sidebar open, and folded down to its icons.
@@ -133,7 +242,7 @@ pub fn scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::St
         background: None,
         border: Border::default(),
         scroller: scrollable::Scroller {
-            background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha)),
+            background: Background::Color(Color { a: alpha, ..text() }),
             border: Border::default().rounded(3),
         },
     };
@@ -195,9 +304,158 @@ pub const fn sidebar_edge(folded: bool) -> f32 {
         }
 }
 
+/// `content` drawn with the dark colours whatever the theme: the styles of
+/// iced widgets are read while they draw, so the flag is set around that.
+fn always_dark<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    Element::new(AlwaysDark {
+        content: content.into(),
+    })
+}
+
+struct AlwaysDark<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+impl<Message> Widget<Message, Theme, iced::Renderer> for AlwaysDark<'_, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let style = renderer::Style {
+            text_color: Color::WHITE,
+        };
+        dark_view(|| {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                &style,
+                layout,
+                cursor,
+                viewport,
+            );
+        });
+    }
+
+    // ponytail: the player's popups (overlays) draw outside this scope and
+    // follow the theme; wrap the overlay too if one ever looks wrong there.
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_follows_the_desktop_and_the_others_do_not() {
+        assert!(resolve((ThemeMode::System, true)));
+        assert!(!resolve((ThemeMode::System, false)));
+        assert!(resolve((ThemeMode::Light, false)));
+        assert!(!resolve((ThemeMode::Dark, true)));
+    }
+
+    #[test]
+    fn dark_surfaces_stay_dark_in_light_mode() {
+        // Thread-local scope only: the global flag stays as the other tests expect.
+        FORCED_DARK.with(|forced| forced.set(false));
+        assert!(!dark_view(light));
+    }
 
     #[test]
     fn the_page_scrollbar_stays_then_fades() {

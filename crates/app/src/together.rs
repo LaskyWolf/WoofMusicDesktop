@@ -1191,9 +1191,9 @@ impl Room {
             body = body.push(
                 row![
                     ui::icon(INFO, 16.0).style(|_, _| svg::Style {
-                        color: Some(theme::SECONDARY)
+                        color: Some(theme::secondary())
                     }),
-                    text(notice).size(13).color(theme::SECONDARY),
+                    text(notice).size(13).color(theme::secondary()),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1210,7 +1210,7 @@ impl Room {
                         "Waiting for the host to let you in…"
                     })
                     .size(14)
-                    .color(theme::SECONDARY)
+                    .color(theme::secondary())
                     .into(),
                     ui::pill_button("Cancel", Message::Together(Msg::Leave)),
                 ],
@@ -1239,8 +1239,11 @@ impl Room {
         .max_height(760)
         .padding(22)
         .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba8(0x1C, 0x1C, 0x1E, 0.98))),
-            border: Border::default().rounded(22).width(1).color(theme::HOVER),
+            background: Some(Background::Color(Color {
+                a: 0.98,
+                ..theme::menu()
+            })),
+            border: Border::default().rounded(22).width(1).color(theme::hover()),
             shadow: Shadow {
                 color: Color {
                     a: 0.5,
@@ -1356,7 +1359,7 @@ impl Room {
                 "Listening along"
             })
             .size(13)
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
             text(self.room_code.as_deref().unwrap_or_default())
                 .size(34)
                 .font(Font {
@@ -1431,7 +1434,7 @@ impl Room {
                                     12.0
                                 ))
                                 .size(12)
-                                .color(theme::SECONDARY),
+                                .color(theme::secondary()),
                             ]
                             .spacing(2)
                             .into(),
@@ -1470,7 +1473,7 @@ impl Room {
                     };
                     let mut trailing = row![].spacing(6).align_y(Alignment::Center);
                     if !user.is_connected {
-                        trailing = trailing.push(text("Away").size(12).color(theme::SECONDARY));
+                        trailing = trailing.push(text("Away").size(12).color(theme::secondary()));
                     }
                     if self.is_host() && !mine {
                         trailing = trailing
@@ -1545,14 +1548,14 @@ const ORANGE: Color = Color::from_rgb(1.0, 0.62, 0.04);
 fn pill(_: &iced::Theme, status: button::Status) -> button::Style {
     button::Style {
         background: Some(Background::Color(match status {
-            button::Status::Hovered => theme::PRESSED,
-            _ => theme::HOVER,
+            button::Status::Hovered => theme::pressed(),
+            _ => theme::hover(),
         })),
         border: Border::default().rounded(18),
         text_color: if status == button::Status::Disabled {
-            theme::SECONDARY
+            theme::secondary()
         } else {
-            theme::TEXT
+            theme::text()
         },
         ..button::Style::default()
     }
@@ -1566,14 +1569,14 @@ fn small_button<'a>(label: &'a str, message: Message, strong: bool) -> Element<'
             background: Some(Background::Color(match (strong, status) {
                 (true, button::Status::Hovered) => theme::accent_hover(),
                 (true, _) => theme::accent(),
-                (false, button::Status::Hovered) => theme::PRESSED,
-                (false, _) => theme::HOVER,
+                (false, button::Status::Hovered) => theme::pressed(),
+                (false, _) => theme::hover(),
             })),
             border: Border::default().rounded(14),
             text_color: if strong {
-                theme::BACKGROUND
+                theme::background()
             } else {
-                theme::TEXT
+                theme::text()
             },
             ..button::Style::default()
         })
@@ -1592,7 +1595,7 @@ fn group<'a>(
             text(title.to_uppercase())
                 .size(11)
                 .font(theme::weight(Weight::Semibold))
-                .color(theme::SECONDARY),
+                .color(theme::secondary()),
         );
     }
     section = section.push(
@@ -1600,13 +1603,13 @@ fn group<'a>(
             .width(Length::Fill)
             .padding(14)
             .style(|_| container::Style {
-                background: Some(Background::Color(theme::HOVER)),
+                background: Some(Background::Color(theme::hover())),
                 border: Border::default().rounded(14),
                 ..container::Style::default()
             }),
     );
     if let Some(footer) = footer {
-        section = section.push(text(footer).size(12).color(theme::SECONDARY));
+        section = section.push(text(footer).size(12).color(theme::secondary()));
     }
     section.into()
 }

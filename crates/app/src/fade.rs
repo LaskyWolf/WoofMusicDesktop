@@ -65,7 +65,7 @@ impl shader::Pipeline for Pipeline {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fade"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -164,7 +164,8 @@ impl shader::Primitive for Primitive {
         };
         let from = encode(iced::Color { a: 0.30, ..from });
         let to = encode(iced::Color { a: 0.08, ..to });
-        let values: [f32; 16] = [
+        let clear = encode(backdrop::color());
+        let values: [f32; 20] = [
             bounds.x * scale,
             bounds.y * scale,
             bounds.width * scale,
@@ -181,6 +182,10 @@ impl shader::Primitive for Primitive {
             to[1],
             to[2],
             to[3],
+            clear[0],
+            clear[1],
+            clear[2],
+            0.0,
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
         queue.write_buffer(&pipeline.uniforms, 0, &bytes);

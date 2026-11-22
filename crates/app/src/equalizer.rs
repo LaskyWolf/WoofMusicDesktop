@@ -98,9 +98,11 @@ fn band<'a>(index: usize, frequency: f64, gain: f64, on: bool) -> Element<'a, Me
         g => format!("{g:.0}"),
     };
     column![
-        text(gain_text)
-            .size(12)
-            .color(if on { theme::TEXT } else { theme::SECONDARY }),
+        text(gain_text).size(12).color(if on {
+            theme::text()
+        } else {
+            theme::secondary()
+        }),
         vertical_slider(MIN_GAIN..=MAX_GAIN, gain, move |gain| {
             Message::Equalizer(Msg::Band(index, gain))
         })
@@ -108,7 +110,7 @@ fn band<'a>(index: usize, frequency: f64, gain: f64, on: bool) -> Element<'a, Me
         .step(0.5)
         .height(180)
         .style(crate::seek_style),
-        text(label).size(12).color(theme::SECONDARY),
+        text(label).size(12).color(theme::secondary()),
     ]
     .spacing(8)
     .align_x(Alignment::Center)
@@ -135,9 +137,9 @@ fn preset_row<'a>(name: &'a str, selected: bool, message: Option<Message>) -> El
         .on_press_maybe(message)
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(16),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()

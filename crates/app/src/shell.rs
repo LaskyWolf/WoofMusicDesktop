@@ -45,6 +45,7 @@ impl Route {
             Route::Activity => Some("New Releases"),
             Route::Profile => Some("Profile"),
             Route::Settings => Some("Settings"),
+            Route::SettingsTab(tab) => Some(tab.label()),
             Route::Equalizer => Some("Equalizer"),
             _ => None,
         }
@@ -52,8 +53,8 @@ impl Route {
 }
 
 impl App {
-    /// The sidebar under the top bar: Home and Explore, then the library,
-    /// then Settings. Folded, it keeps the icons and the covers.
+    /// The sidebar under the top bar: Home and Explore, then the library.
+    /// Folded, it keeps the icons and the covers.
     ///
     /// One layout for every width: icons and covers stay in one column
     /// while the panel narrows, the cards shrink to squares and the words
@@ -394,7 +395,7 @@ impl App {
                 .on_press(Message::OpenSearch)
                 .style(|_, status| button::Style {
                     background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                        .then_some(Background::Color(theme::HOVER)),
+                        .then_some(Background::Color(theme::hover())),
                     border: Border::default().rounded(RADIUS),
                     ..button::Style::default()
                 });
@@ -433,7 +434,7 @@ impl App {
             });
         let glyph = container(
             ui::icon(search::icons::SEARCH, 20.0).style(|_, _| svg::Style {
-                color: Some(theme::SECONDARY),
+                color: Some(theme::secondary()),
             }),
         )
         .padding(Padding {
@@ -483,11 +484,11 @@ impl App {
         (photo.filter(|url| self.covers.contains_key(*url)), name)
     }
 
-    /// The account, for the menu under the badge.
-    pub(crate) fn account(&self) -> crate::account_menu::Account<'_> {
-        const FACE: f32 = 40.0;
+    /// The account, for the top of Settings.
+    pub(crate) fn account(&self) -> crate::settings::Account<'_> {
+        const FACE: f32 = crate::settings::FACE;
         let (photo, name) = self.who();
-        crate::account_menu::Account {
+        crate::settings::Account {
             photo: photo.map(|url| ui::cover(&self.covers, Some(url), FACE, FACE / 2.0)),
             name,
             signed_in: matches!(self.session, Session::SignedIn(_)),
@@ -495,7 +496,7 @@ impl App {
     }
 
     /// The account's photo and name in a glass capsule, or a person glyph
-    /// for a guest. Opens the account menu (Swift's avatar opens Settings).
+    /// for a guest. Opens Settings, as Swift's avatar does.
     fn profile_badge(&self) -> Element<'_, Message> {
         const FACE: f32 = CONTROL - 8.0;
         let (photo, name) = self.who();
@@ -504,13 +505,13 @@ impl App {
             None => container(ui::icon(icons::PERSON, 16.0))
                 .center(FACE)
                 .style(|_| container::Style {
-                    background: Some(Background::Color(theme::PRESSED)),
+                    background: Some(Background::Color(theme::pressed())),
                     border: Border::default().rounded(FACE / 2.0),
                     ..container::Style::default()
                 })
                 .into(),
         };
-        let open = self.account_menu;
+        let open = matches!(self.route(), Route::Settings | Route::SettingsTab(_));
         let badge = button(
             row![
                 face,
@@ -529,12 +530,12 @@ impl App {
             right: 14.0,
         })
         .height(CONTROL)
-        .on_press(Message::AccountMenu(!open))
+        .on_press(Message::Navigate(Route::Settings))
         .style(move |_, status| button::Style {
             background: (open || status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(CONTROL / 2.0),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         });
         ui::glass_hug(8, CONTROL / 2.0, badge)
@@ -600,7 +601,7 @@ fn nav_item<'a>(
     let tint = if selected {
         theme::accent()
     } else {
-        theme::SECONDARY
+        theme::secondary()
     };
     let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
     // The gap is the label's padding, not row spacing: a row takes its
@@ -842,11 +843,11 @@ fn library_row<'a>(
         text(ui::fit(item.title(), TEXT, 14.0))
             .size(14)
             .font(theme::weight(Weight::Medium))
-            .color(faded(theme::TEXT, alpha))
+            .color(faded(theme::text(), alpha))
             .wrapping(text::Wrapping::None),
         text(ui::fit(subtitle, TEXT, 12.0))
             .size(12)
-            .color(faded(theme::SECONDARY, alpha))
+            .color(faded(theme::secondary(), alpha))
             .wrapping(text::Wrapping::None),
     ]
     .spacing(1)
@@ -868,15 +869,15 @@ fn library_row<'a>(
 fn row_style(selected: bool, status: button::Status) -> button::Style {
     button::Style {
         background: if selected {
-            Some(Background::Color(theme::PRESSED))
+            Some(Background::Color(theme::pressed()))
         } else if status == button::Status::Hovered {
-            Some(Background::Color(theme::HOVER))
+            Some(Background::Color(theme::hover()))
         } else {
             None
         },
         // Concentric with the panel: its radius less the margin.
         border: Border::default().rounded(PANEL_RADIUS - SIDE),
-        text_color: theme::TEXT,
+        text_color: theme::text(),
         ..button::Style::default()
     }
 }
@@ -896,18 +897,18 @@ fn small_chip<'a>(
                 if selected {
                     theme::accent()
                 } else if status == button::Status::Hovered {
-                    theme::PRESSED
+                    theme::pressed()
                 } else {
-                    theme::HOVER
+                    theme::hover()
                 },
                 alpha,
             ))),
             border: Border::default().rounded(14),
             text_color: faded(
                 if selected {
-                    theme::BACKGROUND
+                    theme::background()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 },
                 alpha,
             ),
@@ -927,9 +928,9 @@ fn plus_chip<'a>() -> Element<'a, Message> {
             ))
             .style(|_, status| button::Style {
                 background: Some(Background::Color(if status == button::Status::Hovered {
-                    theme::PRESSED
+                    theme::pressed()
                 } else {
-                    theme::HOVER
+                    theme::hover()
                 })),
                 border: Border::default().rounded(14),
                 ..button::Style::default()
@@ -986,12 +987,12 @@ fn back_button<'a>(label: &'static str) -> Element<'a, Message> {
     .on_press(Message::Back)
     .style(|_, status| button::Style {
         background: match status {
-            button::Status::Hovered => Some(Background::Color(theme::HOVER)),
-            button::Status::Pressed => Some(Background::Color(theme::PRESSED)),
+            button::Status::Hovered => Some(Background::Color(theme::hover())),
+            button::Status::Pressed => Some(Background::Color(theme::pressed())),
             _ => None,
         },
         border: Border::default().rounded(CONTROL / 2.0),
-        text_color: theme::TEXT,
+        text_color: theme::text(),
         ..button::Style::default()
     });
     ui::glass_hug(12, CONTROL / 2.0, container(button).center_y(CONTROL))
@@ -1004,8 +1005,8 @@ fn icon_button<'a>(glyph: &'static [u8], message: Message, label: &str) -> Eleme
             .on_press(message)
             .style(|_, status| button::Style {
                 background: match status {
-                    button::Status::Hovered => Some(Background::Color(theme::HOVER)),
-                    button::Status::Pressed => Some(Background::Color(theme::PRESSED)),
+                    button::Status::Hovered => Some(Background::Color(theme::hover())),
+                    button::Status::Pressed => Some(Background::Color(theme::pressed())),
                     _ => None,
                 },
                 border: Border::default().rounded(17),
@@ -1028,7 +1029,7 @@ fn items_of(library: &crate::services::Library, kind: LibraryFilter) -> &[(YTIte
 fn divider<'a>() -> Element<'a, Message> {
     container(
         container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style {
-            background: Some(Background::Color(theme::PRESSED)),
+            background: Some(Background::Color(theme::pressed())),
             ..container::Style::default()
         }),
     )
@@ -1037,7 +1038,7 @@ fn divider<'a>() -> Element<'a, Message> {
 }
 
 fn note<'a>(line: &'a str, alpha: f32) -> Element<'a, Message> {
-    container(text(line).size(13).color(faded(theme::SECONDARY, alpha)))
+    container(text(line).size(13).color(faded(theme::secondary(), alpha)))
         .padding([6, 12])
         .into()
 }

@@ -5,7 +5,6 @@
 mod backdrop;
 mod collections;
 mod comments;
-mod account_menu;
 mod corners;
 #[cfg(target_os = "linux")]
 // Tests never write the real desktop entry, so its code is unused there.
@@ -109,7 +108,7 @@ pub fn main() -> iced::Result {
         .default_font(theme::FONT)
         .style(|_, _| iced::theme::Style {
             background_color: backdrop::color(),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
         })
         .window(window::Settings {
             size: dev_size().unwrap_or(WINDOW_SIZE),
@@ -144,7 +143,10 @@ pub enum Route {
     Downloads,
     /// Songs like this one (Swift `SimilarSongsView`).
     Similar(String),
+    /// Swift `SettingsView`: the account, then the settings' categories.
     Settings,
+    /// One category of the settings.
+    SettingsTab(settings::Tab),
     Equalizer,
     /// Plays from this app and YouTube Music's own history.
     History,
@@ -175,6 +177,7 @@ impl Route {
             | Route::Explore
             | Route::Search
             | Route::Settings
+            | Route::SettingsTab(_)
             | Route::Equalizer
             | Route::History
             | Route::Activity
@@ -370,7 +373,6 @@ struct App {
     /// Where the last left press was, in the window.
     press: Point,
     /// The menu under the account badge is open.
-    account_menu: bool,
     window: Size,
     /// The account's liked songs (Swift `LikeStore`).
     liked: HashSet<String>,
@@ -449,6 +451,8 @@ enum Load<T> {
 pub enum Message {
     TitleBar(title_bar::Message),
     Resized(Size),
+    /// The desktop switched between light and dark.
+    SystemTheme(iced::theme::Mode),
     Maximized(bool),
     /// Push a page.
     Navigate(Route),
@@ -562,10 +566,6 @@ pub enum Message {
     RightClickAt(Point),
     /// Sent by `song_menu::root` on a left press: a submenu opens over it.
     PressAt(Point),
-    /// Opens or closes the menu under the account badge.
-    AccountMenu(bool),
-    /// From the account menu: a settings category, or `None` for the profile.
-    AccountMenuPick(Option<settings::Tab>),
     /// Opens the song menu; the index is the song's place in the queue panel.
     SongMenu(Box<SongItem>, Option<usize>),
     /// The player bar's More button: the menu of the playing song.
@@ -674,7 +674,6 @@ impl App {
             menu: None,
             right_click: Point::ORIGIN,
             press: Point::ORIGIN,
-            account_menu: false,
             window: dev_size().unwrap_or(WINDOW_SIZE),
             liked: HashSet::new(),
             notice: None,
@@ -743,9 +742,7 @@ impl App {
             None => Task::none(),
         };
         let stats = app.settings.stats(&services);
-        let menu = if (app.player.song().is_some() && std::env::var("WOOF_MENU").is_ok())
-            || std::env::var("WOOF_MENU").as_deref() == Ok("account")
-        {
+        let menu = if app.player.song().is_some() && std::env::var("WOOF_MENU").is_ok() {
             // Once the window is up and the session back.
             Task::future(tokio::time::sleep(Duration::from_secs(2))).then(|_| dev_menu())
         } else {
@@ -768,6 +765,7 @@ impl App {
                 profile::dev_open(),
                 backdrop::apply(),
                 menu,
+                iced::system::theme().map(Message::SystemTheme),
             ]),
         )
     }
@@ -804,6 +802,10 @@ impl App {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::TitleBar(message) => title_bar::update(message),
+            Message::SystemTheme(mode) => {
+                theme::set_system(mode);
+                Task::none()
+            }
             Message::Resized(size) => {
                 self.window = size;
                 window::latest()
@@ -817,20 +819,6 @@ impl App {
             Message::PressAt(at) => {
                 self.press = at;
                 Task::none()
-            }
-            Message::AccountMenu(open) => {
-                self.account_menu = open;
-                Task::none()
-            }
-            Message::AccountMenuPick(pick) => {
-                self.account_menu = false;
-                match pick {
-                    None => self.update(Message::Navigate(Route::Profile)),
-                    Some(tab) => Task::batch([
-                        self.update(Message::Navigate(Route::Settings)),
-                        self.update(Message::Settings(settings::Message::Tab(tab))),
-                    ]),
-                }
             }
             Message::SongMenu(song, queue_index) => {
                 self.menu = Some(song_menu::Menu {
@@ -1826,7 +1814,12 @@ impl App {
                 self.search_open.get_or_insert_with(Instant::now);
                 focus(search::INPUT)
             }
-            Route::Settings => Task::batch([settings::load(), self.settings.stats(&self.services)]),
+            Route::Settings => settings::load(),
+            Route::SettingsTab(tab) => Task::batch([
+                settings::load(),
+                self.settings
+                    .update(settings::Message::Tab(tab), &self.services),
+            ]),
             Route::Equalizer => Task::none(),
             Route::Profile => {
                 let cx = self.profile_cx();
@@ -2624,6 +2617,7 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             window::resize_events().map(|(_, size)| Message::Resized(size)),
+            iced::system::theme_changes().map(Message::SystemTheme),
             keyboard::listen().filter_map(shortcut),
             media_controls::events(),
         ];
@@ -2714,7 +2708,7 @@ impl App {
                     self.settings.prefs.player_background_style,
                     0.0,
                 ),
-                self.full_player(song, edge),
+                theme::dark(|| self.full_player(song, edge)),
             ),
             None => (ui::wash(), self.page()),
         };
@@ -2796,10 +2790,16 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill);
         if let Some(t) = morph {
-            layers = layers.push(self.morph_layer(t, edge));
+            layers = layers.push(theme::dark(|| self.morph_layer(t, edge)));
         }
+        // Over the player the top bar stays dark, as the player does.
+        let top_bar = || self.top_bar(self.back_label(now_playing.is_some()));
         layers = layers
-            .push(self.top_bar(self.back_label(now_playing.is_some())))
+            .push(if now_playing.is_some() {
+                theme::dark(top_bar)
+            } else {
+                top_bar()
+            })
             .push(self.player_panel())
             .push(self.sidebar());
         if now_playing.is_some()
@@ -2848,14 +2848,6 @@ impl App {
                 window: self.window,
             };
             layers = layers.push(song_menu::view(menu, context));
-        }
-        if self.account_menu {
-            layers = layers.push(account_menu::view(
-                self.account(),
-                self.window,
-                self.panel_width() + theme::INSET + theme::CONTENT_RIGHT,
-                account_menu::top(),
-            ));
         }
         if let Some(card) = collections::overlay(&self.collections, self.window) {
             layers = layers.push(card);
@@ -2956,7 +2948,7 @@ impl App {
             Some(pane) => now_playing::lyrics_preview(pane),
             None => text("Looking for lyrics…")
                 .size(14)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .into(),
         };
         let songs = &self.player.queue.songs;
@@ -3061,7 +3053,8 @@ impl App {
         match self.route() {
             Route::Home => home::view(self),
             Route::Search => self.search.view(covers, &self.settings.prefs, playing),
-            Route::Settings => self.settings.view(
+            Route::Settings => settings::home(self.account()),
+            Route::SettingsTab(_) => self.settings.view(
                 self.transitions.as_ref().map(|t| &t.settings),
                 self.defaults.skip_non_music,
                 &self.services,
@@ -3203,8 +3196,8 @@ impl App {
             return Space::new().into();
         }
         let rect = self.panel_rect();
-        let phone = self.phone(rect, rect, PANEL_RADIUS, true);
-        let panel: Element<'_, Message> = if self.player.song().is_some() {
+        let phone = || self.phone(rect, rect, PANEL_RADIUS, true);
+        if self.player.song().is_some() {
             let background = container(
                 container(now_playing::background(
                     self.current_artwork(),
@@ -3219,7 +3212,7 @@ impl App {
                 left: rect.x,
                 ..Padding::ZERO
             });
-            stack![background, phone].into()
+            theme::dark(|| stack![background, phone()].into())
         } else {
             let glass = container(ui::glass_panel(
                 2,
@@ -3233,9 +3226,8 @@ impl App {
                 left: rect.x,
                 ..Padding::ZERO
             });
-            stack![glass, phone].into()
-        };
-        panel
+            stack![glass, phone()].into()
+        }
     }
 
     /// Swift `FullPlayerView` in portrait, in `rect` (window coordinates):
@@ -3309,7 +3301,7 @@ impl App {
                 .into(),
                 (None, None) => container(ui::icon(song_menu::icons::NOTE, 56.0 * u).style(
                     |_, _| svg::Style {
-                        color: Some(theme::SECONDARY),
+                        color: Some(theme::secondary()),
                     },
                 ))
                 .center_x(rect.width)
@@ -3318,7 +3310,7 @@ impl App {
                     // Fades out like a cover, into the glass.
                     background: Some(Background::Gradient(iced::Gradient::Linear(
                         iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                            .add_stop(0.62, theme::PRESSED)
+                            .add_stop(0.62, theme::pressed())
                             .add_stop(1.0, Color::TRANSPARENT),
                     ))),
                     border: Border::default().rounded(corners),
@@ -3370,7 +3362,7 @@ impl App {
                     title_size,
                     words,
                     theme::weight(Weight::Bold),
-                    theme::TEXT,
+                    theme::text(),
                     false,
                 ),
                 self.artist_link(song, words, artist_size),
@@ -3382,7 +3374,7 @@ impl App {
                     .into(),
                 text("Pick a song to get some tails wagging")
                     .size(artist_size)
-                    .color(theme::SECONDARY)
+                    .color(theme::secondary())
                     .into(),
             ),
         };
@@ -3440,7 +3432,7 @@ impl App {
                         .font(theme::weight(Weight::Medium))
                         .color(Color {
                             a: 0.82,
-                            ..theme::TEXT
+                            ..theme::text()
                         })
                         .wrapping(text::Wrapping::None),
                 )
@@ -3466,7 +3458,7 @@ impl App {
         let clock = |seconds: f64| {
             text(ui::clock(seconds))
                 .size(time_size)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
         };
         // Swift's chip: accent-filled away from 1×; the open dial stands in for it.
         let rate = self.speed.rate;
@@ -3506,7 +3498,7 @@ impl App {
             button::Style {
                 background: Some(Background::Color(fade(fill))),
                 border: Border::default().rounded(12).width(1).color(fade(edge)),
-                text_color: fade(theme::TEXT),
+                text_color: fade(theme::text()),
                 ..button::Style::default()
             }
         });
@@ -3514,7 +3506,7 @@ impl App {
         let end = if changed {
             text(format!("−{}", ui::clock((duration - time).max(0.0) / rate)))
                 .size(time_size)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
         } else {
             clock(duration)
         };
@@ -3567,7 +3559,7 @@ impl App {
             .map_or(1.0, |player| player.volume());
         let dim = |glyph| {
             ui::icon(glyph, 16.0 * u).style(|_, _| svg::Style {
-                color: Some(theme::SECONDARY),
+                color: Some(theme::secondary()),
             })
         };
         let volume = row![
@@ -3650,7 +3642,7 @@ impl App {
                 Color::from_rgb8(0xFF, 0x3B, 0x30),
             )
         } else {
-            (song_menu::icons::HEART, theme::TEXT)
+            (song_menu::icons::HEART, theme::text())
         };
         button(
             container(
@@ -3662,7 +3654,7 @@ impl App {
         .on_press(Message::Like(Box::new(song.clone()), !liked))
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(20),
             ..button::Style::default()
         })
@@ -3681,9 +3673,9 @@ impl App {
         match (&player.error, player.starting) {
             (Some(error), _) => text(ui::fit(error, width, size))
                 .size(size)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .into(),
-            (None, true) => text("Loading…").size(size).color(theme::SECONDARY).into(),
+            (None, true) => text("Loading…").size(size).color(theme::secondary()).into(),
             // ponytail: several artists open the first; the song menu asks which.
             (None, false) => button(
                 text(ui::fit(&ui::artists(&song.artists), width, size))
@@ -3698,9 +3690,9 @@ impl App {
             )
             .style(|_, status| button::Style {
                 text_color: if status == button::Status::Hovered {
-                    theme::TEXT
+                    theme::text()
                 } else {
-                    theme::SECONDARY
+                    theme::secondary()
                 },
                 ..button::Style::default()
             })
@@ -3748,7 +3740,7 @@ fn panel_slider_style(theme: &iced::Theme, status: slider::Status) -> slider::St
     style.rail.border = Border::default().rounded(3);
     style.rail.backgrounds.1 = Background::Color(Color {
         a: 0.25,
-        ..theme::TEXT
+        ..theme::text()
     });
     style
 }
@@ -3761,10 +3753,10 @@ fn seek_style(_: &iced::Theme, status: slider::Status) -> slider::Style {
     slider::Style {
         rail: slider::Rail {
             backgrounds: (
-                Background::Color(theme::TEXT),
+                Background::Color(theme::text()),
                 Background::Color(Color {
                     a: 0.2,
-                    ..theme::TEXT
+                    ..theme::text()
                 }),
             ),
             width: 4.0,
@@ -3772,7 +3764,7 @@ fn seek_style(_: &iced::Theme, status: slider::Status) -> slider::Style {
         },
         handle: slider::Handle {
             shape: slider::HandleShape::Circle { radius: knob },
-            background: Background::Color(theme::TEXT),
+            background: Background::Color(theme::text()),
             border_width: 0.0,
             border_color: Color::TRANSPARENT,
         },
@@ -3807,7 +3799,7 @@ fn explore_covers(sections: &[ExploreSection]) -> Vec<String> {
 
 /// Dev aid: WOOF_PAGE opens a page over Home at start: `explore`,
 /// `search`, `settings`, `liked`, `top100`, `downloads`, `album:ID`, `artist:ID`,
-/// `playlist:ID` or `podcast:ID`.
+/// `playlist:ID`, `podcast:ID` or `settings:TAB` (`settings:lyrics`).
 fn dev_route() -> Option<Route> {
     let page = std::env::var("WOOF_PAGE").ok()?;
     match page.split_once(':') {
@@ -3815,6 +3807,7 @@ fn dev_route() -> Option<Route> {
         Some(("artist", id)) => Some(Route::Artist(id.to_owned())),
         Some(("playlist", id)) => Some(Route::Playlist(id.to_owned())),
         Some(("podcast", id)) => Some(Route::Podcast(id.to_owned())),
+        Some(("settings", tab)) => settings::Tab::named(tab).map(Route::SettingsTab),
         _ => match page.as_str() {
             "liked" => Some(Route::LikedSongs),
             "top100" => Some(Route::TopSongs),
@@ -3903,7 +3896,7 @@ fn is_music_link(text: &str) -> bool {
 
 /// Dev aid: WOOF_MENU=1 opens the playing song's menu;
 /// =radio, =new-playlist, =details and =artists open those pages of it; =share-card its studio;
-/// =more, =go-to and =remove its submenus; =speed the speed dial; =account the account menu.
+/// =more, =go-to and =remove its submenus; =speed the speed dial.
 /// Runs once a song starts, or at launch on a restored queue.
 fn dev_menu() -> Task<Message> {
     let page = |page| {
@@ -3915,7 +3908,6 @@ fn dev_menu() -> Task<Message> {
         Ok("more") => page(song_menu::Page::More),
         Ok("go-to") => page(song_menu::Page::GoTo),
         Ok("remove") => page(song_menu::Page::Remove),
-        Ok("account") => Task::done(Message::AccountMenu(true)),
         Ok("speed") => Task::done(Message::SpeedDial(true)),
         Ok("radio") => Task::done(Message::MoreMenu).chain(Task::done(Message::MenuAction(
             song_menu::Action::StartRadio,
@@ -3974,7 +3966,7 @@ fn notice_view(notice: &str) -> Element<'_, Message> {
             .style(|_| container::Style {
                 background: Some(Background::Color(Color::from_rgba(0.11, 0.11, 0.12, 0.94))),
                 border: Border::default().rounded(18),
-                text_color: Some(theme::TEXT),
+                text_color: Some(theme::text()),
                 ..container::Style::default()
             }),
     )
@@ -4019,7 +4011,7 @@ fn transport_content<'a>(
         .on_press_maybe(message)
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(22),
             ..button::Style::default()
         })
@@ -4102,7 +4094,6 @@ mod tests {
             menu: None,
             right_click: Point::ORIGIN,
             press: Point::ORIGIN,
-            account_menu: false,
             window: WINDOW_SIZE,
             liked: HashSet::new(),
             notice: None,

@@ -209,7 +209,7 @@ pub fn card<'a>(
         text(title).size(15).font(theme::weight(Weight::Semibold)),
         Space::new().width(Length::Fill),
     ]
-    .push(detail.map(|detail| text(detail).size(12).color(theme::SECONDARY)))
+    .push(detail.map(|detail| text(detail).size(12).color(theme::secondary())))
     .spacing(8)
     .align_y(Alignment::Center);
     let preview = container(preview).height(Length::Fill).clip(true);
@@ -243,14 +243,14 @@ pub fn panel_header<'a>(
         text(title).size(18).font(theme::weight(Weight::Bold)),
         Space::new().width(Length::Fill),
     ]
-    .push(detail.map(|detail| text(detail).size(13).color(theme::SECONDARY)))
+    .push(detail.map(|detail| text(detail).size(13).color(theme::secondary())))
     .push(
         button(ui::icon(title_bar::icons::CLOSE, 16.0))
             .padding(6)
             .on_press(close)
             .style(|_, status| button::Style {
                 background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::HOVER)),
+                    .then_some(Background::Color(theme::hover())),
                 border: Border::default().rounded(16),
                 ..button::Style::default()
             }),
@@ -300,7 +300,7 @@ pub fn up_next<'a>(
     if songs.len() <= current + 1 {
         return text("Nothing after this song.")
             .size(14)
-            .color(theme::SECONDARY)
+            .color(theme::secondary())
             .into();
     }
     iced::widget::responsive(move |size| {
@@ -320,7 +320,7 @@ pub fn up_next<'a>(
                         .wrapping(text::Wrapping::None),
                     text(ui::artists(&song.artists))
                         .size(13)
-                        .color(theme::SECONDARY)
+                        .color(theme::secondary())
                         .wrapping(text::Wrapping::None),
                 ]
                 .spacing(2)
@@ -371,7 +371,7 @@ fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
         container(
             text(format!("Lyrics from {provider}"))
                 .size(12)
-                .color(theme::SECONDARY),
+                .color(theme::secondary()),
         )
         .padding([8, 12])
     });
@@ -535,7 +535,7 @@ fn lyric_line(
         .on_press_maybe(line.start_time.map(Message::SeekTo))
         .style(move |_, status| button::Style {
             background: (timed && status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(14),
             ..button::Style::default()
         });
@@ -573,7 +573,7 @@ fn note_text(label: &str) -> Element<'_, Message> {
     text(label)
         .size(22)
         .font(theme::weight(Weight::Bold))
-        .color(theme::SECONDARY)
+        .color(theme::secondary())
         .into()
 }
 
@@ -629,7 +629,7 @@ pub fn queue<'a>(
                 let grip = mouse_area(
                     container(
                         ui::icon(icons::GRIP, 16.0).style(|_, _| iced::widget::svg::Style {
-                            color: Some(theme::SECONDARY),
+                            color: Some(theme::secondary()),
                         }),
                     )
                     .center(GRIP_WIDTH)
@@ -642,7 +642,7 @@ pub fn queue<'a>(
                     row![container(track).width(Length::Fill), grip].align_y(Alignment::Center),
                 )
                 .style(move |_| container::Style {
-                    background: lifted.then_some(Background::Color(theme::PRESSED)),
+                    background: lifted.then_some(Background::Color(theme::pressed())),
                     border: Border::default().rounded(8),
                     ..container::Style::default()
                 })

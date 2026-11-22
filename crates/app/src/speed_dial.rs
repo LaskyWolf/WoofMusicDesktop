@@ -87,7 +87,7 @@ pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
         .padding(0)
         .on_press(Message::SpeedDial(false))
         .style(|_, _| button::Style {
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         }),
         text(left.map_or(String::new(), |left| time_left(left / rate)))
@@ -125,7 +125,7 @@ pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.1)
             })),
             border: Border::default().rounded(12.0 * u),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()

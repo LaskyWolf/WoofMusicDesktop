@@ -33,9 +33,12 @@ pub fn color() -> Color {
     if BLURRED.load(Ordering::Relaxed) {
         // Two thirds: exact even where the window's format keeps 2 bits of
         // alpha (Rgb10a2 on Vulkan).
-        Color::from_rgba(0.0, 0.0, 0.0, 2.0 / 3.0)
+        Color {
+            a: 2.0 / 3.0,
+            ..crate::theme::background()
+        }
     } else {
-        crate::theme::BACKGROUND
+        crate::theme::background()
     }
 }
 

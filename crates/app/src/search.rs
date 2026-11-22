@@ -288,7 +288,7 @@ impl State {
                     text("Search failed")
                         .size(18)
                         .font(theme::weight(Weight::Bold)),
-                    text(error.as_str()).size(14).color(theme::SECONDARY),
+                    text(error.as_str()).size(14).color(theme::secondary()),
                     ui::pill_button("Try again", wrap(Msg::Pick(self.submitted.clone()))),
                 ]
                 .spacing(10)
@@ -316,11 +316,11 @@ impl State {
             list = list.push(
                 row![
                     ui::icon(icons::GLASSES, 18.0).style(|_, _| iced::widget::svg::Style {
-                        color: Some(theme::SECONDARY),
+                        color: Some(theme::secondary()),
                     }),
                     text("Incognito is on. Searches and plays aren't saved on this computer, and songs stay out of your YouTube Music history. YouTube still receives your searches.")
                         .size(13)
-                        .color(theme::SECONDARY),
+                        .color(theme::secondary()),
                 ]
                 .spacing(10)
                 .padding(iced::Padding::ZERO.bottom(12)),
@@ -354,7 +354,7 @@ impl State {
                         .on_press(wrap(Msg::Clear))
                         .style(|_, status| button::Style {
                             background: (status == button::Status::Hovered)
-                                .then_some(Background::Color(theme::HOVER)),
+                                .then_some(Background::Color(theme::hover())),
                             border: Border::default().rounded(10),
                             ..button::Style::default()
                         }),
@@ -440,7 +440,7 @@ impl State {
             let glyph = icons::CHEVRON_RIGHT;
             heading = heading.push(
                 ui::icon(glyph, 18.0).style(|_, _| iced::widget::svg::Style {
-                    color: Some(theme::SECONDARY),
+                    color: Some(theme::secondary()),
                 }),
             );
         }
@@ -451,9 +451,9 @@ impl State {
             )
             .style(|_, status| button::Style {
                 background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::HOVER)),
+                    .then_some(Background::Color(theme::hover())),
                 border: Border::default().rounded(10),
-                text_color: theme::TEXT,
+                text_color: theme::text(),
                 ..button::Style::default()
             });
         column![
@@ -471,7 +471,7 @@ pub fn incognito_button<'a>(on: bool) -> Element<'a, Message> {
         color: Some(if on {
             theme::accent()
         } else {
-            theme::SECONDARY
+            theme::secondary()
         }),
     });
     crate::downloads::hint(
@@ -483,7 +483,7 @@ pub fn incognito_button<'a>(on: bool) -> Element<'a, Message> {
                 .on_press(wrap(Msg::Incognito))
                 .style(|_, status| button::Style {
                     background: (status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::HOVER)),
+                        .then_some(Background::Color(theme::hover())),
                     border: Border::default().rounded(theme::FAB / 2.0),
                     ..button::Style::default()
                 }),
@@ -502,7 +502,7 @@ fn query_row<'a>(query: &'a str, glyph: &'static [u8], earlier: bool) -> Element
     let color = if earlier {
         theme::accent()
     } else {
-        theme::SECONDARY
+        theme::secondary()
     };
     let content = row![
         ui::icon(glyph, 18.0).style(move |_, _| iced::widget::svg::Style { color: Some(color) }),
@@ -540,20 +540,20 @@ fn hero_card<'a>(covers: &'a Covers, hero: &'a Hero) -> Element<'a, Message> {
         text("Artist")
             .size(12)
             .font(theme::weight(Weight::Semibold))
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
         text(artist.name.as_str())
             .size(22)
             .font(theme::weight(Weight::Bold)),
     ]
     .spacing(3);
     if let Some(detail) = &hero.detail {
-        info = info.push(text(detail.as_str()).size(14).color(theme::SECONDARY));
+        info = info.push(text(detail.as_str()).size(14).color(theme::secondary()));
     }
     let content = row![
         ui::cover(covers, artist.thumbnail_url.as_deref(), ART, ART / 2.0),
         info.width(Length::Fill),
         ui::icon(icons::CHEVRON_RIGHT, 16.0).style(|_, _| iced::widget::svg::Style {
-            color: Some(theme::SECONDARY),
+            color: Some(theme::secondary()),
         }),
     ]
     .spacing(16)
@@ -564,11 +564,11 @@ fn hero_card<'a>(covers: &'a Covers, hero: &'a Hero) -> Element<'a, Message> {
             .on_press(Message::Navigate(Route::Artist(artist.browse_id.clone())))
             .style(|_, status| button::Style {
                 background: Some(Background::Color(match status {
-                    button::Status::Hovered => theme::PRESSED,
-                    _ => theme::HOVER,
+                    button::Status::Hovered => theme::pressed(),
+                    _ => theme::hover(),
                 })),
                 border: Border::default().rounded(16),
-                text_color: theme::TEXT,
+                text_color: theme::text(),
                 ..button::Style::default()
             }),
     )
@@ -577,14 +577,14 @@ fn hero_card<'a>(covers: &'a Covers, hero: &'a Hero) -> Element<'a, Message> {
 }
 
 fn note(line: &str) -> Element<'_, Message> {
-    text(line).size(15).color(theme::SECONDARY).into()
+    text(line).size(15).color(theme::secondary()).into()
 }
 
 /// Swift `ContentUnavailableView`: a title and an optional line under it.
 fn empty<'a>(title: &'a str, line: Option<String>) -> Element<'a, Message> {
     let mut content = column![text(title).size(18).font(theme::weight(Weight::Bold))].spacing(6);
     if let Some(line) = line {
-        content = content.push(text(line).size(14).color(theme::SECONDARY));
+        content = content.push(text(line).size(14).color(theme::secondary()));
     }
     content.into()
 }

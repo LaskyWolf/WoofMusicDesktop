@@ -2,9 +2,8 @@
 //! Swift's defaults and `UserDefaults` keys. Missing keys read as the defaults.
 //! The transition settings live in `audio::crossfade::TransitionSettings`.
 //!
-//! Not ported: theme mode and the left-handed tab bar (the desktop app has
-//! one dark look and no tab bar), player style, artwork swipe, Listen
-//! Together, Wi-Fi Only downloads (the desktop cannot tell a metered
+//! Not ported: the left-handed tab bar (the desktop app has no tab bar),
+//! player style, artwork swipe, Listen Together, Wi-Fi Only downloads (the desktop cannot tell a metered
 //! connection) and translation. The equalizer lives in
 //! `audio::now_playing::PlayerDefaults`.
 
@@ -56,6 +55,28 @@ impl LibraryLayout {
         match self {
             Self::Grid => "Grid",
             Self::List => "List",
+        }
+    }
+}
+
+/// Swift `ThemeMode`: follow the desktop, or always light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
         }
     }
 }
@@ -158,6 +179,8 @@ pub const DEFAULT_TABS: [&str; 4] = ["Home", "Library", "Explore", "Search"];
 #[serde(default)]
 pub struct SettingsStore {
     // Appearance
+    #[serde(rename = "settings.themeMode")]
+    pub theme_mode: ThemeMode,
     /// The name of an accent preset; the app keeps the colours.
     #[serde(rename = "settings.accentName")]
     pub accent_name: String,
@@ -278,6 +301,7 @@ pub struct SettingsStore {
 impl Default for SettingsStore {
     fn default() -> Self {
         Self {
+            theme_mode: ThemeMode::System,
             accent_name: "Default".to_owned(),
             library_layout: LibraryLayout::Grid,
             player_background_style: PlayerBackgroundStyle::Dynamic,
@@ -457,6 +481,10 @@ mod tests {
         assert!(settings.show_quick_picks);
         assert_eq!(settings.content_country, "US");
         assert_eq!(settings.lyrics_alignment, LyricsAlignment::Center);
+        assert_eq!(settings.theme_mode, ThemeMode::System);
+        let dark: SettingsStore =
+            serde_json::from_str(r#"{"settings.themeMode": "dark"}"#).unwrap();
+        assert_eq!(dark.theme_mode, ThemeMode::Dark);
     }
 
     #[test]

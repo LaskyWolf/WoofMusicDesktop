@@ -72,7 +72,7 @@ impl Skip {
             .height(h)
             .opacity(opacity * dim)
             .style(|_, _| svg::Style {
-                color: Some(theme::TEXT),
+                color: Some(theme::text()),
             })
             .into()
         };

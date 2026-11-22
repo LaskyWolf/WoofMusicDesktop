@@ -4,8 +4,8 @@
 // may keep 2 bits of alpha, and a rounded one would show as a stripe.
 // `color` blends the colour alone: what is drawn times `keep`, plus the
 // backdrop times `1 - keep`. `alpha` then blends the alpha alone toward the
-// clear colour's. The backdrop is the clear colour (black, `window.z`
-// alpha) under `ui::wash`, whose gradient this repeats.
+// clear colour's. The backdrop is the clear colour (`clear`, with
+// `window.z` alpha) under `ui::wash`, whose gradient this repeats.
 
 struct Uniforms {
     // The fade's rectangle in physical px: x, y, width, height.
@@ -16,6 +16,8 @@ struct Uniforms {
     // `ui::wash` stops 0 and 0.55, linear and straight (not premultiplied).
     from_: vec4<f32>,
     to_: vec4<f32>,
+    // The clear colour, straight; its alpha is `window.z`.
+    clear: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -58,7 +60,8 @@ fn color(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let k = keep(position.xy);
     // The wash over the clear colour, premultiplied.
     let g = wash(position.xy);
-    return vec4<f32>(g.rgb * g.a * (1.0 - k), k);
+    let backdrop = g.rgb * g.a + u.clear.rgb * u.window.z * (1.0 - g.a);
+    return vec4<f32>(backdrop * (1.0 - k), k);
 }
 
 @fragment

@@ -399,7 +399,7 @@ impl Comments {
                 .push(
                     self.total_count_text
                         .as_deref()
-                        .map(|count| text(count).size(12).color(theme::SECONDARY)),
+                        .map(|count| text(count).size(12).color(theme::secondary())),
                 )
                 .width(Length::Fill),
         ]
@@ -434,7 +434,7 @@ impl Comments {
                     text("Couldn't Load")
                         .size(16)
                         .font(theme::weight(Weight::Bold)),
-                    text(error.as_str()).size(13).color(theme::SECONDARY),
+                    text(error.as_str()).size(13).color(theme::secondary()),
                     ui::pill_button("Try Again", msg(Msg::Retry)),
                 ]
                 .spacing(8)
@@ -460,7 +460,7 @@ impl Comments {
     /// The full player's Comments card: the count and the first comments.
     pub fn preview<'a>(&'a self, covers: &'a Covers) -> Element<'a, Message> {
         let status = |label: &'a str| -> Element<'a, Message> {
-            text(label).size(14).color(theme::SECONDARY).into()
+            text(label).size(14).color(theme::secondary()).into()
         };
         match &self.phase {
             Phase::Loading => status("Loading…"),
@@ -479,7 +479,7 @@ impl Comments {
                         text(item.author.name.as_str())
                             .size(12)
                             .font(theme::weight(Weight::Medium))
-                            .color(theme::SECONDARY),
+                            .color(theme::secondary()),
                         text(plain(item)).size(14).line_height(1.35),
                     ]
                     .spacing(3)
@@ -515,7 +515,7 @@ impl Comments {
                 thread = thread.push(comment_row(reply, covers, None));
             }
             if replies.is_loading {
-                thread = thread.push(text("Loading…").size(12).color(theme::SECONDARY));
+                thread = thread.push(text("Loading…").size(12).color(theme::secondary()));
             } else if replies.next.is_some() {
                 thread = thread.push(link_button(
                     "Show More Replies",
@@ -526,7 +526,8 @@ impl Comments {
         }
         if self.loading_more {
             list = list.push(
-                container(text("Loading…").size(12).color(theme::SECONDARY)).center_x(Length::Fill),
+                container(text("Loading…").size(12).color(theme::secondary()))
+                    .center_x(Length::Fill),
             );
         }
         scrollable(list)
@@ -545,11 +546,11 @@ impl Comments {
             .padding([10, 14])
             .size(14)
             .style(|_, _| text_input::Style {
-                background: Background::Color(theme::FIELD),
+                background: Background::Color(theme::field()),
                 border: Border::default().rounded(18),
-                icon: theme::SECONDARY,
-                placeholder: theme::SECONDARY,
-                value: theme::TEXT,
+                icon: theme::secondary(),
+                placeholder: theme::secondary(),
+                value: theme::text(),
                 selection: theme::accent(),
             });
         let send = button(ui::icon(icons::SEND, 18.0).opacity(if ready { 1.0_f32 } else { 0.4 }))
@@ -557,8 +558,8 @@ impl Comments {
             .on_press_maybe(ready.then(|| msg(Msg::Send)))
             .style(|_, status| button::Style {
                 background: Some(Background::Color(match status {
-                    button::Status::Hovered => theme::PRESSED,
-                    _ => theme::HOVER,
+                    button::Status::Hovered => theme::pressed(),
+                    _ => theme::hover(),
                 })),
                 border: Border::default().rounded(18),
                 ..button::Style::default()
@@ -594,11 +595,11 @@ fn comment_row<'a>(
     if item.is_pinned {
         body = body.push(
             row![
-                small_icon(icons::PIN, 12.0, theme::SECONDARY),
+                small_icon(icons::PIN, 12.0, theme::secondary()),
                 text(item.pinned_text.as_deref().unwrap_or("Pinned"))
                     .size(11)
                     .font(theme::weight(Weight::Semibold))
-                    .color(theme::SECONDARY),
+                    .color(theme::secondary()),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -608,7 +609,7 @@ fn comment_row<'a>(
         text(item.author.name.as_str())
             .size(12)
             .font(theme::weight(Weight::Medium))
-            .color(theme::SECONDARY)
+            .color(theme::secondary())
     ]
     .spacing(4)
     .align_y(Alignment::Center);
@@ -616,14 +617,14 @@ fn comment_row<'a>(
         byline = byline.push(small_icon(
             crate::song_menu::icons::CHECK,
             12.0,
-            theme::SECONDARY,
+            theme::secondary(),
         ));
     }
     if !item.published_time.is_empty() {
         byline = byline.push(
             text(format!("· {}", item.published_time))
                 .size(12)
-                .color(theme::SECONDARY),
+                .color(theme::secondary()),
         );
     }
     body = body.push(byline).push(words(item));
@@ -642,7 +643,7 @@ fn comment_row<'a>(
                     if liked {
                         theme::accent()
                     } else {
-                        theme::SECONDARY
+                        theme::secondary()
                     },
                 ),
                 text(item.like_count_text.as_str())
@@ -650,7 +651,7 @@ fn comment_row<'a>(
                     .color(if liked {
                         theme::accent()
                     } else {
-                        theme::SECONDARY
+                        theme::secondary()
                     }),
             ]
             .spacing(5)
@@ -763,7 +764,7 @@ fn words(item: &CommentItem) -> Element<'_, Message> {
 fn message<'a>(title: &'a str, detail: Option<String>) -> Element<'a, Message> {
     container(
         column![text(title).size(16).font(theme::weight(Weight::Bold))]
-            .push(detail.map(|detail| text(detail).size(13).color(theme::SECONDARY)))
+            .push(detail.map(|detail| text(detail).size(13).color(theme::secondary())))
             .spacing(6)
             .align_x(Alignment::Center),
     )
@@ -778,16 +779,16 @@ fn chip<'a>(label: &'a str, selected: bool, on_press: Message) -> Element<'a, Me
         .on_press(on_press)
         .style(move |_, status| button::Style {
             background: Some(Background::Color(if selected {
-                theme::TEXT
+                theme::text()
             } else if status == button::Status::Hovered {
-                theme::PRESSED
+                theme::pressed()
             } else {
-                theme::HOVER
+                theme::hover()
             })),
             text_color: if selected {
-                theme::BACKGROUND
+                theme::background()
             } else {
-                theme::TEXT
+                theme::text()
             },
             border: Border::default().rounded(14),
             ..button::Style::default()
@@ -801,7 +802,7 @@ fn icon_button<'a>(glyph: &'static [u8], size: f32, on_press: Message) -> Elemen
         .on_press(on_press)
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(20),
             ..button::Style::default()
         })
@@ -823,7 +824,8 @@ fn link_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Message> {
 
 fn ghost(_: &iced::Theme, status: button::Status) -> button::Style {
     button::Style {
-        background: (status == button::Status::Hovered).then_some(Background::Color(theme::HOVER)),
+        background: (status == button::Status::Hovered)
+            .then_some(Background::Color(theme::hover())),
         border: Border::default().rounded(8),
         ..button::Style::default()
     }

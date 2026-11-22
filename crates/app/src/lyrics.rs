@@ -544,7 +544,7 @@ impl State {
             .on_press(crate::Message::Lyrics(Message::ToggleMenu))
             .style(move |_, status| button::Style {
                 background: (self.menu_open || status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::PRESSED)),
+                    .then_some(Background::Color(theme::pressed())),
                 border: Border::default().rounded(20),
                 ..button::Style::default()
             });
@@ -583,14 +583,14 @@ impl State {
                 .on_press_maybe(message.map(crate::Message::Lyrics))
                 .style(move |_, status| button::Style {
                     background: (status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::HOVER)),
+                        .then_some(Background::Color(theme::hover())),
                     border: Border::default().rounded(10),
                     text_color: if enabled {
-                        theme::TEXT
+                        theme::text()
                     } else {
                         Color {
                             a: 0.4,
-                            ..theme::TEXT
+                            ..theme::text()
                         }
                     },
                     ..button::Style::default()
@@ -621,7 +621,7 @@ impl State {
                 .width(Length::Fill),
             text(prefs.offset_description())
                 .size(13)
-                .color(theme::SECONDARY),
+                .color(theme::secondary()),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -652,7 +652,7 @@ impl State {
         .then(|| {
             text("No word-timed lyrics found")
                 .size(12)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
         });
         let copied = self.copied.as_deref() == Some(video_id);
         let list = column![
@@ -689,7 +689,7 @@ impl State {
             .width(MENU_WIDTH)
             .style(|_| container::Style {
                 background: Some(Background::Color(Color::from_rgba8(0x1C, 0x1C, 0x1E, 0.97))),
-                border: Border::default().rounded(18).width(1).color(theme::HOVER),
+                border: Border::default().rounded(18).width(1).color(theme::hover()),
                 shadow: Shadow {
                     color: Color {
                         a: 0.4,
@@ -725,7 +725,7 @@ fn sheet_panel<'a>(
         .padding(22)
         .style(|_| container::Style {
             background: Some(Background::Color(Color::from_rgba8(0x1C, 0x1C, 0x1E, 0.98))),
-            border: Border::default().rounded(22).width(1).color(theme::HOVER),
+            border: Border::default().rounded(22).width(1).color(theme::hover()),
             shadow: Shadow {
                 color: Color {
                     a: 0.5,
@@ -752,16 +752,16 @@ fn sheet_button<'a>(label: &'a str, message: Option<Message>, strong: bool) -> E
     .style(move |_, status| button::Style {
         background: Some(Background::Color(match (strong, status) {
             (true, _) if enabled => theme::accent(),
-            (_, button::Status::Hovered) => theme::PRESSED,
-            _ => theme::HOVER,
+            (_, button::Status::Hovered) => theme::pressed(),
+            _ => theme::hover(),
         })),
         border: Border::default().rounded(16),
         text_color: match (strong && enabled, enabled) {
-            (true, _) => theme::BACKGROUND,
-            (_, true) => theme::TEXT,
+            (true, _) => theme::background(),
+            (_, true) => theme::text(),
             _ => Color {
                 a: 0.4,
-                ..theme::TEXT
+                ..theme::text()
             },
         },
         ..button::Style::default()
@@ -792,8 +792,8 @@ fn edit_sheet<'a>(title: &'a str, content: &'a text_editor::Content) -> Element<
                 } else {
                     Color::TRANSPARENT
                 }),
-                placeholder: theme::SECONDARY,
-                value: theme::TEXT,
+                placeholder: theme::secondary(),
+                value: theme::text(),
                 selection: Color {
                     a: 0.35,
                     ..theme::accent()
@@ -825,7 +825,7 @@ fn search_sheet(search: &Search) -> Element<'_, Msg> {
     .spacing(8);
     let mut body = column![field, buttons].spacing(12);
     let note = |label: &'static str| {
-        container(text(label).size(14).color(theme::SECONDARY))
+        container(text(label).size(14).color(theme::secondary()))
             .center_x(Length::Fill)
             .padding([24, 0])
     };
@@ -876,7 +876,7 @@ fn result_row(result: &LyricSearchResult, expanded: Option<u64>) -> Element<'_, 
         text(result.provider_name.clone())
             .size(12)
             .font(theme::weight(Weight::Medium))
-            .color(theme::SECONDARY)
+            .color(theme::secondary())
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -895,7 +895,7 @@ fn result_row(result: &LyricSearchResult, expanded: Option<u64>) -> Element<'_, 
     .on_press(crate::Message::Lyrics(Message::Expand(result.id)))
     .style(|_, status| button::Style {
         background: (status == button::Status::Hovered)
-            .then_some(Background::Color(theme::PRESSED)),
+            .then_some(Background::Color(theme::pressed())),
         border: Border::default().rounded(14),
         ..button::Style::default()
     });
@@ -915,7 +915,7 @@ fn result_row(result: &LyricSearchResult, expanded: Option<u64>) -> Element<'_, 
 
 fn divider<'a>() -> Element<'a, Msg> {
     let line = container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style {
-        background: Some(Background::Color(theme::PRESSED)),
+        background: Some(Background::Color(theme::pressed())),
         ..container::Style::default()
     });
     container(line).padding([6, 8]).into()
@@ -943,9 +943,13 @@ fn switch_row<'a>(
                     background: Background::Color(if on {
                         theme::accent()
                     } else {
-                        theme::PRESSED
+                        theme::pressed()
                     }),
-                    foreground: Background::Color(if on { theme::BACKGROUND } else { theme::TEXT }),
+                    foreground: Background::Color(if on {
+                        theme::background()
+                    } else {
+                        theme::text()
+                    }),
                     background_border_width: 0.0,
                     foreground_border_width: 0.0,
                     ..toggler::default(theme, status)
@@ -1058,7 +1062,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
         .color(if composer.full {
             theme::CLOSE
         } else {
-            theme::SECONDARY
+            theme::secondary()
         });
     let header = row![
         ui::pill_button("Cancel", crate::Message::Lyrics(Message::CloseComposer)),
@@ -1082,7 +1086,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
         let on = composer.picked.contains(&index);
         let mark: Element<'_, Msg> = if on {
             container(ui::icon(TICK, 16.0).style(|_, _| iced::widget::svg::Style {
-                color: Some(theme::BACKGROUND),
+                color: Some(theme::background()),
             }))
             .center(22)
             .style(|_| container::Style {
@@ -1096,7 +1100,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
                 .style(|_, _| iced::widget::svg::Style {
                     color: Some(Color {
                         a: 0.35,
-                        ..theme::TEXT
+                        ..theme::text()
                     }),
                 })
                 .into()
@@ -1111,7 +1115,11 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
                     } else {
                         Weight::Normal
                     }))
-                    .color(if on { theme::TEXT } else { theme::SECONDARY }),
+                    .color(if on {
+                        theme::text()
+                    } else {
+                        theme::secondary()
+                    }),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -1121,7 +1129,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
         .on_press(crate::Message::Lyrics(Message::Pick(index)))
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::HOVER)),
+                .then_some(Background::Color(theme::hover())),
             border: Border::default().rounded(10),
             ..button::Style::default()
         })

@@ -185,6 +185,7 @@ impl Services {
         *self.lyrics.manager.settings.lock().unwrap() = settings.lyrics_settings();
         self.sync.set_options(settings.sync_options());
         crate::theme::set_accent(&settings.accent_name);
+        crate::theme::set_mode(settings.theme_mode);
         // The taskbar icon in the accent; not from tests, which would write
         // to the real data folder.
         #[cfg(all(target_os = "linux", not(test)))]
@@ -536,6 +537,7 @@ impl Services {
             | Route::Explore
             | Route::Search
             | Route::Settings
+            | Route::SettingsTab(_)
             | Route::Equalizer
             | Route::History
             | Route::Activity

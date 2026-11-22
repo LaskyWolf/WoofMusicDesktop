@@ -20,6 +20,11 @@ pub fn glass<'a, Message: 'a>(id: u64, radius: f32, tint: Color) -> Element<'a, 
     frosted(id, radius, tint, BLUR)
 }
 
+/// Glass without the bright rim along its edge.
+pub fn matte<'a, Message: 'a>(id: u64, radius: f32, tint: Color) -> Element<'a, Message> {
+    shade(id, radius, tint, BLUR, 0.0)
+}
+
 /// Glass with a stronger blur, for text over a busy page. `blur` in logical px.
 pub fn frosted<'a, Message: 'a>(
     id: u64,
@@ -27,11 +32,23 @@ pub fn frosted<'a, Message: 'a>(
     tint: Color,
     blur: f32,
 ) -> Element<'a, Message> {
+    shade(id, radius, tint, blur, 1.0)
+}
+
+/// `rim`: how bright the edge's highlight is, 0 to 1.
+fn shade<'a, Message: 'a>(
+    id: u64,
+    radius: f32,
+    tint: Color,
+    blur: f32,
+    rim: f32,
+) -> Element<'a, Message> {
     iced::widget::shader(Glass {
         id,
         radius,
         tint,
         blur,
+        rim,
     })
     .width(Length::Fill)
     .height(Length::Fill)
@@ -46,6 +63,7 @@ struct Glass {
     radius: f32,
     tint: Color,
     blur: f32,
+    rim: f32,
 }
 
 impl<Message> shader::Program<Message> for Glass {
@@ -58,6 +76,7 @@ impl<Message> shader::Program<Message> for Glass {
             radius: self.radius,
             tint: self.tint,
             blur: self.blur,
+            rim: self.rim,
         }
     }
 }
@@ -68,6 +87,7 @@ pub struct Primitive {
     radius: f32,
     tint: Color,
     blur: f32,
+    rim: f32,
 }
 
 #[repr(C)]
@@ -256,7 +276,7 @@ impl shader::Primitive for Primitive {
             flags: [
                 f32::from(u8::from(pipeline.can_copy.load(Ordering::Relaxed))),
                 self.blur,
-                0.0,
+                self.rim,
                 0.0,
             ],
         };

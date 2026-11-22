@@ -729,7 +729,7 @@ pub fn bulk_bar<'a>(cx: Ctx<'a>, total: usize, caps: Caps) -> Element<'a, Messag
     column![
         text(format!("{picked} selected"))
             .size(14)
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
         pills.wrap().vertical_spacing(8)
     ]
     .spacing(8)
@@ -746,7 +746,7 @@ pub fn pick_row<'a>(
     let mark: Element<'a, Message> = if on {
         container(
             ui::icon(icons::CHECK, 14.0).style(|_, _| iced::widget::svg::Style {
-                color: Some(theme::BACKGROUND),
+                color: Some(theme::background()),
             }),
         )
         .center(22)
@@ -764,7 +764,7 @@ pub fn pick_row<'a>(
                 border: Border::default()
                     .rounded(11)
                     .width(2)
-                    .color(theme::SECONDARY),
+                    .color(theme::secondary()),
                 ..container::Style::default()
             })
             .into()
@@ -779,7 +779,7 @@ pub fn pick_row<'a>(
                 .wrapping(text::Wrapping::None),
             text(ui::artists(&song.artists))
                 .size(13)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(2)
@@ -846,7 +846,7 @@ pub fn description<'a>(state: &State, about: &'a str) -> Element<'a, Message> {
         (Some(short), false) => short.clone(),
         _ => about.to_owned(),
     };
-    let mut body = column![text(shown).size(14).color(theme::SECONDARY)].spacing(4);
+    let mut body = column![text(shown).size(14).color(theme::secondary())].spacing(4);
     if short.is_some() {
         body = body.push(
             button(
@@ -871,11 +871,11 @@ pub fn tag<'a>(label: String) -> Element<'a, Message> {
         text(label)
             .size(11)
             .font(theme::weight(Weight::Bold))
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
     )
     .padding([3, 8])
     .style(|_| container::Style {
-        background: Some(Background::Color(theme::HOVER)),
+        background: Some(Background::Color(theme::hover())),
         border: Border::default().rounded(8),
         ..container::Style::default()
     })
@@ -894,7 +894,7 @@ pub fn resume_card<'a>(
     let bar = iced::widget::progress_bar(0.0..=1.0, progress)
         .girth(4)
         .style(|_| iced::widget::progress_bar::Style {
-            background: Background::Color(theme::PRESSED),
+            background: Background::Color(theme::pressed()),
             bar: Background::Color(theme::accent()),
             border: Border::default().rounded(2),
         });
@@ -902,14 +902,14 @@ pub fn resume_card<'a>(
         text("Continue listening")
             .size(12)
             .font(theme::weight(Weight::Bold))
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
         text(ui::fit(&song.title, 420.0, 15.0))
             .size(15)
             .font(theme::weight(Weight::Medium))
             .wrapping(text::Wrapping::None),
         text(minutes_left(saved.remaining()))
             .size(12)
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
         bar,
     ]
     .spacing(4)
@@ -930,7 +930,7 @@ pub fn resume_card<'a>(
     .padding(14)
     .max_width(720)
     .style(|_| container::Style {
-        background: Some(Background::Color(theme::HOVER)),
+        background: Some(Background::Color(theme::hover())),
         border: Border::default().rounded(14),
         ..container::Style::default()
     })

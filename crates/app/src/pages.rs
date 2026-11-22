@@ -109,7 +109,7 @@ fn new_releases<'a>(covers: &'a Covers, section: &'a ExploreSection) -> Element<
     .padding(14)
     .width(Length::Fill)
     .style(|_| container::Style {
-        background: Some(Background::Color(theme::PLACEHOLDER)),
+        background: Some(Background::Color(theme::placeholder())),
         border: Border::default().rounded(22),
         ..container::Style::default()
     })
@@ -181,12 +181,12 @@ fn moods<'a>(title: impl text::IntoFragment<'a>, moods: Vec<MoodItem>) -> Elemen
         .on_press(Message::Navigate(Route::Mood(mood)))
         .style(|_, status| button::Style {
             background: Some(Background::Color(if status == button::Status::Hovered {
-                theme::PRESSED
+                theme::pressed()
             } else {
-                theme::HOVER
+                theme::hover()
             })),
             border: Border::default().rounded(12),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -367,7 +367,7 @@ pub fn artist<'a>(
         page.push(
             column![
                 ui::section_title("About"),
-                container(text(about).size(14).color(theme::SECONDARY)).max_width(720),
+                container(text(about).size(14).color(theme::secondary())).max_width(720),
             ]
             .spacing(14)
             .into(),
@@ -551,7 +551,7 @@ pub fn sign_in<'a>(
             "Your playlists, albums, artists and liked songs come from your YouTube Music account."
         )
         .size(15)
-        .color(theme::SECONDARY)
+        .color(theme::secondary())
         .width(Length::Fill)
         .align_x(Alignment::Center),
         Space::new().height(12),
@@ -589,7 +589,7 @@ pub fn sign_in<'a>(
             .push(
                 text("Or paste the Cookie header of a signed-in music.youtube.com tab.")
                     .size(13)
-                    .color(theme::SECONDARY),
+                    .color(theme::secondary()),
             )
             .push(paste),
     )
@@ -640,7 +640,7 @@ pub fn songs<'a>(
         (!songs.is_empty()).then(|| Message::PlayQueue(songs.clone(), 0)),
     )];
     page.push(if songs.is_empty() {
-        text(empty).size(15).color(theme::SECONDARY).into()
+        text(empty).size(15).color(theme::secondary()).into()
     } else {
         tracks(covers, songs, true, playing)
     });
@@ -668,7 +668,7 @@ pub fn history<'a>(
     let history = &feeds.history;
     let days = history.filtered(&feeds.query);
     if history.is_loading {
-        page.push(text("Loading…").color(theme::SECONDARY).into());
+        page.push(text("Loading…").color(theme::secondary()).into());
     } else if days.is_empty() {
         page.push(empty_note(
             if feeds.query.trim().is_empty() {
@@ -767,7 +767,7 @@ pub fn activity<'a>(
     match items {
         None => page.push(
             text("Checking the artists you follow…")
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .into(),
         ),
         Some([]) => page.push(empty_note(
@@ -784,7 +784,7 @@ pub fn activity<'a>(
                 .spacing(2)
                 .width(Length::Fill);
                 if let Some(time) = &item.time {
-                    lines = lines.push(text(time).size(13).color(theme::SECONDARY));
+                    lines = lines.push(text(time).size(13).color(theme::secondary()));
                 }
                 let dot: Element<'a, Message> = if item.is_read {
                     Space::new().width(10).into()
@@ -828,7 +828,7 @@ pub fn activity<'a>(
 fn empty_note<'a>(title: &'a str, line: &'a str) -> Element<'a, Message> {
     column![
         text(title).size(18).font(theme::weight(Weight::Bold)),
-        text(line).size(14).color(theme::SECONDARY),
+        text(line).size(14).color(theme::secondary()),
     ]
     .spacing(6)
     .into()

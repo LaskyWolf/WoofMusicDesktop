@@ -92,7 +92,7 @@ fn window_button<'a>(icon: &'static [u8], message: Message, close: bool) -> Elem
         .width(16)
         .height(16)
         .style(|_, _| svg::Style {
-            color: Some(theme::TEXT),
+            color: Some(theme::text()),
         });
     button(container(icon).center(Length::Fill))
         .width(36)
@@ -103,14 +103,14 @@ fn window_button<'a>(icon: &'static [u8], message: Message, close: bool) -> Elem
             let background = match status {
                 button::Status::Hovered if close => Some(theme::CLOSE),
                 button::Status::Pressed if close => Some(theme::CLOSE_PRESSED),
-                button::Status::Hovered => Some(theme::HOVER),
-                button::Status::Pressed => Some(theme::PRESSED),
+                button::Status::Hovered => Some(theme::hover()),
+                button::Status::Pressed => Some(theme::pressed()),
                 _ => None,
             };
             button::Style {
                 background: background.map(Background::Color),
                 border: Border::default().rounded(8),
-                text_color: theme::TEXT,
+                text_color: theme::text(),
                 ..button::Style::default()
             }
         })

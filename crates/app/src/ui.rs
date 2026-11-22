@@ -250,7 +250,7 @@ pub fn tile<'a>(
         row![
             text(fit(&subtitle, TILE - 24.0, 13.0))
                 .size(13)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .wrapping(text::Wrapping::None),
             Space::new().width(Length::Fill),
             downloaded_glyph(item),
@@ -320,7 +320,7 @@ pub fn song_cell<'a>(
                 .wrapping(text::Wrapping::None),
             text(fit(&subtitle(item), SONG_TEXT, 13.0))
                 .size(13)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(2)
@@ -337,7 +337,7 @@ fn title_color(playing: bool) -> Color {
     if playing {
         theme::accent()
     } else {
-        theme::TEXT
+        theme::text()
     }
 }
 
@@ -369,7 +369,7 @@ pub fn track_row<'a>(
         container(text((index + 1).to_string()).size(14).color(if playing {
             theme::accent()
         } else {
-            theme::SECONDARY
+            theme::secondary()
         }))
         .center_x(28)
         .into()
@@ -385,7 +385,7 @@ pub fn track_row<'a>(
                 .wrapping(text::Wrapping::None),
             text(subtitle)
                 .size(13)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(2)
@@ -397,7 +397,7 @@ pub fn track_row<'a>(
             String::new()
         })
         .size(13)
-        .color(theme::SECONDARY),
+        .color(theme::secondary()),
     ]
     .spacing(14)
     .align_y(Alignment::Center)
@@ -454,7 +454,7 @@ pub fn header_with<'a>(
 ) -> Element<'a, Message> {
     let mut info = column![text(title).size(34).font(theme::weight(Weight::Bold))].spacing(6);
     for line in lines.into_iter().filter(|line| !line.is_empty()) {
-        info = info.push(text(line).size(14).color(theme::SECONDARY));
+        info = info.push(text(line).size(14).color(theme::secondary()));
     }
     if let Some(play) = play {
         info = info.push(Space::new().height(10)).push(accent_button(
@@ -490,7 +490,7 @@ pub fn cover<'a>(
             .width(size)
             .height(size)
             .style(move |_| container::Style {
-                background: Some(Background::Color(theme::PLACEHOLDER)),
+                background: Some(Background::Color(theme::placeholder())),
                 border: Border::default().rounded(radius),
                 ..container::Style::default()
             })
@@ -571,13 +571,13 @@ pub fn centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Mes
 /// "Loading…" or an error with a retry button, for a page that has no data yet.
 pub fn status<'a>(error: Option<&'a str>, retry: Message) -> Element<'a, Message> {
     match error {
-        None => centered(text("Loading…").color(theme::SECONDARY)),
+        None => centered(text("Loading…").color(theme::secondary())),
         Some(error) => centered(
             column![
                 text("This page could not load")
                     .size(18)
                     .font(theme::weight(Weight::Bold)),
-                text(error).size(13).color(theme::SECONDARY),
+                text(error).size(13).color(theme::secondary()),
                 pill_button("Try again", retry),
             ]
             .spacing(10)
@@ -591,7 +591,7 @@ pub fn icon<'a>(bytes: &'static [u8], size: f32) -> svg::Svg<'a> {
         .width(size)
         .height(size)
         .style(|_, _| svg::Style {
-            color: Some(theme::TEXT),
+            color: Some(theme::text()),
         })
 }
 
@@ -606,12 +606,12 @@ pub fn clickable<'a>(
         .on_press_maybe(message)
         .style(|_, status| button::Style {
             background: match status {
-                button::Status::Hovered => Some(Background::Color(theme::HOVER)),
-                button::Status::Pressed => Some(Background::Color(theme::PRESSED)),
+                button::Status::Hovered => Some(Background::Color(theme::hover())),
+                button::Status::Pressed => Some(Background::Color(theme::pressed())),
                 _ => None,
             },
             border: Border::default().rounded(12),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -623,12 +623,12 @@ pub fn pill_button<'a>(label: &'a str, message: Message) -> Element<'a, Message>
         .on_press(message)
         .style(|_, status| button::Style {
             background: Some(Background::Color(if status == button::Status::Hovered {
-                theme::PRESSED
+                theme::pressed()
             } else {
-                theme::HOVER
+                theme::hover()
             })),
             border: Border::default().rounded(18),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -643,14 +643,14 @@ pub fn chip<'a>(label: &'a str, selected: bool, message: Message) -> Element<'a,
             // Swift `FilterChipBar`: the selected chip in the accent.
             background: Some(Background::Color(match (selected, status) {
                 (true, _) => theme::accent(),
-                (false, button::Status::Hovered) => theme::PRESSED,
-                (false, _) => theme::HOVER,
+                (false, button::Status::Hovered) => theme::pressed(),
+                (false, _) => theme::hover(),
             })),
             border: Border::default().rounded(18),
             text_color: if selected {
-                theme::BACKGROUND
+                theme::background()
             } else {
-                theme::TEXT
+                theme::text()
             },
             ..button::Style::default()
         })
@@ -666,7 +666,7 @@ pub fn accent_button<'a>(
     let mut content = row![].spacing(8).align_y(Alignment::Center);
     if let Some(bytes) = icon_bytes {
         content = content.push(icon(bytes, 16.0).style(|_, _| svg::Style {
-            color: Some(theme::BACKGROUND),
+            color: Some(theme::background()),
         }));
     }
     button(content.push(text(label).size(15).font(theme::weight(Weight::Bold))))
@@ -682,7 +682,7 @@ pub fn accent_button<'a>(
                 _ => theme::accent(),
             })),
             border: Border::default().rounded(22),
-            text_color: theme::BACKGROUND,
+            text_color: theme::background(),
             ..button::Style::default()
         })
         .into()
@@ -691,17 +691,17 @@ pub fn accent_button<'a>(
 /// A text field on the dark glass: teal outline while focused.
 pub fn field_style(_: &iced::Theme, status: text_input::Status) -> text_input::Style {
     text_input::Style {
-        background: Background::Color(theme::FIELD),
+        background: Background::Color(theme::field()),
         border: Border::default().rounded(14).width(1).color(match status {
             text_input::Status::Focused { .. } => Color {
                 a: 0.6,
                 ..theme::accent()
             },
-            _ => theme::HOVER,
+            _ => theme::hover(),
         }),
-        icon: theme::SECONDARY,
-        placeholder: theme::SECONDARY,
-        value: theme::TEXT,
+        icon: theme::secondary(),
+        placeholder: theme::secondary(),
+        value: theme::text(),
         selection: Color {
             a: 0.4,
             ..theme::accent()
@@ -717,10 +717,13 @@ pub fn glass_panel<'a>(
     height: Length,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    stack![glass::glass(id, radius, theme::GLASS_TINT), content.into()]
-        .width(width)
-        .height(height)
-        .into()
+    stack![
+        glass::glass(id, radius, theme::glass_tint()),
+        content.into()
+    ]
+    .width(width)
+    .height(height)
+    .into()
 }
 
 /// Glass sized to `content`: the content lays out first, the glass under it.
@@ -730,7 +733,7 @@ pub fn glass_hug<'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     stack![content.into()]
-        .push_under(glass::glass(id, radius, theme::GLASS_TINT))
+        .push_under(glass::glass(id, radius, theme::glass_tint()))
         .into()
 }
 

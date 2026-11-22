@@ -177,7 +177,9 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
         let back = Message::MenuAction(Action::Open(Page::Actions));
         let dim = mouse_area(
             container(Space::new().width(width).height(height)).style(|_| container::Style {
-                background: Some(Background::Color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.3))),
+                background: Some(Background::Color(iced::Color::from_rgba(
+                    0.0, 0.0, 0.0, 0.3,
+                ))),
                 border: Border::default().rounded(RADIUS),
                 ..container::Style::default()
             }),
@@ -192,7 +194,9 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
         let sub_y = (menu.opened_at.y - PAD - ITEM / 2.0)
             .min(window.height - sub_height - theme::INSET)
             .max(theme::INSET);
-        layers = layers.push(place(dim.into(), x, y)).push(place(sub, sub_x, sub_y));
+        layers = layers
+            .push(place(dim.into(), x, y))
+            .push(place(sub, sub_x, sub_y));
     }
     layers.into()
 }
@@ -202,13 +206,18 @@ const SUB_GLASS: u64 = 17;
 /// The menu panels' corner radius, round as iOS 26's menus.
 const RADIUS: f32 = 20.0;
 /// A row's highlight, concentric with the panel: its radius less the margin.
-pub(crate) const ROW_RADIUS: f32 = RADIUS - PAD;
+const ROW_RADIUS: f32 = RADIUS - PAD;
 /// How far right a submenu sits from the actions under it.
 const SUB_NUDGE: f32 = 12.0;
 /// Blur under the menu, logical px: frosted enough to read over covers.
 const FROST: f32 = 20.0;
-/// The menu glass's tint, darker than the controls' so the text stays legible.
-const MENU_TINT: iced::Color = iced::Color::from_rgba(0.07, 0.07, 0.08, 0.72);
+/// The glass's neutral tint, thicker so the rows read over any page.
+fn menu_tint() -> iced::Color {
+    iced::Color {
+        a: 0.78,
+        ..theme::glass_tint()
+    }
+}
 
 /// One page's glass panel, with its width and height.
 fn panel<'a>(
@@ -263,7 +272,7 @@ fn panel<'a>(
 /// A frosted menu panel `width` wide: `top` (with its height) over the
 /// `sections` of `ITEM`-tall rows, a hairline between each. Returns it with
 /// its width and height, at most the window's.
-pub(crate) fn frame<'a>(
+fn frame<'a>(
     top: Option<(Element<'a, Message>, f32)>,
     sections: Vec<Vec<Element<'a, Message>>>,
     width: f32,
@@ -293,7 +302,7 @@ pub(crate) fn frame<'a>(
         scrollable::Scrollbar::hidden(),
     ));
     let panel = iced::widget::stack![
-        crate::glass::frosted(glass, RADIUS, MENU_TINT, FROST),
+        crate::glass::frosted(glass, RADIUS, menu_tint(), FROST),
         list
     ]
     .width(width)
@@ -354,7 +363,7 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
             Action::ListenTogether,
         ));
     }
-    rest.push(opens(icons::MORE_CIRCLE, "More", Page::More, theme::TEXT));
+    rest.push(opens(icons::MORE_CIRCLE, "More", Page::More, theme::text()));
     sections.push(rest);
     if context.downloaded || menu.queue_index.is_some() {
         sections.push(vec![opens(
@@ -364,7 +373,12 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
             RED,
         )]);
     }
-    sections.push(vec![opens(icons::GO_TO, "Go To", Page::GoTo, theme::TEXT)]);
+    sections.push(vec![opens(
+        icons::GO_TO,
+        "Go To",
+        Page::GoTo,
+        theme::text(),
+    )]);
     sections
 }
 
@@ -390,13 +404,13 @@ fn compact_row<'a>(context: &Context<'_>) -> Element<'a, Message> {
         .style(|_, status| button::Style {
             background: Some(Background::Color(
                 if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                    theme::PRESSED
+                    theme::pressed()
                 } else {
-                    theme::HOVER
+                    theme::hover()
                 },
             )),
             border: Border::default().rounded(ROW_RADIUS),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -503,7 +517,7 @@ fn go_to_items<'a>(song: &SongItem) -> Vec<Element<'a, Message>> {
 fn separator<'a>() -> Element<'a, Message> {
     container(
         container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style {
-            background: Some(Background::Color(theme::PRESSED)),
+            background: Some(Background::Color(theme::pressed())),
             ..container::Style::default()
         }),
     )
@@ -528,27 +542,18 @@ fn opens<'a>(
     )
 }
 
-/// A menu row with a chevron, sending `message`.
-pub(crate) fn chevron_row<'a>(
-    icon: &'static [u8],
-    label: &str,
-    message: Message,
-) -> Element<'a, Message> {
-    menu_row(icon, label, Some(icons::FORWARD), theme::TEXT, message)
-}
-
 /// A submenu's name on top: back to the actions.
 fn back<'a>(icon: &'static [u8], title: &str) -> Element<'a, Message> {
     let content = row![
         ui::icon(icons::BACK, 18.0).style(|_, _| svg::Style {
-            color: Some(theme::SECONDARY)
+            color: Some(theme::secondary())
         }),
         text(title.to_owned())
             .size(14)
             .font(theme::weight(Weight::Bold))
             .width(Length::Fill),
         ui::icon(icon, 18.0).style(|_, _| svg::Style {
-            color: Some(theme::SECONDARY)
+            color: Some(theme::secondary())
         }),
     ]
     .spacing(12)
@@ -560,13 +565,13 @@ fn back<'a>(icon: &'static [u8], title: &str) -> Element<'a, Message> {
         .style(|_, status| button::Style {
             background: Some(Background::Color(
                 if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                    theme::PRESSED
+                    theme::pressed()
                 } else {
-                    theme::HOVER
+                    theme::hover()
                 },
             )),
             border: Border::default().rounded(ROW_RADIUS),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -611,11 +616,11 @@ fn item_note<'a>(icon: &'static [u8], label: &str) -> Element<'a, Message> {
     container(
         row![
             ui::icon(icon, 18.0).style(|_, _| svg::Style {
-                color: Some(theme::SECONDARY)
+                color: Some(theme::secondary())
             }),
             text(ui::fit(label, WIDTH - 60.0, 14.0))
                 .size(14)
-                .color(theme::SECONDARY)
+                .color(theme::secondary())
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(12)
@@ -702,7 +707,7 @@ fn heading<'a>(label: &'a str) -> Element<'a, Message> {
         text(label)
             .size(12)
             .font(theme::weight(Weight::Bold))
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
     )
     .center_y(ITEM)
     .padding([0, 10])
@@ -714,7 +719,7 @@ fn detail<'a>(label: &'a str, value: &str) -> Element<'a, Message> {
     let value = if value.is_empty() { "—" } else { value };
     container(
         row![
-            text(label).size(14).color(theme::SECONDARY),
+            text(label).size(14).color(theme::secondary()),
             Space::new().width(Length::Fill),
             text(ui::fit(value, DETAILS_WIDTH - 140.0, 14.0))
                 .size(14)
@@ -793,16 +798,16 @@ fn radio_items<'a>(options: &RadioOptions) -> Vec<Element<'a, Message>> {
         let enabled = (5..=50).contains(&limit);
         button(ui::icon(icon, 16.0).style(move |_, _| svg::Style {
             color: Some(if enabled {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::SECONDARY
+                theme::secondary()
             }),
         }))
         .padding(6)
         .on_press_maybe(enabled.then_some(Message::MenuAction(Action::RadioLimit(limit))))
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::PRESSED)),
+                .then_some(Background::Color(theme::pressed())),
             border: Border::default().rounded(ROW_RADIUS),
             ..button::Style::default()
         })
@@ -815,7 +820,7 @@ fn radio_items<'a>(options: &RadioOptions) -> Vec<Element<'a, Message>> {
         step(icons::MINUS, options.limit.saturating_sub(5)),
         text(options.limit.to_string())
             .size(14)
-            .color(theme::SECONDARY)
+            .color(theme::secondary())
             .width(28)
             .align_x(Alignment::Center),
         step(icons::PLUS, options.limit + 5),
@@ -865,9 +870,9 @@ fn checked<'a>(label: &str, action: Action, on: bool) -> Element<'a, Message> {
         .on_press(Message::MenuAction(action))
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::PRESSED)),
+                .then_some(Background::Color(theme::pressed())),
             border: Border::default().rounded(ROW_RADIUS),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
@@ -883,7 +888,7 @@ pub(crate) fn row_button<'a>(
     label: &str,
     message: Message,
 ) -> Element<'a, Message> {
-    menu_row(icon, label, None, theme::TEXT, message)
+    menu_row(icon, label, None, theme::text(), message)
 }
 
 /// A row: the glyph, the label in `tint`, and `trailing` at the end.
@@ -894,8 +899,8 @@ fn menu_row<'a>(
     tint: iced::Color,
     message: Message,
 ) -> Element<'a, Message> {
-    let glyph = if tint == theme::TEXT {
-        theme::SECONDARY
+    let glyph = if tint == theme::text() {
+        theme::secondary()
     } else {
         tint
     };
@@ -912,7 +917,7 @@ fn menu_row<'a>(
     .align_y(Alignment::Center);
     if let Some(trailing) = trailing {
         content = content.push(ui::icon(trailing, 14.0).style(|_, _| svg::Style {
-            color: Some(theme::SECONDARY),
+            color: Some(theme::secondary()),
         }));
     }
     button(container(content).center_y(ITEM).padding([0, 10]))
@@ -921,16 +926,16 @@ fn menu_row<'a>(
         .on_press(message)
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::PRESSED)),
+                .then_some(Background::Color(theme::pressed())),
             border: Border::default().rounded(ROW_RADIUS),
-            text_color: theme::TEXT,
+            text_color: theme::text(),
             ..button::Style::default()
         })
         .into()
 }
 
 pub(crate) fn note<'a>(label: &'a str) -> Element<'a, Message> {
-    container(text(label).size(14).color(theme::SECONDARY))
+    container(text(label).size(14).color(theme::secondary()))
         .center_y(ITEM)
         .padding([0, 10])
         .into()

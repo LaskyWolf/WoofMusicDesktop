@@ -479,7 +479,7 @@ fn quick_pick<'a>(
             .color(if playing {
                 theme::accent()
             } else {
-                theme::TEXT
+                Color::WHITE
             })
             .wrapping(text::Wrapping::None),
     )
@@ -541,7 +541,7 @@ fn art<'a>(
             .rotation(Radians(tilt))
             .opacity(if available { 1.0_f32 } else { 0.4 })
             .into(),
-        None => block(size, size, radius, theme::PLACEHOLDER),
+        None => block(size, size, radius, theme::placeholder()),
     }
 }
 
@@ -589,13 +589,13 @@ fn keep_listening<'a>(
     let toggle = Message::Home(Msg::ToggleKeepListening);
     let trailing: Element<'a, Message> = if spread {
         button(ui::icon(crate::icons::BACK, 16.0).style(|_, _| svg::Style {
-            color: Some(theme::SECONDARY),
+            color: Some(theme::secondary()),
         }))
         .padding(6)
         .on_press(toggle.clone())
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::PRESSED)),
+                .then_some(Background::Color(theme::pressed())),
             border: Border::default().rounded(8),
             ..button::Style::default()
         })
@@ -603,7 +603,7 @@ fn keep_listening<'a>(
     } else {
         text("Click to spread")
             .size(13)
-            .color(theme::SECONDARY)
+            .color(theme::secondary())
             .into()
     };
     let header = row![
@@ -666,7 +666,7 @@ fn keep_listening<'a>(
     })
     .width(Length::Fill);
     if spread {
-        ui::glass_hug(KEEP_GLASS, KEEP_CARD_RADIUS, card)
+        matte(card)
     } else {
         // Stacked, the whole card spreads it.
         let card = button(card)
@@ -675,16 +675,30 @@ fn keep_listening<'a>(
             .style(|_, status| button::Style {
                 border: Border::default().rounded(KEEP_CARD_RADIUS).width(1).color(
                     if status == button::Status::Hovered {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.2)
+                        Color {
+                            a: 0.2,
+                            ..theme::text()
+                        }
                     } else {
                         Color::TRANSPARENT
                     },
                 ),
-                text_color: theme::TEXT,
+                text_color: theme::text(),
                 ..button::Style::default()
             });
-        ui::glass_hug(KEEP_GLASS, KEEP_CARD_RADIUS, card)
+        matte(card)
     }
+}
+
+/// The card's glass, without the bright rim along its edge.
+fn matte<'a>(card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    iced::widget::stack![card.into()]
+        .push_under(crate::glass::matte(
+            KEEP_GLASS,
+            KEEP_CARD_RADIUS,
+            theme::glass_tint(),
+        ))
+        .into()
 }
 
 /// One Keep Listening cover, `tilt` radians turned: artists round, playlists
@@ -707,7 +721,7 @@ fn keep_cover<'a>(
             .rotation(Radians(tilt))
             .opacity(opacity)
             .into(),
-        None => block(KEEP_COVER, KEEP_COVER, radius, theme::PLACEHOLDER),
+        None => block(KEEP_COVER, KEEP_COVER, radius, theme::placeholder()),
     };
     let ring = svg(svg::Handle::from_memory(ring(KEEP_COVER, radius, round)))
         .width(KEEP_COVER)
@@ -735,7 +749,7 @@ fn keep_cover<'a>(
 /// Swift `strokeBorder(cardColor, lineWidth: 2)`: a 2 px ring inside a cover's
 /// edge, in the glass card's tint.
 fn ring(size: f32, radius: f32, round: bool) -> Vec<u8> {
-    let [r, g, b, a] = theme::GLASS_TINT.into_rgba8();
+    let [r, g, b, a] = theme::glass_tint().into_rgba8();
     let colour = format!(
         r#"#{r:02X}{g:02X}{b:02X}" stroke-opacity="{:.2}"#,
         f32::from(a) / 255.0
@@ -872,12 +886,15 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
     .style(|_, status| button::Style {
         border: Border::default().rounded(18).width(2).color(
             if status == button::Status::Hovered {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.35)
+                Color {
+                    a: 0.35,
+                    ..theme::text()
+                }
             } else {
                 Color::TRANSPARENT
             },
         ),
-        text_color: theme::TEXT,
+        text_color: theme::text(),
         ..button::Style::default()
     });
     // Over the card rather than inside its button, so its clicks never open the page.
@@ -892,7 +909,7 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
                 18.0,
             )
             .style(|_, _| svg::Style {
-                color: Some(theme::BACKGROUND),
+                color: Some(theme::background()),
             }),
         )
         .center(DIAL_PLAY),
@@ -991,7 +1008,10 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// The placeholder grey, pulsing once every 1.6 s.
 fn pulse() -> Color {
     let phase = START.elapsed().as_secs_f32() / 1.6 * std::f32::consts::TAU;
-    Color::from_rgba(1.0, 1.0, 1.0, 0.07 + 0.04 * phase.sin())
+    Color {
+        a: 0.07 + 0.04 * phase.sin(),
+        ..theme::text()
+    }
 }
 
 fn block<'a>(width: f32, height: f32, radius: f32, color: Color) -> Element<'a, Message> {

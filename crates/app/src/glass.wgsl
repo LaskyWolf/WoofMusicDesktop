@@ -6,7 +6,7 @@ struct Uniforms {
     region: vec4<f32>, // where `backdrop` was copied from, physical px: x, y, width, height
     params: vec4<f32>, // window width, window height, corner radius (px), scale factor
     tint: vec4<f32>,   // tint colour, alpha = strength
-    flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied; y: blur (logical px)
+    flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied; y: blur (logical px); z: rim brightness
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -98,8 +98,8 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let rim = smoothstep(1.6 * scale, 0.0, -d);
     let key = pow(max(dot(n, light), 0.0), 2.0);
     let fill = pow(max(dot(n, -light), 0.0), 3.0) * 0.45;
-    col += vec3(1.0) * rim * (0.10 + 0.55 * (key + fill));
-    col += vec3(1.0) * curve * 0.06 * (key + fill);
+    col += vec3(1.0) * rim * (0.10 + 0.55 * (key + fill)) * u.flags.z;
+    col += vec3(1.0) * curve * 0.06 * (key + fill) * u.flags.z;
 
     let a = alpha * coverage;
     return vec4(clamp(col, vec3(0.0), vec3(1.0)) * a, a);

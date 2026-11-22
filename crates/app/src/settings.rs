@@ -10,7 +10,7 @@ use iced::font::Weight;
 use iced::widget::{
     Space, button, column, container, pick_list, row, slider, text, text_input, toggler,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Task};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task};
 use trop::audio::crossfade::TransitionSettings;
 use trop::audio::lyrics::lyrics_manager::LyricsProviderRegistry;
 use trop::discord::discord_defaults::DiscordSettings;
@@ -19,7 +19,7 @@ use trop::last_fm::last_fm_defaults::LastFMSettings;
 use trop::odesli::odesli_defaults::OdesliDefaults;
 use trop::settings::settings_store::{
     AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LyricsAlignment, PlayerBackgroundStyle,
-    QuickPicksSize, SettingsStore,
+    QuickPicksSize, SettingsStore, ThemeMode,
 };
 
 use crate::integrations::{self, Action, Status};
@@ -48,6 +48,177 @@ impl Tab {
         (Tab::Integrations, "Integrations"),
         (Tab::Diagnostics, "Diagnostics"),
     ];
+
+    /// The tab named `name`, any case: `WOOF_PAGE=settings:lyrics`.
+    pub fn named(name: &str) -> Option<Tab> {
+        Tab::ALL
+            .into_iter()
+            .find(|(_, label)| label.eq_ignore_ascii_case(name))
+            .map(|(tab, _)| tab)
+    }
+
+    /// The tab's name, as its page's title.
+    pub fn label(self) -> &'static str {
+        Tab::ALL
+            .iter()
+            .find(|(tab, _)| *tab == self)
+            .map_or("Settings", |(_, label)| label)
+    }
+}
+
+/// The account photo's size at the top of Settings (Swift `AccountAvatar(size: 48)`).
+pub const FACE: f32 = 48.0;
+
+/// Who is signed in, as the badge shows it.
+pub struct Account<'a> {
+    pub photo: Option<Element<'a, crate::Message>>,
+    pub name: &'a str,
+    pub signed_in: bool,
+}
+
+/// Swift `SettingsView`: the account, opening the profile, then the
+/// categories in Swift's sections. Diagnostics, behind a long press in
+/// Swift, is a row of its own here.
+pub fn home(account: Account<'_>) -> Element<'_, crate::Message> {
+    let row = |icon, tab: Tab| {
+        nav_row(
+            icon,
+            tab.label(),
+            crate::Message::Navigate(Route::SettingsTab(tab)),
+        )
+    };
+    let list = [
+        ("", vec![account_row(account)]),
+        ("Appearance", vec![row(icons::PALETTE, Tab::Appearance)]),
+        (
+            "Playback & Offline",
+            vec![
+                row(icons::PLAY_CIRCLE, Tab::Player),
+                row(crate::song_menu::icons::DOWNLOAD, Tab::Downloads),
+            ],
+        ),
+        (
+            "Content",
+            vec![
+                row(icons::GLOBE, Tab::Content),
+                row(crate::song_menu::icons::QUOTE, Tab::Lyrics),
+            ],
+        ),
+        ("Integrations", vec![row(icons::PUZZLE, Tab::Integrations)]),
+        ("", vec![row(icons::PULSE, Tab::Diagnostics)]),
+    ]
+    .into_iter()
+    .map(|(header, rows)| {
+        // An iOS grouped list's header: small and grey, over the rows' text.
+        let header = (!header.is_empty()).then(|| {
+            container(text(header).size(13).color(theme::secondary()))
+                .padding(Padding::ZERO.left(18).bottom(8))
+        });
+        column![].push(header).push(group(rows)).into()
+    });
+    let list = iced::widget::Column::with_children(list).spacing(24);
+    let page = column![list].max_width(720);
+    ui::scroll_page(vec![container(page).center_x(Length::Fill).into()])
+}
+
+/// The photo, the name and what the account is: opens the profile.
+fn account_row(account: Account<'_>) -> Element<'_, crate::Message> {
+    let face = account.photo.unwrap_or_else(|| {
+        container(ui::icon(crate::shell::icons::PERSON, 24.0))
+            .center(FACE)
+            .style(|_| container::Style {
+                background: Some(Background::Color(theme::pressed())),
+                border: Border::default().rounded(FACE / 2.0),
+                ..container::Style::default()
+            })
+            .into()
+    });
+    let (name, what) = if account.signed_in {
+        (account.name, "YouTube Music")
+    } else {
+        ("Not Signed In", "Sign in to sync your library")
+    };
+    let words = column![
+        text(name)
+            .size(17)
+            .font(theme::weight(Weight::Semibold))
+            .wrapping(text::Wrapping::None),
+        text(what)
+            .size(14)
+            .color(theme::secondary())
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(2)
+    .width(Length::Fill);
+    let content = row![face, words, chevron()]
+        .spacing(14)
+        .padding([10, 18])
+        .align_y(Alignment::Center);
+    row_button(content, crate::Message::Navigate(Route::Profile))
+}
+
+/// A category: its glyph in the accent, its name and a chevron
+/// (Swift `SettingsNavigationRow`).
+fn nav_row<'a>(
+    icon: &'static [u8],
+    label: &'static str,
+    message: crate::Message,
+) -> Element<'a, crate::Message> {
+    let content = row![
+        ui::icon(icon, 20.0).style(|_, _| iced::widget::svg::Style {
+            color: Some(theme::accent()),
+        }),
+        text(label)
+            .size(15)
+            .font(theme::weight(Weight::Medium))
+            .width(Length::Fill),
+        chevron(),
+    ]
+    .spacing(14)
+    .padding([14, 18])
+    .align_y(Alignment::Center);
+    row_button(content, message)
+}
+
+fn chevron<'a>() -> Element<'a, crate::Message> {
+    ui::icon(crate::song_menu::icons::FORWARD, 14.0)
+        .style(|_, _| iced::widget::svg::Style {
+            color: Some(theme::secondary()),
+        })
+        .into()
+}
+
+/// A whole row of a group that opens something, washed under the pointer.
+fn row_button<'a>(
+    content: impl Into<Element<'a, crate::Message>>,
+    message: crate::Message,
+) -> Element<'a, crate::Message> {
+    button(content)
+        .width(Length::Fill)
+        .padding(0)
+        .on_press(message)
+        .style(|_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then_some(Background::Color(theme::hover())),
+            border: Border::default().rounded(GROUP_RADIUS),
+            text_color: theme::text(),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// Glyphs drawn for Settings, after SF Symbols' shapes.
+mod icons {
+    /// `paintpalette`.
+    pub const PALETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M12 3.5c-4.9 0-8.5 3.6-8.5 8.2 0 4.3 3.4 7.8 7.9 7.8 1.4 0 2.1-.8 2.1-1.8 0-1.3-1.1-1.7-1.1-2.9 0-1 .8-1.6 1.8-1.6h2.2c2.4 0 4.1-1.6 4.1-4C20.5 6.3 16.8 3.5 12 3.5z"/><g fill="#fff"><circle cx="7.6" cy="11.5" r="1.4"/><circle cx="10" cy="7.6" r="1.4"/><circle cx="14.6" cy="7.6" r="1.4"/></g></svg>"##;
+    /// `play.circle`.
+    pub const PLAY_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#fff" stroke-width="2"/><path fill="#fff" d="M10 8.4v7.2a.6.6 0 0 0 .9.5l5.7-3.6a.6.6 0 0 0 0-1l-5.7-3.6a.6.6 0 0 0-.9.5z"/></svg>"##;
+    /// `globe`.
+    pub const GLOBE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.6" ry="8.5"/><path d="M3.5 12h17M5 7.5h14M5 16.5h14"/></g></svg>"##;
+    /// `puzzlepiece.extension`.
+    pub const PUZZLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M5 8h3.2a2.3 2.3 0 1 1 4.6 0H16v3.2a2.3 2.3 0 1 1 0 4.6V19H12.8a2.3 2.3 0 1 0-4.6 0H5v-3.2a2.3 2.3 0 1 0 0-4.6z"/></svg>"##;
+    /// `waveform.path.ecg`.
+    pub const PULSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l2-5 4 10 2.5-6.5L17 12h4"/></svg>"##;
 }
 
 pub struct State {
@@ -173,23 +344,14 @@ fn prefs_path() -> Option<std::path::PathBuf> {
 }
 
 impl State {
-    /// The saved settings, handed to `services`. Dev aid: WOOF_SETTINGS=lyrics
-    /// (or appearance, player, content, integrations, diagnostics) opens that tab.
+    /// The saved settings, handed to `services`.
     pub fn new(services: &Services) -> Self {
         let prefs =
             prefs_path().map_or_else(SettingsStore::default, |path| SettingsStore::load(&path));
         services.apply_settings(&prefs);
-        let tab = std::env::var("WOOF_SETTINGS")
-            .ok()
-            .and_then(|name| {
-                Tab::ALL
-                    .into_iter()
-                    .find(|(_, label)| label.eq_ignore_ascii_case(&name))
-            })
-            .map_or(Tab::default(), |(tab, _)| tab);
         Self {
             prefs,
-            tab,
+            tab: Tab::default(),
             report_copied: false,
             status: None,
             error: None,
@@ -202,11 +364,7 @@ impl State {
             odesli_connecting: false,
             odesli_error: None,
             copied: None,
-            problems: if tab == Tab::Diagnostics {
-                crate::problems::recent()
-            } else {
-                Vec::new()
-            },
+            problems: Vec::new(),
 
             download_stats: None,
         }
@@ -430,20 +588,6 @@ impl State {
         services: &Services,
         session: &Session,
     ) -> Element<'a, crate::Message> {
-        let tabs = row(Tab::ALL.map(|(tab, label)| {
-            chip(
-                label,
-                self.tab == tab,
-                crate::Message::Settings(Message::Tab(tab)),
-            )
-        }))
-        .spacing(8);
-        // One line that scrolls sideways, as Home's chips.
-        let tabs = iced::widget::scrollable(tabs)
-            .direction(iced::widget::scrollable::Direction::Horizontal(
-                iced::widget::scrollable::Scrollbar::hidden(),
-            ))
-            .width(Length::Fill);
         let body = match self.tab {
             Tab::Appearance => self.appearance(),
             Tab::Player => self.player(transitions, skip_non_music),
@@ -453,7 +597,7 @@ impl State {
             Tab::Integrations => self.integrations(),
             Tab::Diagnostics => self.diagnostics(services, session),
         };
-        let page = column![tabs, Space::new().height(28), body,].max_width(720);
+        let page = column![body].max_width(720);
         ui::scroll_page(vec![container(page).center_x(Length::Fill).into()])
     }
 
@@ -490,7 +634,7 @@ impl State {
                     background: Some(Background::Color(color)),
                     border: Border::default().rounded(17).width(2).color(
                         if status == button::Status::Hovered {
-                            theme::TEXT
+                            theme::text()
                         } else {
                             Color::TRANSPARENT
                         },
@@ -507,6 +651,20 @@ impl State {
         )
         .padding([16, 18]);
         sections(vec![
+            (
+                "Theme",
+                "Choose how the app follows your device appearance.",
+                group(vec![plain(
+                    "Theme Mode",
+                    segmented(ThemeMode::ALL.map(|mode| {
+                        (
+                            mode.display_name(),
+                            prefs.theme_mode == mode,
+                            self.set(|p| p.theme_mode = mode),
+                        )
+                    })),
+                )]),
+            ),
             (
                 "Accent Color",
                 "Applies to buttons, highlights, the app icon and the background.",
@@ -893,7 +1051,7 @@ impl State {
                             .size(14)
                             .font(theme::weight(Weight::Medium))
                             .width(Length::Fixed(180.0)),
-                        text(value).size(14).color(theme::SECONDARY),
+                        text(value).size(14).color(theme::secondary()),
                     ]
                     .spacing(16)
                     .padding([12, 18])
@@ -924,7 +1082,7 @@ impl State {
                             text(line.as_str())
                                 .size(12)
                                 .font(iced::Font::MONOSPACE)
-                                .color(theme::SECONDARY),
+                                .color(theme::secondary()),
                         )
                         .padding([10, 18])
                         .width(Length::Fill)
@@ -1325,13 +1483,13 @@ fn discord_preview<'a>(options: &DiscordSettings) -> Element<'a, crate::Message>
     let mut card = column![
         text(format!("{verb} {name}"))
             .size(12)
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
         text(render(&options.details_template))
             .size(15)
             .font(theme::weight(Weight::Medium)),
         text(render(&options.state_template))
             .size(13)
-            .color(theme::SECONDARY),
+            .color(theme::secondary()),
     ]
     .spacing(4);
     let labels = [
@@ -1345,7 +1503,7 @@ fn discord_preview<'a>(options: &DiscordSettings) -> Element<'a, crate::Message>
                 container(text(label.clone()).size(13))
                     .padding([6, 14])
                     .style(|_| container::Style {
-                        background: Some(Background::Color(theme::HOVER)),
+                        background: Some(Background::Color(theme::hover())),
                         border: Border::default().rounded(8),
                         ..container::Style::default()
                     }),
@@ -1359,7 +1517,7 @@ fn discord_preview<'a>(options: &DiscordSettings) -> Element<'a, crate::Message>
         .padding(18)
         .width(Length::Fill)
         .style(|_| container::Style {
-            background: Some(Background::Color(theme::PLACEHOLDER)),
+            background: Some(Background::Color(theme::placeholder())),
             border: Border::default().rounded(16),
             ..container::Style::default()
         })
@@ -1479,6 +1637,9 @@ fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
 }
 
 /// Rows on one rounded surface, a hairline between each.
+/// A group's corners; a row's wash rounds the same.
+const GROUP_RADIUS: f32 = 16.0;
+
 pub(crate) fn group(rows: Vec<Element<'_, crate::Message>>) -> Element<'_, crate::Message> {
     let mut list = column![];
     for (i, row) in rows.into_iter().enumerate() {
@@ -1489,8 +1650,8 @@ pub(crate) fn group(rows: Vec<Element<'_, crate::Message>>) -> Element<'_, crate
     }
     container(list)
         .style(|_| container::Style {
-            background: Some(Background::Color(theme::PLACEHOLDER)),
-            border: Border::default().rounded(16),
+            background: Some(Background::Color(theme::placeholder())),
+            border: Border::default().rounded(GROUP_RADIUS),
             ..container::Style::default()
         })
         .into()
@@ -1500,7 +1661,7 @@ fn divider<'a>() -> Element<'a, crate::Message> {
     container(Space::new().width(Length::Fill).height(1))
         .padding([0, 18])
         .style(|_| container::Style {
-            background: Some(Background::Color(theme::HOVER)),
+            background: Some(Background::Color(theme::hover())),
             ..container::Style::default()
         })
         .into()
@@ -1528,7 +1689,7 @@ pub(crate) fn setting<'a>(
 }
 
 pub(crate) fn caption<'a>(line: impl text::IntoFragment<'a>) -> Element<'a, crate::Message> {
-    text(line).size(13).color(theme::SECONDARY).into()
+    text(line).size(13).color(theme::secondary()).into()
 }
 
 fn error_text<'a>(error: &'a str) -> Element<'a, crate::Message> {
@@ -1555,8 +1716,16 @@ pub(crate) fn toggle<'a>(
                     | toggler::Status::Hovered { is_toggled: true }
             );
             toggler::Style {
-                background: Background::Color(if on { theme::accent() } else { theme::PRESSED }),
-                foreground: Background::Color(if on { theme::BACKGROUND } else { theme::TEXT }),
+                background: Background::Color(if on {
+                    theme::accent()
+                } else {
+                    theme::pressed()
+                }),
+                foreground: Background::Color(if on {
+                    theme::background()
+                } else {
+                    theme::text()
+                }),
                 background_border_width: 0.0,
                 foreground_border_width: 0.0,
                 ..toggler::default(theme, status)
@@ -1572,16 +1741,16 @@ fn quiet_button<'a>(label: &'a str, message: Option<Message>) -> Element<'a, cra
         .on_press_maybe(message.map(crate::Message::Settings))
         .style(|_, status| button::Style {
             background: Some(Background::Color(match status {
-                button::Status::Hovered => theme::PRESSED,
-                _ => theme::HOVER,
+                button::Status::Hovered => theme::pressed(),
+                _ => theme::hover(),
             })),
             border: Border::default().rounded(18),
             text_color: match status {
                 button::Status::Disabled => Color {
                     a: 0.4,
-                    ..theme::TEXT
+                    ..theme::text()
                 },
-                _ => theme::TEXT,
+                _ => theme::text(),
             },
             ..button::Style::default()
         })
@@ -1617,11 +1786,16 @@ fn sections<'a>(
         if index > 0 {
             page = page.push(Space::new().height(32));
         }
-        page = page.push(ui::section_title(title));
+        if !title.is_empty() {
+            page = page.push(ui::section_title(title));
+        }
         if !detail.is_empty() {
             page = page.push(Space::new().height(4)).push(caption(detail));
         }
-        page = page.push(Space::new().height(12)).push(body);
+        if !title.is_empty() || !detail.is_empty() {
+            page = page.push(Space::new().height(12));
+        }
+        page = page.push(body);
     }
     page.into()
 }
@@ -1637,15 +1811,15 @@ pub(crate) fn chip<'a>(
         .on_press(message)
         .style(move |_, status| button::Style {
             background: Some(Background::Color(match (selected, status) {
-                (true, _) => theme::TEXT,
-                (false, button::Status::Hovered) => theme::PRESSED,
-                (false, _) => theme::HOVER,
+                (true, _) => theme::text(),
+                (false, button::Status::Hovered) => theme::pressed(),
+                (false, _) => theme::hover(),
             })),
             border: Border::default().rounded(18),
             text_color: if selected {
-                theme::BACKGROUND
+                theme::background()
             } else {
-                theme::TEXT
+                theme::text()
             },
             ..button::Style::default()
         })
@@ -1662,15 +1836,15 @@ fn segmented<'a>(
             .on_press(message)
             .style(move |_, status| button::Style {
                 background: match (selected, status) {
-                    (true, _) => Some(Background::Color(theme::TEXT)),
-                    (false, button::Status::Hovered) => Some(Background::Color(theme::HOVER)),
+                    (true, _) => Some(Background::Color(theme::text())),
+                    (false, button::Status::Hovered) => Some(Background::Color(theme::hover())),
                     _ => None,
                 },
                 border: Border::default().rounded(14),
                 text_color: if selected {
-                    theme::BACKGROUND
+                    theme::background()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 },
                 ..button::Style::default()
             })
@@ -1680,7 +1854,7 @@ fn segmented<'a>(
     container(segments)
         .padding(3)
         .style(|_| container::Style {
-            background: Some(Background::Color(theme::HOVER)),
+            background: Some(Background::Color(theme::hover())),
             border: Border::default().rounded(17),
             ..container::Style::default()
         })
@@ -1697,12 +1871,12 @@ fn arrow_button<'a>(
 
 pub(crate) fn pick_style(_: &iced::Theme, status: pick_list::Status) -> pick_list::Style {
     pick_list::Style {
-        text_color: theme::TEXT,
-        placeholder_color: theme::SECONDARY,
-        handle_color: theme::SECONDARY,
+        text_color: theme::text(),
+        placeholder_color: theme::secondary(),
+        handle_color: theme::secondary(),
         background: Background::Color(match status {
-            pick_list::Status::Hovered | pick_list::Status::Opened { .. } => theme::PRESSED,
-            pick_list::Status::Active => theme::HOVER,
+            pick_list::Status::Hovered | pick_list::Status::Opened { .. } => theme::pressed(),
+            pick_list::Status::Active => theme::hover(),
         }),
         border: Border::default().rounded(16),
     }
@@ -1710,11 +1884,11 @@ pub(crate) fn pick_style(_: &iced::Theme, status: pick_list::Status) -> pick_lis
 
 pub(crate) fn menu_style(_: &iced::Theme) -> iced::overlay::menu::Style {
     iced::overlay::menu::Style {
-        background: Background::Color(Color::from_rgb8(0x1C, 0x1C, 0x1E)),
+        background: Background::Color(theme::menu()),
         border: Border::default().rounded(12),
-        text_color: theme::TEXT,
-        selected_text_color: theme::BACKGROUND,
-        selected_background: Background::Color(theme::TEXT),
+        text_color: theme::text(),
+        selected_text_color: theme::background(),
+        selected_background: Background::Color(theme::text()),
         shadow: iced::Shadow::default(),
     }
 }
