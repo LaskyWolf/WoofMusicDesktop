@@ -140,6 +140,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Kinetic<'_, Messa
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        // The glide goes through a shell of its own: a scrollable marks its
+        // scroll as handled, and on the redraw's shell that would stop every
+        // button from reading its status (iced then draws it as disabled).
+        let mut glided = Vec::new();
+        let mut glide_shell = Shell::new(&mut glided);
         let state = tree.state.downcast_mut::<State>();
         match event {
             Event::Mouse(mouse::Event::WheelScrolled {
@@ -164,7 +169,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Kinetic<'_, Messa
                         cursor,
                         renderer,
                         clipboard,
-                        shell,
+                        &mut glide_shell,
                         viewport,
                     );
                 }
@@ -184,6 +189,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Kinetic<'_, Messa
             shell,
             viewport,
         );
+        shell.merge(glide_shell, |message| message);
     }
 
     fn mouse_interaction(

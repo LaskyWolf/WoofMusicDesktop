@@ -737,8 +737,15 @@ impl App {
             .ok()
             .and_then(|v| v.parse().ok())
         {
-            Some(offset) => Task::future(tokio::time::sleep(Duration::from_secs(10)))
-                .then(move |_| scroll_page_to(offset)),
+            Some(offset) => {
+                Task::future(tokio::time::sleep(Duration::from_secs(10))).then(move |_| {
+                    // scroll_to moves the page without its on_scroll: report it too.
+                    Task::batch([
+                        scroll_page_to(offset),
+                        Task::done(Message::PageScrolled(offset)),
+                    ])
+                })
+            }
             None => Task::none(),
         };
         let stats = app.settings.stats(&services);
