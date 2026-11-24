@@ -314,6 +314,8 @@ struct App {
     morph: Option<Instant>,
     /// When the sidebar last started folding or unfolding.
     fold: Option<Instant>,
+    /// Where the sidebar's tab platter set off from (a tab's index) and when.
+    nav_slide: Option<(f32, Instant)>,
     /// The speed dial under the player's timeline, opening or closing.
     speed_dial: Option<speed_dial::Dial>,
     /// When the search button grew into the field; `None` while it is a button.
@@ -626,6 +628,7 @@ impl App {
             switching: false,
             morph: None,
             fold: None,
+            nav_slide: None,
             speed_dial: None,
             search_open: None,
             services: services.clone(),
@@ -1045,6 +1048,8 @@ impl App {
                 }
             },
             Message::Tab(route) => {
+                // The platter slides from wherever it is, mid-slide too.
+                self.nav_slide = self.nav_platter().map(|from| (from, Instant::now()));
                 self.now_playing = false;
                 self.stack = vec![Entry { route, offset: 0.0 }];
                 Task::batch([self.enter(), scroll_page_to(0.0)])
@@ -1775,6 +1780,21 @@ impl App {
     fn folding(&self) -> Option<f32> {
         let progress = self.fold?.elapsed().as_secs_f32() / FOLD.as_secs_f32();
         (progress < 1.0).then(|| 1.0 - (1.0 - progress).powi(3))
+    }
+
+    /// Where the sidebar's selected-tab platter sits, 0 on Home and 1 on
+    /// Explore, sliding between them; `None` on other pages.
+    pub(crate) fn nav_platter(&self) -> Option<f32> {
+        let to = match self.stack[0].route {
+            Route::Home => 0.0,
+            Route::Explore => 1.0,
+            _ => return None,
+        };
+        let Some((from, at)) = self.nav_slide else {
+            return Some(to);
+        };
+        let progress = (at.elapsed().as_secs_f32() / NAV_SLIDE.as_secs_f32()).min(1.0);
+        Some(from + (to - from) * (1.0 - (1.0 - progress).powi(3)))
     }
 
     /// Window x where the area right of the sidebar begins, while it slides too.
@@ -2679,6 +2699,7 @@ impl App {
             || theme::page_scrollbar() > 0.0
             || self.home.spreading()
             || self.folding().is_some()
+            || self.nav_slide.is_some_and(|(_, at)| at.elapsed() < NAV_SLIDE)
             || self.speed_dial.is_some_and(|dial| dial.moving())
             || self
                 .search_open
@@ -3823,6 +3844,8 @@ const PANEL_RADIUS: f32 = 26.0;
 const MORPH: Duration = Duration::from_millis(420);
 /// How long the sidebar takes to fold or unfold.
 const FOLD: Duration = Duration::from_millis(220);
+/// The sidebar's tab platter sliding to the tab clicked.
+const NAV_SLIDE: Duration = Duration::from_millis(320);
 
 /// Keys that act anywhere, unless a text field took them: Space plays or
 /// pauses, Escape closes the queue or Now Playing, Alt+Left goes back.
@@ -4173,6 +4196,7 @@ mod tests {
             switching: false,
             morph: None,
             fold: None,
+            nav_slide: None,
             speed_dial: None,
             search_open: None,
             settings: settings::State::new(&services),

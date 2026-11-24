@@ -90,6 +90,14 @@ pub fn pressed() -> Color {
         Color::from_rgba(0.0, 0.0, 0.0, 0.09),
     )
 }
+/// The capsule under the selected tab (iOS 26's tab bar platter): darker
+/// than the glass around it.
+pub fn platter() -> Color {
+    pick(
+        Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+        Color::from_rgba(0.0, 0.0, 0.0, 0.08),
+    )
+}
 /// A text field's fill: solid, so what's behind glass doesn't show through
 /// the text.
 pub fn field() -> Color {

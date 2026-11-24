@@ -65,10 +65,6 @@ impl App {
         let fold = ((theme::SIDEBAR_WIDTH - panel)
             / (theme::SIDEBAR_WIDTH - theme::SIDEBAR_FOLDED))
             .clamp(0.0, 1.0);
-        let root = &self.stack[0].route;
-        let nav = |glyph, label, route: Route| {
-            nav_item(glyph, label, *root == route, fold, Message::Tab(route))
-        };
         // A row like the pages', above them; folded, its label is the tooltip.
         let toggle = nav_item(
             icons::SIDEBAR,
@@ -84,8 +80,7 @@ impl App {
         let content = column![
             toggle,
             Space::new().height(4),
-            nav(icons::HOME, "Home", Route::Home),
-            nav(icons::EXPLORE, "Explore", Route::Explore),
+            self.tabs(fold),
             Space::new().height(8),
             self.library_head(fold, panel),
             self.library_list(fold),
@@ -106,6 +101,38 @@ impl App {
                 right: 0.0,
             })
             .into()
+    }
+
+    /// Home and Explore as iOS 26 tabs: the selected one in the accent on a
+    /// darker capsule, the platter, which slides to the tab clicked. Folded,
+    /// each label sits small under its glyph, as in a tab bar.
+    fn tabs(&self, fold: f32) -> Element<'_, Message> {
+        let root = &self.stack[0].route;
+        let height = TAB_OPEN + (TAB_FOLDED - TAB_OPEN) * fold;
+        let tab = |glyph, label, route: Route| {
+            tab(glyph, label, *root == route, fold, height, Message::Tab(route))
+        };
+        let rows = column![
+            tab(icons::HOME, "Home", Route::Home),
+            tab(icons::EXPLORE, "Explore", Route::Explore),
+        ]
+        .spacing(TAB_GAP);
+        // A stack is as big as its first layer.
+        let mut layers = stack![Space::new().width(Length::Fill).height(2.0 * height + TAB_GAP)];
+        if let Some(at) = self.nav_platter() {
+            let platter = container(Space::new())
+                .width(Length::Fill)
+                .height(height)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(theme::platter())),
+                    border: Border::default().rounded(theme::PILL),
+                    ..container::Style::default()
+                });
+            layers = layers.push(
+                container(platter).padding(Padding::ZERO.top(at * (height + TAB_GAP))),
+            );
+        }
+        layers.push(rows).into()
     }
 
     /// Liked Songs, My Top 100 and Downloads as cards, then the filter chips
@@ -570,6 +597,14 @@ const PANEL_RADIUS: f32 = theme::SIDEBAR_FOLDED / 2.0;
 const ROW_ART: f32 = 40.0;
 /// Space before a row's icon or cover, inside the row's highlight.
 const ROW_INSET: f32 = (theme::SIDEBAR_FOLDED - 2.0 * SIDE - ROW_ART) / 2.0;
+/// A tab's height open, and folded, where its caption sits under the glyph.
+const TAB_OPEN: f32 = ROW_ART;
+const TAB_FOLDED: f32 = 54.0;
+const TAB_GAP: f32 = 2.0;
+/// Room under a folded tab's glyph for its caption.
+const CAPTION: f32 = 20.0;
+/// A tab's glyph column: the folded panel's inside.
+const TAB_GLYPHS: f32 = theme::SIDEBAR_FOLDED - 2.0 * SIDE;
 /// The New Playlist button's width.
 const PLUS: f32 = 30.0;
 /// Room for the filter chips beside it in the open sidebar.
@@ -664,6 +699,65 @@ fn nav_item<'a>(
     } else {
         item.into()
     }
+}
+
+/// One of `tabs`: its glyph in a column as wide as the folded panel's
+/// inside, so folded the glyph and the caption under it centre there; open,
+/// the label beside it. White, or the accent when selected, as iOS tints them.
+fn tab<'a>(
+    glyph: &'static [u8],
+    label: &'a str,
+    selected: bool,
+    fold: f32,
+    height: f32,
+    message: Message,
+) -> Element<'a, Message> {
+    let tint = if selected {
+        theme::accent()
+    } else {
+        theme::text()
+    };
+    let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
+    // The caption comes in as the label beside goes: one, then the other.
+    let caption = text(label)
+        .size(10)
+        .font(theme::weight(Weight::Medium))
+        .color(faded(tint, (2.0 * fold - 1.0).max(0.0)))
+        .wrapping(text::Wrapping::None);
+    let glyphs = column![
+        container(glyph)
+            .center_x(TAB_GLYPHS)
+            .center_y(height - CAPTION * fold),
+        container(caption)
+            .center_x(TAB_GLYPHS)
+            .height(CAPTION * fold)
+            .clip(true),
+    ];
+    let label = text(label)
+        .size(15)
+        .font(theme::weight(Weight::Medium))
+        .color(faded(tint, fade(fold)))
+        .wrapping(text::Wrapping::None);
+    let content = row![
+        glyphs,
+        container(label).padding(Padding::ZERO.left(12.0 - ROW_INSET))
+    ]
+    .align_y(Alignment::Center)
+    .height(height);
+    button(container(content).clip(true))
+        .padding(0)
+        .width(Length::Fill)
+        .height(height)
+        .on_press(message)
+        .style(move |_, status| button::Style {
+            // The platter marks the selected tab; the others wash when hovered.
+            background: (!selected
+                && matches!(status, button::Status::Hovered | button::Status::Pressed))
+            .then(|| Background::Color(theme::hover())),
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        })
+        .into()
 }
 
 /// What a shortcut card shows.
