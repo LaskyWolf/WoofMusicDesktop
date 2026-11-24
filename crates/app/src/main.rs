@@ -540,6 +540,8 @@ pub enum Message {
     SignOut,
     /// The session at start, after sign-out, or once a sign-in finished: signed in or not.
     SessionReady(bool),
+    /// The account photo's most vibrant colour, for the background wash.
+    ProfileTint(Option<[f64; 3]>),
     /// The login window or the pasted cookies answered. Only this ends `SigningIn`.
     SignInDone(bool),
     Account(Result<AccountInfo, String>),
@@ -1221,7 +1223,17 @@ impl App {
                     Err(_) => Task::none(),
                 };
                 self.session = Session::SignedIn(Some(result));
-                Task::batch([self.fetch_covers(photo), remember])
+                let tint = match photo.clone() {
+                    Some(url) => Task::perform(self.services.clone().artwork(url), |art| {
+                        Message::ProfileTint(art.map(|art| art.colors[0]))
+                    }),
+                    None => Task::none(),
+                };
+                Task::batch([self.fetch_covers(photo), remember, tint])
+            }
+            Message::ProfileTint(rgb) => {
+                theme::set_tint(rgb.map(|[r, g, b]| Color::from_rgb(r as f32, g as f32, b as f32)));
+                Task::none()
             }
             Message::LibraryLoaded(result) => {
                 let covers = match &result {

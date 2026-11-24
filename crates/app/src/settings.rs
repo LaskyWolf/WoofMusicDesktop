@@ -667,7 +667,7 @@ impl State {
             ),
             (
                 "Accent Color",
-                "Applies to buttons, highlights, the app icon and the background.",
+                "Applies to buttons, highlights and the app icon; to the background too when the account has no photo.",
                 group(vec![accents.into()]),
             ),
             (

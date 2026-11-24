@@ -144,9 +144,21 @@ pub fn accent() -> Color {
     ACCENTS[ACCENT_INDEX.load(Ordering::Relaxed)].1
 }
 
-/// The background wash's two colours: the accent deepened, then lightened.
+/// The account photo's most vibrant colour, once it has loaded.
+static TINT: Mutex<Option<Color>> = Mutex::new(None);
+
+/// The account photo's colour, for the background wash; `None` uses the accent.
+pub fn set_tint(tint: Option<Color>) {
+    *TINT.lock().unwrap_or_else(|e| e.into_inner()) = tint;
+}
+
+/// The background wash's two colours: the account photo's colour (or the
+/// accent without one) deepened, then lightened.
 pub fn wash() -> (Color, Color) {
-    let c = accent();
+    let c = TINT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(accent);
     let toward = |target: f32, amount: f32| {
         let mix = |v: f32| v + (target - v) * amount;
         Color::from_rgb(mix(c.r), mix(c.g), mix(c.b))
