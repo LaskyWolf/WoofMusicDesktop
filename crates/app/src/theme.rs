@@ -195,6 +195,9 @@ pub fn glass_tint() -> Color {
 }
 
 pub const INSET: f32 = 12.0;
+/// A radius that rounds a button's ends fully: iced caps a quad's radius at
+/// half its shorter side, so any button becomes a pill or a circle.
+pub const PILL: f32 = 1000.0;
 /// The sidebar open, and folded down to its icons.
 pub const SIDEBAR_WIDTH: f32 = 264.0;
 pub const SIDEBAR_FOLDED: f32 = 76.0;

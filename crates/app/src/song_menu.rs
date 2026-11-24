@@ -1135,10 +1135,7 @@ pub mod icons {
     pub const REMOVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/></g></svg>"##;
     pub const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></g></svg>"##;
     pub const SHUFFLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3.5c2 0 3.2 1 4.3 2.7l2.4 4.6c1.1 1.7 2.3 2.7 4.3 2.7H21M3 17h3.5c1.4 0 2.4-.5 3.2-1.4M13.3 8.4C14.1 7.5 15.1 7 16.5 7H21M18 4l3 3-3 3M18 14l3 3-3 3"/></g></svg>"##;
-    /// `speaker.wave.3.fill`.
-    pub const VOLUME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 9.6v4.8a1 1 0 0 0 1 1h2.6l4.2 3.5a.6.6 0 0 0 1-.5V5.6a.6.6 0 0 0-1-.5L6.6 8.6H4a1 1 0 0 0-1 1z" fill="#fff"/><path d="M15 9.6a3.4 3.4 0 0 1 0 4.8M17.6 7.2a6.8 6.8 0 0 1 0 9.6M20 5.2a10 10 0 0 1 0 13.6" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>"##;
-    /// `speaker.fill`.
-    pub const SPEAKER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 9.6v4.8a1 1 0 0 0 1 1h2.6l4.2 3.5a.6.6 0 0 0 1-.5V5.6a.6.6 0 0 0-1-.5L6.6 8.6H4a1 1 0 0 0-1 1z" fill="#fff" transform="translate(4.5 0)"/></svg>"##;
+
     /// `music.note`.
     pub const NOTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><ellipse cx="8" cy="17.8" rx="3.6" ry="3" transform="rotate(-20 8 17.8)"/><path d="M10.4 4.2a.8.8 0 0 1 1-.8l6.3 1.9a1 1 0 0 1 .7 1v2.6a.6.6 0 0 1-.8.6L12.2 7.8v9.8h-1.8z"/></g></svg>"##;
     /// `checkmark.circle`.

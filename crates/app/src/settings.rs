@@ -18,7 +18,7 @@ use trop::discord::discord_template_renderer::DiscordTemplateRenderer;
 use trop::last_fm::last_fm_defaults::LastFMSettings;
 use trop::odesli::odesli_defaults::OdesliDefaults;
 use trop::settings::settings_store::{
-    AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LyricsAlignment, PlayerBackgroundStyle,
+    AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LyricsAlignment, PlayerBackgroundStyle, PlayerStyle,
     QuickPicksSize, SettingsStore, ThemeMode,
 };
 
@@ -672,17 +672,29 @@ impl State {
             ),
             (
                 "Player",
-                "Album Art spreads the cover's colours behind Now Playing. Solid uses one colour from the cover.",
-                group(vec![plain(
-                    "Player Background",
-                    segmented(PlayerBackgroundStyle::ALL.map(|style| {
-                        (
-                            style.display_name(),
-                            prefs.player_background_style == style,
-                            self.set(|p| p.player_background_style = style),
-                        )
-                    })),
-                )]),
+                "Immersive spreads the cover behind the controls. Card shows it as a square on one colour from the cover.",
+                group(vec![
+                    plain(
+                        "Player Style",
+                        segmented(PlayerStyle::ALL.map(|style| {
+                            (
+                                style.display_name(),
+                                prefs.player_style == style,
+                                self.set(|p| p.player_style = style),
+                            )
+                        })),
+                    ),
+                    plain(
+                        "Player Background",
+                        segmented(PlayerBackgroundStyle::ALL.map(|style| {
+                            (
+                                style.display_name(),
+                                prefs.player_background_style == style,
+                                self.set(|p| p.player_background_style = style),
+                            )
+                        })),
+                    ),
+                ]),
             ),
             (
                 "Lyrics",
@@ -1744,7 +1756,7 @@ fn quiet_button<'a>(label: &'a str, message: Option<Message>) -> Element<'a, cra
                 button::Status::Hovered => theme::pressed(),
                 _ => theme::hover(),
             })),
-            border: Border::default().rounded(18),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: match status {
                 button::Status::Disabled => Color {
                     a: 0.4,
@@ -1815,7 +1827,7 @@ pub(crate) fn chip<'a>(
                 (false, button::Status::Hovered) => theme::pressed(),
                 (false, _) => theme::hover(),
             })),
-            border: Border::default().rounded(18),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: if selected {
                 theme::background()
             } else {
@@ -1840,7 +1852,7 @@ fn segmented<'a>(
                     (false, button::Status::Hovered) => Some(Background::Color(theme::hover())),
                     _ => None,
                 },
-                border: Border::default().rounded(14),
+                border: Border::default().rounded(crate::theme::PILL),
                 text_color: if selected {
                     theme::background()
                 } else {
@@ -1855,7 +1867,7 @@ fn segmented<'a>(
         .padding(3)
         .style(|_| container::Style {
             background: Some(Background::Color(theme::hover())),
-            border: Border::default().rounded(17),
+            border: Border::default().rounded(crate::theme::PILL),
             ..container::Style::default()
         })
         .into()
@@ -1878,14 +1890,14 @@ pub(crate) fn pick_style(_: &iced::Theme, status: pick_list::Status) -> pick_lis
             pick_list::Status::Hovered | pick_list::Status::Opened { .. } => theme::pressed(),
             pick_list::Status::Active => theme::hover(),
         }),
-        border: Border::default().rounded(16),
+        border: Border::default().rounded(crate::theme::PILL),
     }
 }
 
 pub(crate) fn menu_style(_: &iced::Theme) -> iced::overlay::menu::Style {
     iced::overlay::menu::Style {
         background: Background::Color(theme::menu()),
-        border: Border::default().rounded(12),
+        border: Border::default().rounded(crate::theme::PILL),
         text_color: theme::text(),
         selected_text_color: theme::background(),
         selected_background: Background::Color(theme::text()),

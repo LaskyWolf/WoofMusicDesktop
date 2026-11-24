@@ -1196,7 +1196,8 @@ impl Services {
 #[derive(Debug, Clone)]
 pub struct Artwork {
     pub image: image::Handle,
-    /// The square's centre cut to the phone player's cover shape.
+    /// The square's centre cut to the phone player's cover shape, its last
+    /// 38% fading out (Swift's mask).
     pub cover: image::Handle,
     /// Primary and secondary colours of the cover.
     pub colors: [Rgb; 2],
@@ -1209,14 +1210,19 @@ impl Artwork {
         let square = ::image::imageops::crop_imm(&cover, x, y, side, side).to_image();
         let tiny =
             ::image::imageops::resize(&square, 8, 8, ::image::imageops::FilterType::Triangle);
+        let width = ((side as f32 * crate::now_playing::COVER_RATIO).round() as u32).clamp(1, side);
+        let cut =
+            ::image::imageops::crop_imm(&square, (side - width) / 2, 0, width, side).to_image();
+        // The fade lives in the pixels' alpha: the background shows through
+        // as it is, with no colour to match.
+        let mut cut = cut;
+        for (_, y, pixel) in cut.enumerate_pixels_mut() {
+            let alpha = crate::now_playing::cover_alpha((y as f32 + 0.5) / side as f32);
+            pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
+        }
         Some(Self {
             colors: colors::extract_dominant_colors(&tiny),
-            cover: {
-                let width =
-                    ((side as f32 * crate::now_playing::COVER_RATIO).round() as u32).clamp(1, side);
-                let cut = ::image::imageops::crop_imm(&square, (side - width) / 2, 0, width, side);
-                image::Handle::from_rgba(width, side, cut.to_image().into_raw())
-            },
+            cover: image::Handle::from_rgba(width, side, cut.into_raw()),
             image: image::Handle::from_rgba(side, side, square.into_raw()),
         })
     }

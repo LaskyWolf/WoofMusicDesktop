@@ -627,7 +627,7 @@ pub fn pill_button<'a>(label: &'a str, message: Message) -> Element<'a, Message>
             } else {
                 theme::hover()
             })),
-            border: Border::default().rounded(18),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: theme::text(),
             ..button::Style::default()
         })
@@ -646,7 +646,7 @@ pub fn chip<'a>(label: &'a str, selected: bool, message: Message) -> Element<'a,
                 (false, button::Status::Hovered) => theme::pressed(),
                 (false, _) => theme::hover(),
             })),
-            border: Border::default().rounded(18),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: if selected {
                 theme::background()
             } else {
@@ -681,7 +681,7 @@ pub fn accent_button<'a>(
                 },
                 _ => theme::accent(),
             })),
-            border: Border::default().rounded(22),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: theme::background(),
             ..button::Style::default()
         })

@@ -3,7 +3,7 @@
 //! The transition settings live in `audio::crossfade::TransitionSettings`.
 //!
 //! Not ported: the left-handed tab bar (the desktop app has no tab bar),
-//! player style, artwork swipe, Listen Together, Wi-Fi Only downloads (the desktop cannot tell a metered
+//! artwork swipe, Listen Together, Wi-Fi Only downloads (the desktop cannot tell a metered
 //! connection) and translation. The equalizer lives in
 //! `audio::now_playing::PlayerDefaults`.
 
@@ -100,6 +100,27 @@ impl PlayerBackgroundStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerStyle {
+    /// The cover spreads behind the controls.
+    #[default]
+    Immersive,
+    /// The cover sits in its own rounded square.
+    Card,
+}
+
+impl PlayerStyle {
+    pub const ALL: [Self; 2] = [Self::Immersive, Self::Card];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Immersive => "Immersive",
+            Self::Card => "Card",
+        }
+    }
+}
+
 /// `AudioQuality`'s Swift `displayName`s, in menu order.
 pub const AUDIO_QUALITIES: [(AudioQuality, &str); 4] = [
     (AudioQuality::Auto, "Auto"),
@@ -186,6 +207,8 @@ pub struct SettingsStore {
     pub accent_name: String,
     #[serde(rename = "settings.libraryLayout")]
     pub library_layout: LibraryLayout,
+    #[serde(rename = "settings.playerStyle")]
+    pub player_style: PlayerStyle,
     #[serde(rename = "settings.playerBackgroundStyle")]
     pub player_background_style: PlayerBackgroundStyle,
     /// Index into `DEFAULT_TABS`.
@@ -304,6 +327,7 @@ impl Default for SettingsStore {
             theme_mode: ThemeMode::System,
             accent_name: "Default".to_owned(),
             library_layout: LibraryLayout::Grid,
+            player_style: PlayerStyle::Immersive,
             player_background_style: PlayerBackgroundStyle::Dynamic,
             default_tab: 0,
             lyrics_alignment: LyricsAlignment::Center,

@@ -596,7 +596,7 @@ fn keep_listening<'a>(
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                 .then_some(Background::Color(theme::pressed())),
-            border: Border::default().rounded(8),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
         .into()

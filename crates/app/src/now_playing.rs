@@ -14,7 +14,9 @@ use iced::{
     Rectangle, Size,
 };
 use trop::networking::models::yt_item::SongItem;
-use trop::settings::settings_store::{LyricsAlignment, PlayerBackgroundStyle, SettingsStore};
+use trop::settings::settings_store::{
+    LyricsAlignment, PlayerBackgroundStyle, PlayerStyle, SettingsStore,
+};
 use trop::utilities::ui_image_color_extraction::{FALLBACK_COLORS, Rgb, darkened};
 
 use crate::services::{Artwork, Lyrics};
@@ -64,16 +66,17 @@ const LINES_BELOW: u16 = 3;
 /// Swift `FullPlayerView` background: the cover's two colours, darkened until
 /// white text reads on them, top to bottom, with a glow of the first one at
 /// the top. `None` while the artwork loads: Swift's fallback pair. `Solid`
-/// fills with the first colour alone.
+/// fills with the first colour alone. The Card style has its own gradient
+/// (`card_stops`).
 /// `radius` rounds it while the bar grows into the player.
 pub fn background<'a>(
     artwork: Option<&Artwork>,
-    style: PlayerBackgroundStyle,
+    prefs: &SettingsStore,
     radius: f32,
 ) -> Element<'a, Message> {
     let [top, bottom] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors);
     let (top, bottom) = (readable(top), readable(bottom));
-    if style == PlayerBackgroundStyle::Solid {
+    if prefs.player_background_style == PlayerBackgroundStyle::Solid {
         return container(Space::new())
             .width(Length::Fill)
             .height(Length::Fill)
@@ -84,14 +87,6 @@ pub fn background<'a>(
             })
             .into();
     }
-    let base = Linear::new(Radians(PI))
-        .add_stop(0.0, top)
-        .add_stop(1.0, bottom);
-    // Swift blurs a circle of the first colour at 45% above centre; a fading
-    // band does the same job without a blur pass.
-    let glow = Linear::new(Radians(PI))
-        .add_stop(0.0, Color { a: 0.45, ..top })
-        .add_stop(0.6, Color::TRANSPARENT);
     let fill = |gradient: Linear| {
         container(Space::new())
             .width(Length::Fill)
@@ -102,27 +97,70 @@ pub fn background<'a>(
                 ..container::Style::default()
             })
     };
+    if prefs.player_style == PlayerStyle::Card {
+        let [(at_top, upper), (at_middle, lower)] = card_stops(artwork);
+        return fill(
+            Linear::new(Radians(PI))
+                .add_stop(at_top, upper)
+                .add_stop(at_middle, lower),
+        )
+        .into();
+    }
+    let base = Linear::new(Radians(PI))
+        .add_stop(0.0, top)
+        .add_stop(1.0, bottom);
+    // Swift blurs a circle of the first colour at 45% above centre; a fading
+    // band does the same job without a blur pass.
+    let glow = Linear::new(Radians(PI))
+        .add_stop(0.0, Color { a: 0.45, ..top })
+        .add_stop(0.6, Color::TRANSPARENT);
     iced::widget::stack![fill(base), fill(glow)].into()
 }
 
 /// The background's colour `at` (0 top, 1 bottom) of its height, so the
 /// panel's cover can fade into it.
-pub fn color_at(artwork: Option<&Artwork>, style: PlayerBackgroundStyle, at: f32) -> Color {
+pub fn color_at(artwork: Option<&Artwork>, prefs: &SettingsStore, at: f32) -> Color {
     let [top, bottom] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors);
     let (top, bottom) = (readable(top), readable(bottom));
-    if style == PlayerBackgroundStyle::Solid {
+    if prefs.player_background_style == PlayerBackgroundStyle::Solid {
         return top;
     }
-    let mix = |a: Color, b: Color, t: f32| {
-        Color::from_rgb(
-            a.r + (b.r - a.r) * t,
-            a.g + (b.g - a.g) * t,
-            a.b + (b.b - a.b) * t,
-        )
-    };
+    if prefs.player_style == PlayerStyle::Card {
+        let [(at_top, upper), (at_middle, lower)] = card_stops(artwork);
+        return mix(
+            upper,
+            lower,
+            ((at - at_top) / (at_middle - at_top)).clamp(0.0, 1.0),
+        );
+    }
     // The base gradient, then the glow `background` lays over its top 60%.
     let glow = 0.45 * (1.0 - at / 0.6).max(0.0);
     mix(mix(top, bottom, at), top, glow)
+}
+
+/// How opaque the panel's cover is `y` down it (0 to 1): Swift's mask,
+/// opaque down to 62%, clear at the bottom.
+pub fn cover_alpha(y: f32) -> f32 {
+    (1.0 - (y - 0.62) / 0.38).clamp(0.0, 1.0)
+}
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color::from_rgb(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+    )
+}
+
+/// Swift's Card background: the cover's first colour, 15% toward black at
+/// the top and 60% from the middle (55%) down, where the controls sit.
+fn card_stops(artwork: Option<&Artwork>) -> [(f32, Color); 2] {
+    let [r, g, b] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors)[0];
+    let base = Color::from_rgb(r as f32, g as f32, b as f32);
+    [
+        (0.0, mix(base, Color::BLACK, 0.15)),
+        (0.55, mix(base, Color::BLACK, 0.6)),
+    ]
 }
 
 fn readable(color: Rgb) -> Color {
@@ -161,7 +199,7 @@ pub const COVER_SHARE: f32 = 0.58;
 /// The cover's width over its height.
 pub const COVER_RATIO: f32 = PHONE.width / (PHONE.height * COVER_SHARE);
 /// Space between the columns.
-const GAP: f32 = 40.0;
+pub const GAP: f32 = 40.0;
 
 impl Layout {
     /// The columns right of the sidebar's `edge`, under the top bar.
@@ -722,5 +760,13 @@ mod tests {
         let song = queue.remove(1);
         queue.insert(3, song);
         assert_eq!(queue, order(1, 3), "matches Queue::move_song");
+    }
+
+    #[test]
+    fn the_cover_fades_over_its_last_38_percent() {
+        assert_eq!(super::cover_alpha(0.3), 1.0);
+        assert_eq!(super::cover_alpha(0.62), 1.0);
+        assert!((super::cover_alpha(0.81) - 0.5).abs() < 1e-6);
+        assert_eq!(super::cover_alpha(1.0), 0.0);
     }
 }

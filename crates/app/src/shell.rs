@@ -561,8 +561,9 @@ impl App {
 
 /// The sidebar's inner margin on each side.
 const SIDE: f32 = 8.0;
-/// The sidebar panel's corners.
-const PANEL_RADIUS: f32 = 26.0;
+/// The sidebar panel's corners: half its folded width, so folded it is a
+/// capsule. The glass shader does not cap a radius, so it is given whole.
+const PANEL_RADIUS: f32 = theme::SIDEBAR_FOLDED / 2.0;
 /// Covers in the list and the box around each nav glyph, the same folded
 /// or not (Swift `DesignTokens.thumbSmall`). Folded, the panel is this plus
 /// its margins: every icon and cover sits in one column.
@@ -904,8 +905,7 @@ fn row_style(selected: bool, status: button::Status) -> button::Style {
         } else {
             None
         },
-        // Concentric with the panel: its radius less the margin.
-        border: Border::default().rounded(PANEL_RADIUS - SIDE),
+        border: Border::default().rounded(theme::PILL),
         text_color: theme::text(),
         ..button::Style::default()
     }
@@ -932,7 +932,7 @@ fn small_chip<'a>(
                 },
                 alpha,
             ))),
-            border: Border::default().rounded(14),
+            border: Border::default().rounded(theme::PILL),
             text_color: faded(
                 if selected {
                     theme::background()
@@ -961,7 +961,7 @@ fn plus_chip<'a>() -> Element<'a, Message> {
                 } else {
                     theme::hover()
                 })),
-                border: Border::default().rounded(14),
+                border: Border::default().rounded(theme::PILL),
                 ..button::Style::default()
             }),
         "New Playlist".to_owned(),

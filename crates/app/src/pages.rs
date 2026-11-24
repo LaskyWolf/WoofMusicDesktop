@@ -132,7 +132,7 @@ pub fn mood_path<'a>(mood: &MoodItem) -> Option<Element<'a, Message>> {
                     b: theme::accent().b * shade,
                     a: 1.0,
                 })),
-                border: Border::default().rounded(18),
+                border: Border::default().rounded(crate::theme::PILL),
                 text_color: Color::WHITE,
                 ..button::Style::default()
             })
@@ -185,7 +185,7 @@ fn moods<'a>(title: impl text::IntoFragment<'a>, moods: Vec<MoodItem>) -> Elemen
             } else {
                 theme::hover()
             })),
-            border: Border::default().rounded(12),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: theme::text(),
             ..button::Style::default()
         })

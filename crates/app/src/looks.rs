@@ -13,7 +13,7 @@ use iced::{
     Rotation, Size, Subscription, window,
 };
 use trop::networking::models::yt_item::SongItem;
-use trop::settings::settings_store::PlayerBackgroundStyle;
+use trop::settings::settings_store::SettingsStore;
 
 use crate::services::Artwork;
 use crate::{Message, now_playing, theme, ui};
@@ -422,7 +422,7 @@ pub fn fullscreen_cover<'a>(
     angle: f32,
     artwork: Option<&'a Artwork>,
     song: &'a SongItem,
-    style: PlayerBackgroundStyle,
+    prefs: &SettingsStore,
     covers: &'a ui::Covers,
     playing: bool,
     window: Size,
@@ -460,7 +460,7 @@ pub fn fullscreen_cover<'a>(
         ..button::Style::default()
     });
     let layers = stack![
-        now_playing::background(artwork, style, 0.0),
+        now_playing::background(artwork, prefs, 0.0),
         container(cover)
             .width(Length::Fill)
             .height(Length::Fill)

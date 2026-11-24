@@ -584,7 +584,7 @@ impl State {
                 .style(move |_, status| button::Style {
                     background: (status == button::Status::Hovered)
                         .then_some(Background::Color(theme::hover())),
-                    border: Border::default().rounded(10),
+                    border: Border::default().rounded(crate::theme::PILL),
                     text_color: if enabled {
                         theme::text()
                     } else {

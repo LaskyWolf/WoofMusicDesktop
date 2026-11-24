@@ -109,7 +109,7 @@ fn window_button<'a>(icon: &'static [u8], message: Message, close: bool) -> Elem
             };
             button::Style {
                 background: background.map(Background::Color),
-                border: Border::default().rounded(8),
+                border: Border::default().rounded(crate::theme::PILL),
                 text_color: theme::text(),
                 ..button::Style::default()
             }

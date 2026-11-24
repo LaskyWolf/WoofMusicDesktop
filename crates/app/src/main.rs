@@ -3,6 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod backdrop;
+mod bleed;
 mod collections;
 mod comments;
 mod corners;
@@ -591,9 +592,6 @@ pub enum Message {
     Notify(String),
     Shuffle,
     Repeat,
-    Volume(f64),
-    /// The volume slider was let go, or repeat changed: remember them.
-    SaveDefaults,
     Equalizer(equalizer::Msg),
     /// SponsorBlock's segments for a song.
     Segments(String, Vec<Segment>),
@@ -972,13 +970,6 @@ impl App {
                 self.player.queue.is_repeat_on = !self.player.queue.is_repeat_on;
                 self.save_defaults()
             }
-            Message::Volume(volume) => {
-                if let Some(player) = &self.services.player {
-                    player.set_volume(volume);
-                }
-                Task::none()
-            }
-            Message::SaveDefaults => self.save_defaults(),
             Message::Equalizer(msg) => {
                 if !equalizer::update(&mut self.defaults, msg) {
                     return Task::none();
@@ -2722,11 +2713,7 @@ impl App {
             .filter(|_| self.now_playing && morph.is_none());
         let (backdrop, page) = match now_playing {
             Some(song) => (
-                now_playing::background(
-                    self.current_artwork(),
-                    self.settings.prefs.player_background_style,
-                    0.0,
-                ),
+                now_playing::background(self.current_artwork(), &self.settings.prefs, 0.0),
                 theme::dark(|| self.full_player(song, edge)),
             ),
             None => (ui::wash(), self.page()),
@@ -2839,7 +2826,7 @@ impl App {
                 angle,
                 self.current_artwork(),
                 song,
-                self.settings.prefs.player_background_style,
+                &self.settings.prefs,
                 &self.covers,
                 self.player.state == PlayState::Playing,
                 self.window,
@@ -3011,7 +2998,7 @@ impl App {
         let background = container(
             container(now_playing::background(
                 self.current_artwork(),
-                self.settings.prefs.player_background_style,
+                &self.settings.prefs,
                 lerp(PANEL_RADIUS, 0.0),
             ))
             .width(bg.width)
@@ -3024,11 +3011,13 @@ impl App {
         });
         stack![
             background,
+            self.bleed_cover(now_playing::Layout::new(self.window, edge).left, t),
             self.phone(
                 phone,
                 bg,
                 lerp(PANEL_RADIUS, now_playing::COVER_RADIUS),
-                false
+                false,
+                t,
             )
         ]
         .width(Length::Fill)
@@ -3043,7 +3032,8 @@ impl App {
         let window = iced::Rectangle::new(Point::ORIGIN, self.window);
         let right = layout.right;
         stack![
-            self.phone(layout.left, window, now_playing::COVER_RADIUS, false),
+            self.bleed_cover(layout.left, 1.0),
+            self.phone(layout.left, window, now_playing::COVER_RADIUS, false, 1.0),
             container(
                 container(self.player_column(song, right.width))
                     .width(right.width)
@@ -3215,12 +3205,12 @@ impl App {
             return Space::new().into();
         }
         let rect = self.panel_rect();
-        let phone = || self.phone(rect, rect, PANEL_RADIUS, true);
+        let phone = || self.phone(rect, rect, PANEL_RADIUS, true, 0.0);
         if self.player.song().is_some() {
             let background = container(
                 container(now_playing::background(
                     self.current_artwork(),
-                    self.settings.prefs.player_background_style,
+                    &self.settings.prefs,
                     PANEL_RADIUS,
                 ))
                 .width(rect.width)
@@ -3266,6 +3256,9 @@ impl App {
         bg: iced::Rectangle,
         radius: f32,
         opens: bool,
+        // How far this is the full player (1) rather than the panel (0):
+        // the Immersive cover leaves the column for `bleed_cover`.
+        edges: f32,
     ) -> Element<'a, Message> {
         let player = &self.player;
         let song = player.song();
@@ -3273,7 +3266,7 @@ impl App {
         let playing = player.state == PlayState::Playing;
         let u = rect.width / now_playing::PHONE.width;
         let artwork = self.current_artwork();
-        let style = self.settings.prefs.player_background_style;
+        let prefs = &self.settings.prefs;
         let clickable = |content: Element<'a, Message>| opens_player(content, opens && has_song);
 
         // The cover: what the rows under it leave, 58% of a phone-shaped
@@ -3282,8 +3275,10 @@ impl App {
         // The open speed dial takes its room from the cover (Swift).
         let dial = self.speed_dial.map_or(0.0, |dial| dial.amount());
         let shift = speed_dial::ROOM * dial;
-        let below = now_playing::PHONE.height * (1.0 - now_playing::COVER_SHARE) * u;
-        let cover_height = (rect.height - below - shift * u).max(rect.height * 0.3);
+        let cover_height = self.cover_height(rect);
+        // Where the rows sit: Swift's distances above the volume's centre,
+        // which the desktop dropped (the rows kept their places).
+        let bottom = rect.height - 46.0 * u;
         let corners = iced::border::Radius {
             top_left: radius,
             top_right: radius,
@@ -3294,20 +3289,33 @@ impl App {
             match (artwork, song) {
                 // Swift's aspect fill. The artwork comes cut to the cover's
                 // shape, so the corners rounded on the drawn image stay inside.
-                (Some(artwork), _) => iced::widget::image(artwork.cover.clone())
-                    .content_fit(iced::ContentFit::Cover)
-                    .width(rect.width)
-                    .height(cover_height)
-                    // ponytail: iced_wgpu 0.14's image shader reads the radii
-                    // turned half a turn (`rounded_box_sdf`), so the top corners
-                    // are passed as the bottom ones. Swap back if iced fixes it.
-                    .border_radius(iced::border::Radius {
-                        top_left: 0.0,
-                        top_right: 0.0,
-                        bottom_right: radius,
-                        bottom_left: radius,
-                    })
-                    .into(),
+                (Some(artwork), _) => {
+                    let layer = |handle: &iced::widget::image::Handle, opacity: f32| {
+                        iced::widget::image(handle.clone())
+                            .content_fit(iced::ContentFit::Cover)
+                            .width(rect.width)
+                            .height(cover_height)
+                            .opacity(opacity)
+                            // ponytail: iced_wgpu 0.14's image shader reads the
+                            // radii turned half a turn (`rounded_box_sdf`), so
+                            // the top corners are passed as the bottom ones.
+                            // Swap back if iced fixes it.
+                            .border_radius(iced::border::Radius {
+                                top_left: 0.0,
+                                top_right: 0.0,
+                                bottom_right: radius,
+                                bottom_left: radius,
+                            })
+                    };
+                    // In the full player the cover bleeds from the window's
+                    // corner instead (`bleed_cover`); growing there, the
+                    // panel's cover fades out over it.
+                    if edges < 1.0 {
+                        layer(&artwork.cover, 1.0 - edges).into()
+                    } else {
+                        Space::new().into()
+                    }
+                }
                 (None, Some(song)) => container(ui::cover(
                     &self.covers,
                     song.thumbnail_url.as_deref(),
@@ -3340,7 +3348,7 @@ impl App {
         let under = if has_song {
             now_playing::color_at(
                 artwork,
-                style,
+                prefs,
                 ((rect.y + cover_height - bg.y) / bg.height.max(1.0)).clamp(0.0, 1.0),
             )
         } else {
@@ -3351,21 +3359,32 @@ impl App {
             .add_stop(0.97, under);
         // The fade runs 2 px past the image so its last, pixel-snapped row
         // never peeks out. A stack is as big as its first layer.
-        let cover = stack![
+        let mut cover = stack![
             Space::new().width(rect.width).height(cover_height + 2.0),
             image,
-            container(
-                container(Space::new())
-                    .width(rect.width)
-                    .height(cover_height * 0.38 + 2.0)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Gradient(iced::Gradient::Linear(fade))),
-                        ..container::Style::default()
-                    })
-            )
-            .align_bottom(cover_height + 2.0)
         ];
-        let cover = clickable(cover.into());
+        // The artwork fades in its own pixels; the thumbnail that stands in
+        // for it fades into `under`.
+        if artwork.is_none() {
+            cover = cover.push(
+                container(
+                    container(Space::new())
+                        .width(rect.width)
+                        .height(cover_height * 0.38 + 2.0)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Gradient(iced::Gradient::Linear(fade))),
+                            ..container::Style::default()
+                        }),
+                )
+                .align_bottom(cover_height + 2.0),
+            );
+        }
+        let cover = if prefs.player_style == trop::settings::settings_store::PlayerStyle::Card {
+            self.card_cover(rect.width, bottom - (243.0 + shift) * u - 26.0 * u, u)
+        } else {
+            cover.into()
+        };
+        let cover = clickable(cover);
 
         // Title and actions, 32 pt in from the sides.
         let side = 32.0 * u;
@@ -3516,7 +3535,10 @@ impl App {
             };
             button::Style {
                 background: Some(Background::Color(fade(fill))),
-                border: Border::default().rounded(12).width(1).color(fade(edge)),
+                border: Border::default()
+                    .rounded(crate::theme::PILL)
+                    .width(1)
+                    .color(fade(edge)),
                 text_color: fade(theme::text()),
                 ..button::Style::default()
             }
@@ -3570,31 +3592,6 @@ impl App {
         ]
         .align_y(Alignment::Center);
 
-        // The volume, 32 pt in, its speakers 10 pt from the track.
-        let volume = self
-            .services
-            .player
-            .as_ref()
-            .map_or(1.0, |player| player.volume());
-        let dim = |glyph| {
-            ui::icon(glyph, 16.0 * u).style(|_, _| svg::Style {
-                color: Some(theme::secondary()),
-            })
-        };
-        let volume = row![
-            dim(song_menu::icons::SPEAKER),
-            slider(0.0..=1.0, volume, Message::Volume)
-                .on_release(Message::SaveDefaults)
-                .step(0.01)
-                .height(SLIDER)
-                .style(panel_slider_style),
-            dim(song_menu::icons::VOLUME),
-        ]
-        .spacing(10.0 * u)
-        .align_y(Alignment::Center);
-
-        // Rows centred on Swift's distances above the volume's centre.
-        let bottom = rect.height - 46.0 * u;
         let at = |above: f32, height: f32, inset: f32, content: Element<'a, Message>| {
             container(container(content).center_y(height).width(Length::Fill))
                 .padding(Padding {
@@ -3619,7 +3616,6 @@ impl App {
                 0.0,
                 container(transport).center_x(Length::Fill).into()
             ),
-            at(0.0, SLIDER, side, volume.into()),
         ]
         .width(rect.width)
         .height(rect.height);
@@ -3646,6 +3642,79 @@ impl App {
                 left: rect.x,
                 ..Padding::ZERO
             })
+            .into()
+    }
+
+    /// The phone cover's height in `rect`: what the rows under it leave, 58%
+    /// of a phone-shaped rect; the open speed dial takes its room from it.
+    fn cover_height(&self, rect: iced::Rectangle) -> f32 {
+        let u = rect.width / now_playing::PHONE.width;
+        let shift = speed_dial::ROOM * self.speed_dial.map_or(0.0, |dial| dial.amount());
+        let below = now_playing::PHONE.height * (1.0 - now_playing::COVER_SHARE) * u;
+        (rect.height - below - shift * u).max(rect.height * 0.3)
+    }
+
+    /// The full player's Immersive cover, Swift's landscape one: from the
+    /// window's top left corner, under the sidebar and the top bar, to the
+    /// cards' start plus a gap, and 15% past where the column's cover ends,
+    /// so the title sits on its last, faint part. `left` is the full
+    /// player's column; `opacity` fades it in while the bar grows.
+    fn bleed_cover(&self, left: iced::Rectangle, opacity: f32) -> Element<'_, Message> {
+        match self.current_artwork() {
+            Some(artwork)
+                if self.settings.prefs.player_style
+                    == trop::settings::settings_store::PlayerStyle::Immersive =>
+            {
+                bleed::cover(
+                    &artwork.image,
+                    Size::new(
+                        left.x + left.width + 2.0 * now_playing::GAP,
+                        left.y + self.cover_height(left) * 1.15,
+                    ),
+                    opacity,
+                )
+            }
+            _ => Space::new().into(),
+        }
+    }
+
+    /// Swift's Card cover: a square 32 pt in from the sides, rounded 16 pt,
+    /// with a shadow, centred in the `height` above the title, 12 pt in from
+    /// its top and bottom.
+    fn card_cover<'a>(&'a self, width: f32, height: f32, u: f32) -> Element<'a, Message> {
+        let side = (width - 64.0 * u).min(height - 24.0 * u).max(0.0);
+        let radius = 16.0 * u;
+        let cover: Element<'a, Message> =
+            match (self.current_artwork(), self.player.song()) {
+                (Some(artwork), _) => iced::widget::image(artwork.image.clone())
+                    .width(side)
+                    .height(side)
+                    .border_radius(radius)
+                    .into(),
+                (None, Some(song)) => {
+                    ui::cover(&self.covers, song.thumbnail_url.as_deref(), side, radius)
+                }
+                (None, None) => container(ui::icon(song_menu::icons::NOTE, 56.0 * u).style(
+                    |_, _| svg::Style {
+                        color: Some(theme::secondary()),
+                    },
+                ))
+                .center(side)
+                .into(),
+            };
+        let square = container(cover).style(move |_| container::Style {
+            background: Some(Background::Color(theme::pressed())),
+            border: Border::default().rounded(radius),
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: iced::Vector::new(0.0, 12.0 * u),
+                blur_radius: 24.0 * u,
+            },
+            ..container::Style::default()
+        });
+        container(square)
+            .center_x(width)
+            .center_y(height.max(0.0))
             .into()
     }
 
