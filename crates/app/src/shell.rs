@@ -68,20 +68,21 @@ impl App {
         let fold = ((theme::SIDEBAR_WIDTH - panel)
             / (theme::SIDEBAR_WIDTH - theme::SIDEBAR_FOLDED))
             .clamp(0.0, 1.0);
-        // A circle in the icons' column; folded, as wide as the bar inside
-        // its margins, so it rounds with the bar's top.
-        let toggle = container(round_button(
+        // A capsule across the bar with its label; folded, a circle as wide
+        // as the bar inside its margins, rounding with the bar's top.
+        let toggle = bar_button(
             icons::SIDEBAR,
-            18.0 + 4.0 * fold,
-            ROW_ART + (TOGGLE_FOLDED - ROW_ART) * fold,
+            20.0,
+            TOGGLE,
+            0.0,
             if self.defaults.sidebar_folded {
                 "Expand"
             } else {
                 "Collapse"
             },
+            fold,
             Message::FoldSidebar,
-        ))
-        .padding(Padding::ZERO.left(ROW_INSET * (1.0 - fold)));
+        );
         let content = column![
             toggle,
             Space::new().height(8),
@@ -199,52 +200,52 @@ impl App {
             head = head.push(card);
         }
         head = head.push(Space::new().height(10));
+        // The same capsule as the toggle's, a cover's height: folded, a
+        // circle under the cards.
+        head = head.push(bar_button(
+            crate::playlist_edit::icons::PLUS,
+            18.0,
+            ROW_ART,
+            ROW_INSET,
+            "New Playlist",
+            fold,
+            Message::PlaylistEdit(crate::playlist_edit::Msg::NewPlaylist),
+        ));
         // Only the kinds the library has: an empty filter shows nothing.
         // Laid out at the open width and cut by the panel, so they don't
-        // rewrap while the sidebar slides. A fourth kind wraps under the
-        // others: four chips don't fit beside the "+".
-        let chips: Element<'_, Message> = if fold < 1.0 {
-            let chips = row(LibraryFilter::ALL
-                .into_iter()
-                .filter(|(chip, _)| !items_of(library, *chip).is_empty())
-                .map(|(chip, label)| {
-                    small_chip(
-                        label,
-                        self.library_filter == Some(chip),
-                        fade(fold),
-                        Message::LibraryFilter(chip),
-                    )
-                }))
-            .spacing(6)
-            .wrap()
-            .vertical_spacing(6);
-            scrollable(container(chips).width(CHIPS))
+        // rewrap while the sidebar slides; their row closes as it folds.
+        let kinds: Vec<_> = LibraryFilter::ALL
+            .into_iter()
+            .filter(|(chip, _)| !items_of(library, *chip).is_empty())
+            .collect();
+        if !kinds.is_empty() && fold < 1.0 {
+            let chips = row(kinds.into_iter().map(|(chip, label)| {
+                small_chip(
+                    label,
+                    self.library_filter == Some(chip),
+                    fade(fold),
+                    Message::LibraryFilter(chip),
+                )
+            }))
+            .spacing(6);
+            let chips = scrollable(container(chips).width(CHIPS))
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::hidden(),
                 ))
-                .width(Length::Fill)
-                .into()
-        } else {
-            Space::new().width(Length::Fill).into()
-        };
-        // Folded, the "+" grows to a circle like the toggle's, centred
-        // under the cards.
-        let plus = round_button(
-            crate::playlist_edit::icons::PLUS,
-            16.0,
-            PLUS + (ROW_ART - PLUS) * fold,
-            "New Playlist",
-            Message::PlaylistEdit(crate::playlist_edit::Msg::NewPlaylist),
-        );
-        let line = row![chips, plus]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .padding(Padding {
-                left: SIDE,
-                right: SIDE + (ROW_INSET - SIDE) * fold,
-                ..Padding::ZERO
-            });
-        head.push(line).push(Space::new().height(10)).into()
+                .width(Length::Fill);
+            head = head.push(
+                container(chips)
+                    .padding(Padding {
+                        top: 10.0,
+                        left: SIDE,
+                        right: SIDE,
+                        ..Padding::ZERO
+                    })
+                    .height((10.0 + CHIP_ROW) * (1.0 - fold))
+                    .clip(true),
+            );
+        }
+        head.push(Space::new().height(10)).into()
     }
 
     /// The saved playlists, albums, artists and podcasts, scrolling. A guest
@@ -645,12 +646,12 @@ const TAB_WIDTH: f32 = 108.0;
 const TAB_HEIGHT: f32 = 34.0;
 const TAB_PAD: f32 = 3.0;
 const TABS_GLASS: u64 = 19;
-/// The sidebar toggle's side folded: the bar's inside.
-const TOGGLE_FOLDED: f32 = theme::SIDEBAR_FOLDED - 2.0 * SIDE;
-/// The New Playlist button's side open; folded it is `ROW_ART`.
-const PLUS: f32 = 26.0;
-/// Room for the filter chips beside it in the open sidebar.
-const CHIPS: f32 = theme::SIDEBAR_WIDTH - 4.0 * SIDE - PLUS - 6.0;
+/// The sidebar toggle's height: folded, a circle as wide as the bar's inside.
+const TOGGLE: f32 = theme::SIDEBAR_FOLDED - 2.0 * SIDE;
+/// The library filter chips' row.
+const CHIP_ROW: f32 = 26.0;
+/// Room for the filter chips in the open sidebar.
+const CHIPS: f32 = theme::SIDEBAR_WIDTH - 4.0 * SIDE;
 
 /// The ring around a selected (or hovered) shortcut card or library cover.
 const RING: f32 = 2.0;
@@ -1022,32 +1023,50 @@ fn small_chip<'a>(
 }
 
 /// The sidebar's New Playlist button, as tall as a filter chip.
-/// A round glyph button of the sidebar, `side` across, with a faint fill so
-/// it reads as a button among the cards.
-fn round_button<'a>(
+/// A sidebar button: a capsule across the bar, `height` tall and `inset`
+/// in from each side, with its glyph in a square at the left and its label
+/// beside it. As the bar folds the capsule narrows to that square, a
+/// circle; the label fades first and becomes the tooltip.
+fn bar_button<'a>(
     glyph: &'static [u8],
     size: f32,
-    side: f32,
-    label: &str,
+    height: f32,
+    inset: f32,
+    label: &'a str,
+    fold: f32,
     message: Message,
 ) -> Element<'a, Message> {
-    crate::downloads::hint(
-        button(container(ui::icon(glyph, size)).center(side))
-            .padding(0)
-            .on_press(message)
-            .style(|_, status| button::Style {
-                background: Some(Background::Color(
-                    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                        theme::pressed()
-                    } else {
-                        theme::hover()
-                    },
-                )),
-                border: Border::default().rounded(theme::PILL),
-                ..button::Style::default()
-            }),
-        label.to_owned(),
-    )
+    let content = row![
+        container(ui::icon(glyph, size)).center(height),
+        text(label)
+            .size(15)
+            .font(theme::weight(Weight::Medium))
+            .color(faded(theme::text(), fade(fold)))
+            .wrapping(text::Wrapping::None),
+    ]
+    .align_y(Alignment::Center);
+    let item = button(container(content).clip(true))
+        .padding(0)
+        .width(Length::Fill)
+        .height(height)
+        .on_press(message)
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(
+                if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    theme::pressed()
+                } else {
+                    theme::hover()
+                },
+            )),
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        });
+    let item = container(item).padding([0.0, inset]);
+    if fold >= 1.0 {
+        crate::downloads::hint(item, label.to_owned())
+    } else {
+        item.into()
+    }
 }
 
 /// A round glyph button with a tooltip.
