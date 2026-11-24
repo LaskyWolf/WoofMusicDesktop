@@ -1551,7 +1551,7 @@ fn pill(_: &iced::Theme, status: button::Status) -> button::Style {
             button::Status::Hovered => theme::pressed(),
             _ => theme::hover(),
         })),
-        border: Border::default().rounded(18),
+        border: Border::default().rounded(crate::theme::PILL),
         text_color: if status == button::Status::Disabled {
             theme::secondary()
         } else {
@@ -1572,7 +1572,7 @@ fn small_button<'a>(label: &'a str, message: Message, strong: bool) -> Element<'
                 (false, button::Status::Hovered) => theme::pressed(),
                 (false, _) => theme::hover(),
             })),
-            border: Border::default().rounded(14),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: if strong {
                 theme::background()
             } else {

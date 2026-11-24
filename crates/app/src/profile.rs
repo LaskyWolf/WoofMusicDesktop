@@ -882,7 +882,7 @@ impl Story {
                     0.16
                 },
             ))),
-            border: Border::default().rounded(26),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: Color::WHITE,
             ..button::Style::default()
         });
@@ -902,7 +902,7 @@ impl Story {
             } else {
                 Color::WHITE
             })),
-            border: Border::default().rounded(26),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: Color::BLACK,
             ..button::Style::default()
         });
@@ -1701,7 +1701,7 @@ fn chrome_button<'a>(icon: &'static [u8], _label: &str, message: Message) -> Ele
                     0.12
                 },
             ))),
-            border: Border::default().rounded(14),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
         .into()

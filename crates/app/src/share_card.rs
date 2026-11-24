@@ -689,7 +689,7 @@ fn chip<'a>(label: String, selected: bool, message: Message) -> Element<'a, Mess
                 (false, button::Status::Hovered) => theme::pressed(),
                 (false, _) => theme::hover(),
             })),
-            border: Border::default().rounded(16),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: if selected {
                 theme::background()
             } else {
@@ -707,7 +707,7 @@ fn round_button(_: &iced::Theme, status: button::Status) -> button::Style {
         } else {
             theme::hover()
         })),
-        border: Border::default().rounded(17),
+        border: Border::default().rounded(crate::theme::PILL),
         text_color: theme::text(),
         ..button::Style::default()
     }

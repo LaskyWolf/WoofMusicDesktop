@@ -124,7 +124,7 @@ pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
             } else {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.1)
             })),
-            border: Border::default().rounded(12.0 * u),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: theme::text(),
             ..button::Style::default()
         })

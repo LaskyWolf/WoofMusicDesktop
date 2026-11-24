@@ -7,24 +7,35 @@ use iced::advanced::image::{Handle, Id};
 use iced::widget::shader::{self, Viewport};
 use iced::{Element, Rectangle, mouse, wgpu};
 
-/// `artwork` (an RGBA handle) filling `size`, `opacity` over all of it.
+/// `artwork` (an RGBA handle) filling `rect` of the layer it is in. `side`
+/// is how much its right edge fades (0 to 1), `radius` its top corners.
 pub fn cover<'a, Message: 'a>(
     artwork: &Handle,
-    size: iced::Size,
-    opacity: f32,
+    rect: Rectangle,
+    side: f32,
+    radius: f32,
 ) -> Element<'a, Message> {
-    iced::widget::shader(Bleed {
+    let shader = iced::widget::shader(Bleed {
         artwork: artwork.clone(),
-        opacity,
+        side,
+        radius,
     })
-    .width(size.width)
-    .height(size.height)
-    .into()
+    .width(rect.width)
+    .height(rect.height);
+    iced::widget::container(shader)
+        .padding(iced::Padding {
+            top: rect.y,
+            left: rect.x,
+            ..iced::Padding::ZERO
+        })
+        .into()
 }
 
+#[derive(Clone, Debug)]
 struct Bleed {
     artwork: Handle,
-    opacity: f32,
+    side: f32,
+    radius: f32,
 }
 
 impl<Message> shader::Program<Message> for Bleed {
@@ -32,18 +43,12 @@ impl<Message> shader::Program<Message> for Bleed {
     type Primitive = Primitive;
 
     fn draw(&self, _: &(), _: mouse::Cursor, _: Rectangle) -> Primitive {
-        Primitive {
-            artwork: self.artwork.clone(),
-            opacity: self.opacity,
-        }
+        Primitive(self.clone())
     }
 }
 
 #[derive(Debug)]
-pub struct Primitive {
-    artwork: Handle,
-    opacity: f32,
-}
+pub struct Primitive(Bleed);
 
 pub struct Pipeline {
     pipeline: wgpu::RenderPipeline,
@@ -131,7 +136,7 @@ impl shader::Pipeline for Pipeline {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bleed"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -162,7 +167,7 @@ impl shader::Primitive for Primitive {
             width,
             height,
             pixels,
-        } = &self.artwork
+        } = &self.0.artwork
         else {
             return;
         };
@@ -222,15 +227,20 @@ impl shader::Primitive for Primitive {
             });
             pipeline.texture = Some((*id, bind_group));
         }
-        let rect = *bounds * viewport.scale_factor();
-        let values: [f32; 8] = [
+        let scale = viewport.scale_factor();
+        let rect = *bounds * scale;
+        let values: [f32; 12] = [
             rect.x,
             rect.y,
             rect.width,
             rect.height,
             *width as f32,
             *height as f32,
-            self.opacity,
+            1.0,
+            0.0,
+            self.0.side,
+            self.0.radius * scale,
+            0.0,
             0.0,
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();

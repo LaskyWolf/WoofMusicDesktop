@@ -355,7 +355,7 @@ impl State {
                         .style(|_, status| button::Style {
                             background: (status == button::Status::Hovered)
                                 .then_some(Background::Color(theme::hover())),
-                            border: Border::default().rounded(10),
+                            border: Border::default().rounded(crate::theme::PILL),
                             ..button::Style::default()
                         }),
                 ]
@@ -452,7 +452,7 @@ impl State {
             .style(|_, status| button::Style {
                 background: (status == button::Status::Hovered)
                     .then_some(Background::Color(theme::hover())),
-                border: Border::default().rounded(10),
+                border: Border::default().rounded(crate::theme::PILL),
                 text_color: theme::text(),
                 ..button::Style::default()
             });

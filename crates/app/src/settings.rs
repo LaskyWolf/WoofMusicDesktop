@@ -70,8 +70,11 @@ impl Tab {
 pub const FACE: f32 = 48.0;
 
 /// Who is signed in, as the badge shows it.
+#[derive(Clone, Copy)]
 pub struct Account<'a> {
-    pub photo: Option<Element<'a, crate::Message>>,
+    pub covers: &'a crate::ui::Covers,
+    /// The photo's URL.
+    pub photo: Option<&'a str>,
     pub name: &'a str,
     pub signed_in: bool,
 }
@@ -79,7 +82,20 @@ pub struct Account<'a> {
 /// Swift `SettingsView`: the account, opening the profile, then the
 /// categories in Swift's sections. Diagnostics, behind a long press in
 /// Swift, is a row of its own here.
+/// The account card takes the height the list leaves on a tall window.
 pub fn home(account: Account<'_>) -> Element<'_, crate::Message> {
+    iced::widget::responsive(move |area| {
+        let padding = ui::CONTENT_PADDING;
+        let room = area.height - padding.top - padding.bottom;
+        let page = container(list(account).max_width(720).height(Length::Fill))
+            .center_x(Length::Fill)
+            .height(Length::Fill);
+        ui::scroll_page(vec![crate::at_least::at_least(room, page)])
+    })
+    .into()
+}
+
+fn list(account: Account<'_>) -> iced::widget::Column<'_, crate::Message> {
     let row = |icon, tab: Tab| {
         nav_row(
             icon,
@@ -114,47 +130,89 @@ pub fn home(account: Account<'_>) -> Element<'_, crate::Message> {
             container(text(header).size(13).color(theme::secondary()))
                 .padding(Padding::ZERO.left(18).bottom(8))
         });
-        column![].push(header).push(group(rows)).into()
+        column![].push(header).push(group(rows))
     });
-    let list = iced::widget::Column::with_children(list).spacing(24);
-    let page = column![list].max_width(720);
-    ui::scroll_page(vec![container(page).center_x(Length::Fill).into()])
+    // The account's section first: it fills.
+    iced::widget::Column::with_children(list.enumerate().map(|(index, section)| {
+        if index == 0 {
+            section.height(Length::Fill).into()
+        } else {
+            section.into()
+        }
+    }))
+    .spacing(24)
 }
 
 /// The photo, the name and what the account is: opens the profile.
 fn account_row(account: Account<'_>) -> Element<'_, crate::Message> {
-    let face = account.photo.unwrap_or_else(|| {
-        container(ui::icon(crate::shell::icons::PERSON, 24.0))
-            .center(FACE)
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::pressed())),
-                border: Border::default().rounded(FACE / 2.0),
-                ..container::Style::default()
-            })
-            .into()
-    });
+    const TALL: f32 = 200.0;
+    const BIG_FACE: f32 = 96.0;
+    let face = move |size: f32| -> Element<'_, crate::Message> {
+        match account.photo {
+            Some(url) => ui::cover(account.covers, Some(url), size, size / 2.0),
+            None => container(ui::icon(crate::shell::icons::PERSON, size / 2.0))
+                .center(size)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(theme::pressed())),
+                    border: Border::default().rounded(size / 2.0),
+                    ..container::Style::default()
+                })
+                .into(),
+        }
+    };
     let (name, what) = if account.signed_in {
         (account.name, "YouTube Music")
     } else {
         ("Not Signed In", "Sign in to sync your library")
     };
-    let words = column![
-        text(name)
-            .size(17)
-            .font(theme::weight(Weight::Semibold))
-            .wrapping(text::Wrapping::None),
-        text(what)
-            .size(14)
-            .color(theme::secondary())
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(2)
-    .width(Length::Fill);
-    let content = row![face, words, chevron()]
-        .spacing(14)
-        .padding([10, 18])
-        .align_y(Alignment::Center);
-    row_button(content, crate::Message::Navigate(Route::Profile))
+    // The same row at any height, on the left; given `TALL` px or more, the
+    // photo and the words grow with it.
+    let card = iced::widget::responsive(move |size| -> Element<'_, crate::Message> {
+        // Measured first with no height to give (`at_least`): the small row.
+        let tall = size.height.is_finite() && size.height >= TALL;
+        let (photo, title, subtitle) = if tall {
+            (BIG_FACE, 22.0, 15.0)
+        } else {
+            (FACE, 17.0, 14.0)
+        };
+        let words = column![
+            text(name)
+                .size(title)
+                .font(theme::weight(if tall {
+                    Weight::Bold
+                } else {
+                    Weight::Semibold
+                }))
+                .wrapping(text::Wrapping::None),
+            text(what)
+                .size(subtitle)
+                .color(theme::secondary())
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(if tall { 4 } else { 2 })
+        .width(Length::Fill);
+        container(
+            row![face(photo), words, chevron()]
+                .spacing(if tall { 20 } else { 14 })
+                .padding([10, 18])
+                .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill)
+        .into()
+    });
+    button(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(0)
+        .on_press(crate::Message::Navigate(Route::Profile))
+        .style(|_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then_some(Background::Color(theme::hover())),
+            border: Border::default().rounded(GROUP_RADIUS),
+            text_color: theme::text(),
+            ..button::Style::default()
+        })
+        .into()
 }
 
 /// A category: its glyph in the accent, its name and a chevron
@@ -632,13 +690,14 @@ impl State {
                 .on_press(self.set(|p| p.accent_name = name.to_owned()))
                 .style(move |_, status| button::Style {
                     background: Some(Background::Color(color)),
-                    border: Border::default().rounded(17).width(2).color(
-                        if status == button::Status::Hovered {
+                    border: Border::default()
+                        .rounded(crate::theme::PILL)
+                        .width(2)
+                        .color(if status == button::Status::Hovered {
                             theme::text()
                         } else {
                             Color::TRANSPARENT
-                        },
-                    ),
+                        }),
                     ..button::Style::default()
                 })
                 .into()

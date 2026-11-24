@@ -561,7 +561,7 @@ impl Comments {
                     button::Status::Hovered => theme::pressed(),
                     _ => theme::hover(),
                 })),
-                border: Border::default().rounded(18),
+                border: Border::default().rounded(crate::theme::PILL),
                 ..button::Style::default()
             });
         row![field, send]
@@ -790,7 +790,7 @@ fn chip<'a>(label: &'a str, selected: bool, on_press: Message) -> Element<'a, Me
             } else {
                 theme::text()
             },
-            border: Border::default().rounded(14),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
         .into()
@@ -803,7 +803,7 @@ fn icon_button<'a>(glyph: &'static [u8], size: f32, on_press: Message) -> Elemen
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
                 .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(20),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
         .into()
@@ -826,7 +826,7 @@ fn ghost(_: &iced::Theme, status: button::Status) -> button::Style {
     button::Style {
         background: (status == button::Status::Hovered)
             .then_some(Background::Color(theme::hover())),
-        border: Border::default().rounded(8),
+        border: Border::default().rounded(crate::theme::PILL),
         ..button::Style::default()
     }
 }

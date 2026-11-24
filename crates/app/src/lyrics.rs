@@ -545,7 +545,7 @@ impl State {
             .style(move |_, status| button::Style {
                 background: (self.menu_open || status == button::Status::Hovered)
                     .then_some(Background::Color(theme::pressed())),
-                border: Border::default().rounded(20),
+                border: Border::default().rounded(crate::theme::PILL),
                 ..button::Style::default()
             });
         let mut layers = stack![column![row![Space::new().width(Length::Fill), more], lines]];
@@ -755,7 +755,7 @@ fn sheet_button<'a>(label: &'a str, message: Option<Message>, strong: bool) -> E
             (_, button::Status::Hovered) => theme::pressed(),
             _ => theme::hover(),
         })),
-        border: Border::default().rounded(16),
+        border: Border::default().rounded(crate::theme::PILL),
         text_color: match (strong && enabled, enabled) {
             (true, _) => theme::background(),
             (_, true) => theme::text(),
@@ -1130,7 +1130,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
                 .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(10),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
         .into()

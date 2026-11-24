@@ -2,6 +2,7 @@
 // No console window behind the app on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod at_least;
 mod backdrop;
 mod bleed;
 mod collections;
@@ -1582,11 +1583,16 @@ impl App {
                     && self.stack.len() > 1
                     && matches!(
                         self.route(),
-                        Route::Profile | Route::History | Route::Activity
+                        Route::Profile
+                            | Route::History
+                            | Route::Activity
+                            | Route::Settings
+                            | Route::SettingsTab(_)
                     )
                 {
-                    // The account row's pages open over the page they came
-                    // from; Escape returns there.
+                    // The account row's pages and Settings open over the page
+                    // they came from; Escape returns there, a settings tab to
+                    // Settings.
                     self.update(Message::Back)
                 } else {
                     self.close_now_playing()
@@ -1793,6 +1799,13 @@ impl App {
     }
 
     fn morph(&self) -> Option<f32> {
+        // Dev aid: WOOF_MORPH=0.4 holds the bar that far grown into the player.
+        if let Some(t) = std::env::var("WOOF_MORPH")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            return Some(t);
+        }
         let progress = self.morph?.elapsed().as_secs_f32() / MORPH.as_secs_f32();
         (progress < 1.0).then(|| {
             let eased = 1.0 - (1.0 - progress).powi(3);
@@ -2799,7 +2812,8 @@ impl App {
             layers = layers.push(theme::dark(|| self.morph_layer(t, edge)));
         }
         // Over the player the top bar stays dark, as the player does.
-        let top_bar = || self.top_bar(self.back_label(now_playing.is_some()));
+        // The player's way back shows while the bar grows into it too.
+        let top_bar = || self.top_bar(self.back_label(now_playing.is_some() || morph.is_some()));
         layers = layers
             .push(if now_playing.is_some() {
                 theme::dark(top_bar)
@@ -3009,15 +3023,25 @@ impl App {
             left: bg.x,
             ..Padding::ZERO
         });
+        // The cover grows out of the panel's into the full player's.
+        let full = now_playing::Layout::new(self.window, edge).left;
+        let from = iced::Rectangle::new(
+            panel.position(),
+            Size::new(panel.width, self.cover_height(panel)),
+        );
         stack![
             background,
-            self.bleed_cover(now_playing::Layout::new(self.window, edge).left, t),
+            self.bleed_cover(
+                rect(from, self.bleed_rect(full)),
+                t,
+                lerp(PANEL_RADIUS, 0.0)
+            ),
             self.phone(
                 phone,
                 bg,
                 lerp(PANEL_RADIUS, now_playing::COVER_RADIUS),
                 false,
-                t,
+                true,
             )
         ]
         .width(Length::Fill)
@@ -3032,8 +3056,8 @@ impl App {
         let window = iced::Rectangle::new(Point::ORIGIN, self.window);
         let right = layout.right;
         stack![
-            self.bleed_cover(layout.left, 1.0),
-            self.phone(layout.left, window, now_playing::COVER_RADIUS, false, 1.0),
+            self.bleed_cover(self.bleed_rect(layout.left), 1.0, 0.0),
+            self.phone(layout.left, window, now_playing::COVER_RADIUS, false, true),
             container(
                 container(self.player_column(song, right.width))
                     .width(right.width)
@@ -3205,7 +3229,7 @@ impl App {
             return Space::new().into();
         }
         let rect = self.panel_rect();
-        let phone = || self.phone(rect, rect, PANEL_RADIUS, true, 0.0);
+        let phone = || self.phone(rect, rect, PANEL_RADIUS, true, false);
         if self.player.song().is_some() {
             let background = container(
                 container(now_playing::background(
@@ -3256,9 +3280,9 @@ impl App {
         bg: iced::Rectangle,
         radius: f32,
         opens: bool,
-        // How far this is the full player (1) rather than the panel (0):
-        // the Immersive cover leaves the column for `bleed_cover`.
-        edges: f32,
+        // The full player or the bar growing into it: the Immersive cover
+        // leaves the column for `bleed_cover`.
+        bleeds: bool,
     ) -> Element<'a, Message> {
         let player = &self.player;
         let song = player.song();
@@ -3290,12 +3314,11 @@ impl App {
                 // Swift's aspect fill. The artwork comes cut to the cover's
                 // shape, so the corners rounded on the drawn image stay inside.
                 (Some(artwork), _) => {
-                    let layer = |handle: &iced::widget::image::Handle, opacity: f32| {
+                    let layer = |handle: &iced::widget::image::Handle| {
                         iced::widget::image(handle.clone())
                             .content_fit(iced::ContentFit::Cover)
                             .width(rect.width)
                             .height(cover_height)
-                            .opacity(opacity)
                             // ponytail: iced_wgpu 0.14's image shader reads the
                             // radii turned half a turn (`rounded_box_sdf`), so
                             // the top corners are passed as the bottom ones.
@@ -3308,12 +3331,11 @@ impl App {
                             })
                     };
                     // In the full player the cover bleeds from the window's
-                    // corner instead (`bleed_cover`); growing there, the
-                    // panel's cover fades out over it.
-                    if edges < 1.0 {
-                        layer(&artwork.cover, 1.0 - edges).into()
-                    } else {
+                    // corner instead (`bleed_cover`).
+                    if bleeds {
                         Space::new().into()
+                    } else {
+                        layer(&artwork.cover).into()
                     }
                 }
                 (None, Some(song)) => container(ui::cover(
@@ -3654,25 +3676,30 @@ impl App {
         (rect.height - below - shift * u).max(rect.height * 0.3)
     }
 
-    /// The full player's Immersive cover, Swift's landscape one: from the
-    /// window's top left corner, under the sidebar and the top bar, to the
-    /// cards' start plus a gap, and 15% past where the column's cover ends,
-    /// so the title sits on its last, faint part. `left` is the full
-    /// player's column; `opacity` fades it in while the bar grows.
-    fn bleed_cover(&self, left: iced::Rectangle, opacity: f32) -> Element<'_, Message> {
+    /// Where the full player's Immersive cover lies, Swift's landscape one:
+    /// from the window's top left corner, under the sidebar and the top bar,
+    /// to the cards' start plus a gap, and 15% past where the column's cover
+    /// ends, so the title sits on its last, faint part. `left` is the full
+    /// player's column.
+    fn bleed_rect(&self, left: iced::Rectangle) -> iced::Rectangle {
+        iced::Rectangle::new(
+            Point::ORIGIN,
+            Size::new(
+                left.x + left.width + 2.0 * now_playing::GAP,
+                left.y + self.cover_height(left) * 1.15,
+            ),
+        )
+    }
+
+    /// The Immersive cover over `rect`, its right edge fading by `side`
+    /// (0 to 1), its top corners rounded by `radius`.
+    fn bleed_cover(&self, rect: iced::Rectangle, side: f32, radius: f32) -> Element<'_, Message> {
         match self.current_artwork() {
             Some(artwork)
                 if self.settings.prefs.player_style
                     == trop::settings::settings_store::PlayerStyle::Immersive =>
             {
-                bleed::cover(
-                    &artwork.image,
-                    Size::new(
-                        left.x + left.width + 2.0 * now_playing::GAP,
-                        left.y + self.cover_height(left) * 1.15,
-                    ),
-                    opacity,
-                )
+                bleed::cover(&artwork.image, rect, side, radius)
             }
             _ => Space::new().into(),
         }
@@ -3743,7 +3770,7 @@ impl App {
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
                 .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(20),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
         .into()
@@ -4100,7 +4127,7 @@ fn transport_content<'a>(
         .style(|_, status| button::Style {
             background: (status == button::Status::Hovered)
                 .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(22),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
 }
@@ -4341,6 +4368,20 @@ mod tests {
         let _ = app.update(Message::Dismiss);
         assert_eq!(*app.route(), Route::Explore);
         // On a page of its own, Escape stays.
+        let _ = app.update(Message::Dismiss);
+        assert_eq!(*app.route(), Route::Explore);
+    }
+
+    #[test]
+    fn escape_in_settings_steps_back_a_page_at_a_time() {
+        let mut app = app();
+        let _ = app.update(Message::Tab(Route::Explore));
+        let _ = app.update(Message::Navigate(Route::Settings));
+        let _ = app.update(Message::Navigate(Route::SettingsTab(
+            settings::Tab::named("appearance").expect("a tab"),
+        )));
+        let _ = app.update(Message::Dismiss);
+        assert_eq!(*app.route(), Route::Settings);
         let _ = app.update(Message::Dismiss);
         assert_eq!(*app.route(), Route::Explore);
     }

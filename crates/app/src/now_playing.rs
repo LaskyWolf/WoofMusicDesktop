@@ -289,7 +289,7 @@ pub fn panel_header<'a>(
             .style(|_, status| button::Style {
                 background: (status == button::Status::Hovered)
                     .then_some(Background::Color(theme::hover())),
-                border: Border::default().rounded(16),
+                border: Border::default().rounded(crate::theme::PILL),
                 ..button::Style::default()
             }),
     )

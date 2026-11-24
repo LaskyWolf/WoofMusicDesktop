@@ -917,7 +917,7 @@ pub(crate) fn pill<'a>(
                 (false, button::Status::Hovered) => theme::pressed(),
                 _ => theme::hover(),
             })),
-            border: Border::default().rounded(18),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: match (selected, enabled) {
                 (true, _) => theme::background(),
                 (false, true) => theme::text(),
@@ -938,7 +938,7 @@ pub(crate) fn danger_button<'a>(label: &'a str, message: Message) -> Element<'a,
             } else {
                 theme::CLOSE
             })),
-            border: Border::default().rounded(18),
+            border: Border::default().rounded(crate::theme::PILL),
             text_color: theme::text(),
             ..button::Style::default()
         })
@@ -958,7 +958,7 @@ fn round_button<'a>(
             .style(|_, status| button::Style {
                 background: (status == button::Status::Hovered)
                     .then_some(Background::Color(theme::hover())),
-                border: Border::default().rounded(16),
+                border: Border::default().rounded(crate::theme::PILL),
                 ..button::Style::default()
             }),
         container(text(label).size(12))

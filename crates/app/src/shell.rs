@@ -487,10 +487,10 @@ impl App {
 
     /// The account, for the top of Settings.
     pub(crate) fn account(&self) -> crate::settings::Account<'_> {
-        const FACE: f32 = crate::settings::FACE;
         let (photo, name) = self.who();
         crate::settings::Account {
-            photo: photo.map(|url| ui::cover(&self.covers, Some(url), FACE, FACE / 2.0)),
+            covers: &self.covers,
+            photo,
             name,
             signed_in: matches!(self.session, Session::SignedIn(_)),
         }
@@ -622,8 +622,20 @@ fn nav_item<'a>(
     let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
     // The gap is the label's padding, not row spacing: a row takes its
     // spacing off the top, which folded would squeeze the glyph's box.
+    // Folded, the highlight is a circle around the glyph; open, a pill
+    // around the row. They crossfade while the sidebar folds.
+    let circle = move |alpha: f32| {
+        move |_: &iced::Theme| container::Style {
+            background: (alpha > 0.0).then(|| Background::Color(faded(theme::pressed(), alpha))),
+            border: Border::default().rounded(theme::PILL),
+            ..container::Style::default()
+        }
+    };
+    let selected_circle = if selected { fold } else { 0.0 };
     let content = row![
-        container(glyph).center_x(ROW_ART),
+        container(glyph)
+            .center(ROW_ART)
+            .style(circle(selected_circle)),
         container(
             text(label)
                 .size(15)
@@ -634,11 +646,19 @@ fn nav_item<'a>(
         .padding(Padding::ZERO.left(12.0)),
     ]
     .align_y(Alignment::Center);
-    let item = button(container(content).clip(true))
-        .padding([8.0, ROW_INSET])
+    let hover_circle = container(Space::new().width(ROW_ART).height(ROW_ART)).style(circle(fold));
+    let content = iced::widget::hover(container(content).clip(true), hover_circle);
+    let item = button(content)
+        .padding([0.0, ROW_INSET])
         .width(Length::Fill)
         .on_press(message)
-        .style(move |_, status| row_style(selected, status));
+        .style(move |_, status| {
+            let mut style = row_style(selected, status);
+            if let Some(Background::Color(wash)) = &mut style.background {
+                wash.a *= 1.0 - fold;
+            }
+            style
+        });
     if fold >= 1.0 {
         crate::downloads::hint(item, label.to_owned())
     } else {
@@ -667,8 +687,6 @@ fn shortcut_card<'a>(
     selected: bool,
     message: Message,
 ) -> Element<'a, Message> {
-    // Rounder open; folded, a 40 px square rounded as an app icon is.
-    let radius = 16.0 - 6.0 * fold;
     // The hover and selected ring sits in the button's padding: a button
     // draws its border under its content, which here is opaque.
     const HEIGHT: f32 = 58.0;
@@ -683,6 +701,8 @@ fn shortcut_card<'a>(
     // folded, as the covers below.
     let width = panel - 2.0 * (SIDE + ROW_INSET - RING) - 2.0 * RING;
     let height = HEIGHT + (ROW_ART - HEIGHT) * fold;
+    // Rounder open; folded, a 40 px square rounded as an app icon is.
+    let radius = 16.0 - 6.0 * fold;
     // Swift mixes the tint 30 % toward black at the bottom right.
     let darker = Color::from_rgb(tint.r * 0.7, tint.g * 0.7, tint.b * 0.7);
     let fill = Linear::new(Radians(2.4))

@@ -743,7 +743,7 @@ pub(crate) fn icon_button<'a>(glyph: &'static [u8], message: Message) -> Element
                 button::Status::Pressed => Some(Background::Color(theme::pressed())),
                 _ => None,
             },
-            border: Border::default().rounded(18),
+            border: Border::default().rounded(crate::theme::PILL),
             ..button::Style::default()
         })
         .into()
