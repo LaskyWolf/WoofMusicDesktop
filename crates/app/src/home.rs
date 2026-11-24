@@ -318,8 +318,10 @@ const CHIPS_SCROLL: &str = "home-chips";
 /// The chips' glass ids, one per chip from here up.
 const CHIP_GLASS: u64 = 200;
 
-/// Height of the chips row under Home's title, with its gap below.
-pub(crate) const CHIPS: f32 = CHIP_HEIGHT + 12.0;
+/// Height of the chips row under Home's title, with its gaps above and below.
+pub(crate) const CHIPS: f32 = CHIPS_TOP + CHIP_HEIGHT + 12.0;
+/// Room between the title's tabs and the chips.
+const CHIPS_TOP: f32 = 10.0;
 const CHIP_HEIGHT: f32 = 34.0;
 
 /// Home's mood chips, which stay under the title while the page scrolls:
@@ -359,6 +361,7 @@ pub(crate) fn chips(app: &App) -> Option<Element<'_, Message>> {
     Some(
         container(row)
             .padding(Padding {
+                top: CHIPS_TOP,
                 left: ui::CONTENT_PADDING.left,
                 right: ui::CONTENT_PADDING.right,
                 ..Padding::ZERO

@@ -68,21 +68,21 @@ impl App {
         let fold = ((theme::SIDEBAR_WIDTH - panel)
             / (theme::SIDEBAR_WIDTH - theme::SIDEBAR_FOLDED))
             .clamp(0.0, 1.0);
-        // A row like the pages', above them; folded, its label is the tooltip.
-        let toggle = nav_item(
+        // A circle in the icons' column, open or folded.
+        let toggle = container(round_button(
             icons::SIDEBAR,
+            18.0,
+            ROW_ART,
             if self.defaults.sidebar_folded {
                 "Expand"
             } else {
                 "Collapse"
             },
-            false,
-            fold,
             Message::FoldSidebar,
-        );
+        ))
+        .padding(Padding::ZERO.left(ROW_INSET));
         let content = column![
             toggle,
-            Space::new().height(4),
             Space::new().height(8),
             self.library_head(fold, panel),
             self.library_list(fold),
@@ -226,13 +226,24 @@ impl App {
         } else {
             Space::new().width(Length::Fill).into()
         };
-        // Folded, the "+" lands centred under the icons.
-        let line = row![chips, plus_chip()].spacing(6).padding(Padding {
-            left: SIDE,
-            right: SIDE + (PLUS_FOLDED_RIGHT - SIDE) * fold,
-            ..Padding::ZERO
-        });
-        head.push(line).push(Space::new().height(6)).into()
+        // Folded, the "+" grows to a circle like the toggle's, centred
+        // under the cards.
+        let plus = round_button(
+            crate::playlist_edit::icons::PLUS,
+            16.0,
+            PLUS + (ROW_ART - PLUS) * fold,
+            "New Playlist",
+            Message::PlaylistEdit(crate::playlist_edit::Msg::NewPlaylist),
+        );
+        let line = row![chips, plus]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding(Padding {
+                left: SIDE,
+                right: SIDE + (ROW_INSET - SIDE) * fold,
+                ..Padding::ZERO
+            });
+        head.push(line).push(Space::new().height(10)).into()
     }
 
     /// The saved playlists, albums, artists and podcasts, scrolling. A guest
@@ -629,17 +640,14 @@ const ROW_ART: f32 = 40.0;
 /// Space before a row's icon or cover, inside the row's highlight.
 const ROW_INSET: f32 = (theme::SIDEBAR_FOLDED - 2.0 * SIDE - ROW_ART) / 2.0;
 /// The title's tabs: each one's size, and the glass around them.
-const TAB_WIDTH: f32 = 116.0;
-const TAB_HEIGHT: f32 = 38.0;
-const TAB_PAD: f32 = 4.0;
+const TAB_WIDTH: f32 = 108.0;
+const TAB_HEIGHT: f32 = 34.0;
+const TAB_PAD: f32 = 3.0;
 const TABS_GLASS: u64 = 19;
-/// The New Playlist button's width.
-const PLUS: f32 = 30.0;
+/// The New Playlist button's side open; folded it is `ROW_ART`.
+const PLUS: f32 = 26.0;
 /// Room for the filter chips beside it in the open sidebar.
 const CHIPS: f32 = theme::SIDEBAR_WIDTH - 4.0 * SIDE - PLUS - 6.0;
-/// The "+"'s right margin folded, inside the sidebar's, so it is centred
-/// under the icons.
-const PLUS_FOLDED_RIGHT: f32 = (theme::SIDEBAR_FOLDED - PLUS) / 2.0 - SIDE;
 
 /// The ring around a selected (or hovered) shortcut card or library cover.
 const RING: f32 = 2.0;
@@ -667,68 +675,6 @@ fn faded(color: Color, alpha: f32) -> Color {
     }
 }
 
-/// A sidebar row: glyph and label. Folded, the label is gone and becomes
-/// the tooltip.
-fn nav_item<'a>(
-    glyph: &'static [u8],
-    label: &'a str,
-    selected: bool,
-    fold: f32,
-    message: Message,
-) -> Element<'a, Message> {
-    // The selected page in the accent, as iOS tints the selected tab.
-    let tint = if selected {
-        theme::accent()
-    } else {
-        theme::secondary()
-    };
-    let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
-    // The gap is the label's padding, not row spacing: a row takes its
-    // spacing off the top, which folded would squeeze the glyph's box.
-    // Folded, the highlight is a circle around the glyph; open, a pill
-    // around the row. They crossfade while the sidebar folds.
-    let circle = move |alpha: f32| {
-        move |_: &iced::Theme| container::Style {
-            background: (alpha > 0.0).then(|| Background::Color(faded(theme::pressed(), alpha))),
-            border: Border::default().rounded(theme::PILL),
-            ..container::Style::default()
-        }
-    };
-    let selected_circle = if selected { fold } else { 0.0 };
-    let content = row![
-        container(glyph)
-            .center(ROW_ART)
-            .style(circle(selected_circle)),
-        container(
-            text(label)
-                .size(15)
-                .font(theme::weight(Weight::Medium))
-                .color(faded(tint, fade(fold)))
-                .wrapping(text::Wrapping::None),
-        )
-        .padding(Padding::ZERO.left(12.0)),
-    ]
-    .align_y(Alignment::Center);
-    let hover_circle = container(Space::new().width(ROW_ART).height(ROW_ART)).style(circle(fold));
-    let content = iced::widget::hover(container(content).clip(true), hover_circle);
-    let item = button(content)
-        .padding([0.0, ROW_INSET])
-        .width(Length::Fill)
-        .on_press(message)
-        .style(move |_, status| {
-            let mut style = row_style(selected, status);
-            if let Some(Background::Color(wash)) = &mut style.background {
-                wash.a *= 1.0 - fold;
-            }
-            style
-        });
-    if fold >= 1.0 {
-        crate::downloads::hint(item, label.to_owned())
-    } else {
-        item.into()
-    }
-}
-
 /// One tab of `tab_switcher`: white, or the accent when selected, as iOS
 /// tints them.
 fn tab<'a>(
@@ -743,9 +689,9 @@ fn tab<'a>(
         theme::text()
     };
     let content = row![
-        ui::icon(glyph, 18.0).style(move |_, _| svg::Style { color: Some(tint) }),
+        ui::icon(glyph, 16.0).style(move |_, _| svg::Style { color: Some(tint) }),
         text(label)
-            .size(15)
+            .size(14)
             .font(theme::weight(Weight::Semibold))
             .color(tint)
             .wrapping(text::Wrapping::None),
@@ -1073,24 +1019,31 @@ fn small_chip<'a>(
 }
 
 /// The sidebar's New Playlist button, as tall as a filter chip.
-fn plus_chip<'a>() -> Element<'a, Message> {
+/// A round glyph button of the sidebar, `side` across, with a faint fill so
+/// it reads as a button among the cards.
+fn round_button<'a>(
+    glyph: &'static [u8],
+    size: f32,
+    side: f32,
+    label: &str,
+    message: Message,
+) -> Element<'a, Message> {
     crate::downloads::hint(
-        button(container(ui::icon(crate::playlist_edit::icons::PLUS, 16.0)).center_x(Length::Fill))
-            .padding([5, 0])
-            .width(PLUS)
-            .on_press(Message::PlaylistEdit(
-                crate::playlist_edit::Msg::NewPlaylist,
-            ))
+        button(container(ui::icon(glyph, size)).center(side))
+            .padding(0)
+            .on_press(message)
             .style(|_, status| button::Style {
-                background: Some(Background::Color(if status == button::Status::Hovered {
-                    theme::pressed()
-                } else {
-                    theme::hover()
-                })),
+                background: Some(Background::Color(
+                    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        theme::pressed()
+                    } else {
+                        theme::hover()
+                    },
+                )),
                 border: Border::default().rounded(theme::PILL),
                 ..button::Style::default()
             }),
-        "New Playlist".to_owned(),
+        label.to_owned(),
     )
 }
 
