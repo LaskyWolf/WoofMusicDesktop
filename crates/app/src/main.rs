@@ -36,6 +36,7 @@ mod settings;
 mod share_card;
 mod shell;
 mod skip_glyph;
+mod slide;
 mod song_menu;
 mod speed_dial;
 mod theme;
@@ -1789,6 +1790,9 @@ impl App {
     /// Where the sidebar's selected-tab platter sits, 0 on Home and 1 on
     /// Explore, sliding between them; `None` on other pages.
     pub(crate) fn nav_platter(&self) -> Option<f32> {
+        if let Some(at) = dev_slide() {
+            return Some(at);
+        }
         let to = match self.stack[0].route {
             Route::Home => 0.0,
             Route::Explore => 1.0,
@@ -2711,7 +2715,9 @@ impl App {
             || theme::page_scrollbar() > 0.0
             || self.home.spreading()
             || self.folding().is_some()
-            || self.nav_slide.is_some_and(|(_, at)| at.elapsed() < NAV_SLIDE)
+            || self
+                .nav_slide
+                .is_some_and(|(_, at)| at.elapsed() < NAV_SLIDE)
             || self.speed_dial.is_some_and(|dial| dial.moving())
             || self
                 .search_open
@@ -2763,7 +2769,7 @@ impl App {
                 now_playing::background(self.current_artwork(), &self.settings.prefs, 0.0),
                 theme::dark(|| self.full_player(song, edge)),
             ),
-            None => (ui::wash(), self.page()),
+            None => (ui::wash(), self.page_or_slide()),
         };
         // Right of the sidebar: the page under the top bar and its title.
         let title = now_playing
@@ -3108,6 +3114,52 @@ impl App {
         .into()
     }
 
+    fn explore_page(&self) -> Element<'_, Message> {
+        let playing = self.player.song().map(|song| song.video_id.as_str());
+        match &self.explore {
+            Some(Load::Loaded(sections)) => pages::explore(
+                &self.covers,
+                sections,
+                playing,
+                self.explore_family.as_deref(),
+                None,
+            ),
+            Some(Load::Failed(error)) => ui::status(Some(error), Message::Retry),
+            _ => ui::status(None, Message::Retry),
+        }
+    }
+
+    /// Where the title's platter is while it slides between Home and
+    /// Explore; `None` once it has stopped.
+    fn tabs_sliding(&self) -> Option<f32> {
+        if let Some(at) = dev_slide() {
+            return Some(at);
+        }
+        let (from, at) = self.nav_slide?;
+        let to = if self.stack[0].route == Route::Explore {
+            1.0
+        } else {
+            0.0
+        };
+        (at.elapsed() < NAV_SLIDE && self.stack.len() == 1 && from != to)
+            .then(|| self.nav_platter())
+            .flatten()
+    }
+
+    /// The page on screen; Home and Explore side by side while the title
+    /// switches between them, each moved by the platter's place.
+    fn page_or_slide(&self) -> Element<'_, Message> {
+        let Some(at) = self.tabs_sliding() else {
+            return self.page();
+        };
+        container(stack![
+            slide::slide(-at, home::view(self)),
+            slide::slide(1.0 - at, self.explore_page()),
+        ])
+        .clip(true)
+        .into()
+    }
+
     fn page(&self) -> Element<'_, Message> {
         let covers = &self.covers;
         let playing = self.player.song().map(|song| song.video_id.as_str());
@@ -3151,17 +3203,7 @@ impl App {
                     self.sign_in_error,
                 ),
             },
-            Route::Explore => match &self.explore {
-                Some(Load::Loaded(sections)) => pages::explore(
-                    covers,
-                    sections,
-                    playing,
-                    self.explore_family.as_deref(),
-                    None,
-                ),
-                Some(Load::Failed(error)) => ui::status(Some(error), Message::Retry),
-                _ => ui::status(None, Message::Retry),
-            },
+            Route::Explore => self.explore_page(),
             route => match route.key().and_then(|key| self.details.get(&key)) {
                 Some(Load::Loaded(detail)) => match detail.as_ref() {
                     Detail::Album { info, songs } => {
@@ -4083,6 +4125,11 @@ fn dev_menu() -> Task<Message> {
 /// WOOF_PLAY=1 plays from Home, or from the results when WOOF_SEARCH is set.
 fn dev_autoplay(search: bool) -> bool {
     std::env::var("WOOF_PLAY").is_ok() && std::env::var("WOOF_SEARCH").is_ok() == search
+}
+
+/// Dev aid: WOOF_SLIDE=0.4 holds Home and Explore that far slid (0 Home, 1 Explore).
+fn dev_slide() -> Option<f32> {
+    std::env::var("WOOF_SLIDE").ok()?.parse().ok()
 }
 
 /// Dev aid: WOOF_SIZE=880x560 sets the window size.

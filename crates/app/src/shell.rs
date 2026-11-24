@@ -83,7 +83,6 @@ impl App {
         let content = column![
             toggle,
             Space::new().height(4),
-            self.tabs(fold),
             Space::new().height(8),
             self.library_head(fold, panel),
             self.library_list(fold),
@@ -106,36 +105,35 @@ impl App {
             .into()
     }
 
-    /// Home and Explore as iOS 26 tabs: the selected one in the accent on a
-    /// darker capsule, the platter, which slides to the tab clicked. Folded,
-    /// each label sits small under its glyph, as in a tab bar.
-    fn tabs(&self, fold: f32) -> Element<'_, Message> {
+    /// Home and Explore's title: the iPadOS 26 tab bar, a glass capsule of
+    /// the two with the selected one in the accent on a darker capsule, the
+    /// platter, which slides to the tab clicked. The page follows it.
+    fn tab_switcher(&self) -> Element<'_, Message> {
+        let at = self.nav_platter().unwrap_or(0.0);
         let root = &self.stack[0].route;
-        let height = TAB_OPEN + (TAB_FOLDED - TAB_OPEN) * fold;
-        let tab = |glyph, label, route: Route| {
-            tab(glyph, label, *root == route, fold, height, Message::Tab(route))
-        };
-        let rows = column![
-            tab(icons::HOME, "Home", Route::Home),
-            tab(icons::EXPLORE, "Explore", Route::Explore),
-        ]
-        .spacing(TAB_GAP);
-        // A stack is as big as its first layer.
-        let mut layers = stack![Space::new().width(Length::Fill).height(2.0 * height + TAB_GAP)];
-        if let Some(at) = self.nav_platter() {
-            let platter = container(Space::new())
-                .width(Length::Fill)
-                .height(height)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(theme::platter())),
-                    border: Border::default().rounded(theme::PILL),
-                    ..container::Style::default()
-                });
-            layers = layers.push(
-                container(platter).padding(Padding::ZERO.top(at * (height + TAB_GAP))),
-            );
-        }
-        layers.push(rows).into()
+        let tab =
+            |glyph, label, route: Route| tab(glyph, label, *root == route, Message::Tab(route));
+        let platter = container(Space::new())
+            .width(TAB_WIDTH)
+            .height(TAB_HEIGHT)
+            .style(|_| container::Style {
+                background: Some(Background::Color(theme::platter())),
+                border: Border::default().rounded(theme::PILL),
+                ..container::Style::default()
+            });
+        let tabs = stack![
+            Space::new().width(2.0 * TAB_WIDTH).height(TAB_HEIGHT),
+            container(platter).padding(Padding::ZERO.left(at * TAB_WIDTH)),
+            row![
+                tab(icons::HOME, "Home", Route::Home),
+                tab(icons::EXPLORE, "Explore", Route::Explore),
+            ],
+        ];
+        ui::glass_hug(
+            TABS_GLASS,
+            (TAB_HEIGHT + 2.0 * TAB_PAD) / 2.0,
+            container(tabs).padding(TAB_PAD),
+        )
     }
 
     /// Liked Songs, My Top 100 and Downloads as cards, then the filter chips
@@ -421,7 +419,8 @@ impl App {
     /// it (iOS 26), and shrinks back when closed or away from Search.
     pub(crate) fn search_fab(&self) -> Element<'_, Message> {
         const RADIUS: f32 = theme::FAB / 2.0;
-        let progress = |at: std::time::Instant| (at.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
+        let progress =
+            |at: std::time::Instant| (at.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
         // 0 the button, 1 the field: easing out as it grows, in as it shrinks.
         let t = match (self.search_open, self.search_closed) {
             (Some(opened), _) => 1.0 - (1.0 - progress(opened)).powi(3),
@@ -494,17 +493,19 @@ impl App {
         // The close circle grows out of nothing beside the field.
         let side = theme::FAB * t;
         if side >= 1.0 {
-            let close = button(
-                container(ui::icon(crate::downloads::icons::CLOSE, 20.0)).center(side),
-            )
-            .padding(0)
-            .on_press(Message::CloseSearch)
-            .style(move |_, status| button::Style {
-                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                    .then_some(Background::Color(theme::hover())),
-                border: Border::default().rounded(theme::PILL),
-                ..button::Style::default()
-            });
+            let close =
+                button(container(ui::icon(crate::downloads::icons::CLOSE, 20.0)).center(side))
+                    .padding(0)
+                    .on_press(Message::CloseSearch)
+                    .style(move |_, status| button::Style {
+                        background: matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        )
+                        .then_some(Background::Color(theme::hover())),
+                        border: Border::default().rounded(theme::PILL),
+                        ..button::Style::default()
+                    });
             bar = bar.push(crate::downloads::hint(
                 ui::glass_panel(
                     SEARCH_CLOSE_GLASS,
@@ -597,18 +598,22 @@ impl App {
 
     /// The page's title under the top bar, if it has one.
     pub(crate) fn page_title(&self, title: &'static str) -> Element<'_, Message> {
-        container(
+        let title: Element<'_, Message> = if self.nav_platter().is_some() && self.stack.len() == 1 {
+            self.tab_switcher()
+        } else {
             text(title)
                 .size(28)
                 .font(theme::weight(Weight::Bold))
-                .wrapping(text::Wrapping::None),
-        )
-        .padding(Padding {
-            left: theme::GUTTER,
-            ..Padding::ZERO
-        })
-        .center_y(theme::TITLE_HEIGHT)
-        .into()
+                .wrapping(text::Wrapping::None)
+                .into()
+        };
+        container(title)
+            .padding(Padding {
+                left: theme::GUTTER,
+                ..Padding::ZERO
+            })
+            .center_y(theme::TITLE_HEIGHT)
+            .into()
     }
 }
 
@@ -623,14 +628,11 @@ const PANEL_RADIUS: f32 = theme::SIDEBAR_FOLDED / 2.0;
 const ROW_ART: f32 = 40.0;
 /// Space before a row's icon or cover, inside the row's highlight.
 const ROW_INSET: f32 = (theme::SIDEBAR_FOLDED - 2.0 * SIDE - ROW_ART) / 2.0;
-/// A tab's height open, and folded, where its caption sits under the glyph.
-const TAB_OPEN: f32 = ROW_ART;
-const TAB_FOLDED: f32 = 54.0;
-const TAB_GAP: f32 = 2.0;
-/// Room under a folded tab's glyph for its caption.
-const CAPTION: f32 = 20.0;
-/// A tab's glyph column: the folded panel's inside.
-const TAB_GLYPHS: f32 = theme::SIDEBAR_FOLDED - 2.0 * SIDE;
+/// The title's tabs: each one's size, and the glass around them.
+const TAB_WIDTH: f32 = 116.0;
+const TAB_HEIGHT: f32 = 38.0;
+const TAB_PAD: f32 = 4.0;
+const TABS_GLASS: u64 = 19;
 /// The New Playlist button's width.
 const PLUS: f32 = 30.0;
 /// Room for the filter chips beside it in the open sidebar.
@@ -727,15 +729,12 @@ fn nav_item<'a>(
     }
 }
 
-/// One of `tabs`: its glyph in a column as wide as the folded panel's
-/// inside, so folded the glyph and the caption under it centre there; open,
-/// the label beside it. White, or the accent when selected, as iOS tints them.
+/// One tab of `tab_switcher`: white, or the accent when selected, as iOS
+/// tints them.
 fn tab<'a>(
     glyph: &'static [u8],
     label: &'a str,
     selected: bool,
-    fold: f32,
-    height: f32,
     message: Message,
 ) -> Element<'a, Message> {
     let tint = if selected {
@@ -743,47 +742,34 @@ fn tab<'a>(
     } else {
         theme::text()
     };
-    let glyph = ui::icon(glyph, 20.0).style(move |_, _| svg::Style { color: Some(tint) });
-    // The caption comes in as the label beside goes: one, then the other.
-    let caption = text(label)
-        .size(10)
-        .font(theme::weight(Weight::Medium))
-        .color(faded(tint, (2.0 * fold - 1.0).max(0.0)))
-        .wrapping(text::Wrapping::None);
-    let glyphs = column![
-        container(glyph)
-            .center_x(TAB_GLYPHS)
-            .center_y(height - CAPTION * fold),
-        container(caption)
-            .center_x(TAB_GLYPHS)
-            .height(CAPTION * fold)
-            .clip(true),
-    ];
-    let label = text(label)
-        .size(15)
-        .font(theme::weight(Weight::Medium))
-        .color(faded(tint, fade(fold)))
-        .wrapping(text::Wrapping::None);
     let content = row![
-        glyphs,
-        container(label).padding(Padding::ZERO.left(12.0 - ROW_INSET))
+        ui::icon(glyph, 18.0).style(move |_, _| svg::Style { color: Some(tint) }),
+        text(label)
+            .size(15)
+            .font(theme::weight(Weight::Semibold))
+            .color(tint)
+            .wrapping(text::Wrapping::None),
     ]
-    .align_y(Alignment::Center)
-    .height(height);
-    button(container(content).clip(true))
-        .padding(0)
-        .width(Length::Fill)
-        .height(height)
-        .on_press(message)
-        .style(move |_, status| button::Style {
-            // The platter marks the selected tab; the others wash when hovered.
-            background: (!selected
-                && matches!(status, button::Status::Hovered | button::Status::Pressed))
-            .then(|| Background::Color(theme::hover())),
-            border: Border::default().rounded(theme::PILL),
-            ..button::Style::default()
-        })
-        .into()
+    .spacing(7)
+    .align_y(Alignment::Center);
+    button(
+        container(content)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .padding(0)
+    .width(TAB_WIDTH)
+    .height(TAB_HEIGHT)
+    .on_press(message)
+    .style(move |_, status| button::Style {
+        // The platter marks the selected tab; the other washes when hovered.
+        background: (!selected
+            && matches!(status, button::Status::Hovered | button::Status::Pressed))
+        .then(|| Background::Color(theme::hover())),
+        border: Border::default().rounded(theme::PILL),
+        ..button::Style::default()
+    })
+    .into()
 }
 
 /// What a shortcut card shows.
