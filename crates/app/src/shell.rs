@@ -68,11 +68,12 @@ impl App {
         let fold = ((theme::SIDEBAR_WIDTH - panel)
             / (theme::SIDEBAR_WIDTH - theme::SIDEBAR_FOLDED))
             .clamp(0.0, 1.0);
-        // A circle in the icons' column, open or folded.
+        // A circle in the icons' column; folded, as wide as the bar inside
+        // its margins, so it rounds with the bar's top.
         let toggle = container(round_button(
             icons::SIDEBAR,
-            18.0,
-            ROW_ART,
+            18.0 + 4.0 * fold,
+            ROW_ART + (TOGGLE_FOLDED - ROW_ART) * fold,
             if self.defaults.sidebar_folded {
                 "Expand"
             } else {
@@ -80,7 +81,7 @@ impl App {
             },
             Message::FoldSidebar,
         ))
-        .padding(Padding::ZERO.left(ROW_INSET));
+        .padding(Padding::ZERO.left(ROW_INSET * (1.0 - fold)));
         let content = column![
             toggle,
             Space::new().height(8),
@@ -89,7 +90,7 @@ impl App {
         ]
         .spacing(2)
         .padding(Padding {
-            top: 10.0,
+            top: SIDE,
             bottom: 10.0,
             left: SIDE,
             right: SIDE,
@@ -644,6 +645,8 @@ const TAB_WIDTH: f32 = 108.0;
 const TAB_HEIGHT: f32 = 34.0;
 const TAB_PAD: f32 = 3.0;
 const TABS_GLASS: u64 = 19;
+/// The sidebar toggle's side folded: the bar's inside.
+const TOGGLE_FOLDED: f32 = theme::SIDEBAR_FOLDED - 2.0 * SIDE;
 /// The New Playlist button's side open; folded it is `ROW_ART`.
 const PLUS: f32 = 26.0;
 /// Room for the filter chips beside it in the open sidebar.
