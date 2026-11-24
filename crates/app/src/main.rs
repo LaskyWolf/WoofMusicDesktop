@@ -320,6 +320,8 @@ struct App {
     speed_dial: Option<speed_dial::Dial>,
     /// When the search button grew into the field; `None` while it is a button.
     search_open: Option<Instant>,
+    /// When the search field last started shrinking back into its button.
+    search_closed: Option<Instant>,
     maximized: bool,
     /// Never empty: the last entry is the page on screen.
     stack: Vec<Entry>,
@@ -631,6 +633,7 @@ impl App {
             nav_slide: None,
             speed_dial: None,
             search_open: None,
+            search_closed: None,
             services: services.clone(),
             maximized: false,
             stack,
@@ -1013,11 +1016,12 @@ impl App {
                 ])
             }
             Message::FocusSearch | Message::OpenSearch => {
+                self.search_closed = None;
                 self.search_open.get_or_insert_with(Instant::now);
                 focus(search::INPUT)
             }
             Message::CloseSearch => {
-                self.search_open = None;
+                self.close_search_field();
                 if *self.route() == Route::Search {
                     return self.update(Message::Back);
                 }
@@ -1833,12 +1837,19 @@ impl App {
         })
     }
 
+    /// Shrinks the search field back into its button, if it is open.
+    fn close_search_field(&mut self) {
+        if self.search_open.take().is_some() {
+            self.search_closed = Some(Instant::now());
+        }
+    }
+
     /// Starts loading what the page on screen needs, unless it is loaded or loading.
     fn enter(&mut self) -> Task<Message> {
         self.collections.reset();
         // The field shrinks back to its button away from Search.
         if *self.route() != Route::Search {
-            self.search_open = None;
+            self.close_search_field();
         }
         self.feeds.entered(&self.route().clone());
         match self.route().clone() {
@@ -1854,6 +1865,7 @@ impl App {
             }
             Route::Activity => Task::none(),
             Route::Search => {
+                self.search_closed = None;
                 self.search_open.get_or_insert_with(Instant::now);
                 focus(search::INPUT)
             }
@@ -2703,7 +2715,8 @@ impl App {
             || self.speed_dial.is_some_and(|dial| dial.moving())
             || self
                 .search_open
-                .is_some_and(|opened| opened.elapsed() < shell::POP)
+                .or(self.search_closed)
+                .is_some_and(|at| at.elapsed() < shell::POP)
         {
             subscriptions.push(window::frames().map(Message::LooksFrame));
         }
@@ -4199,6 +4212,7 @@ mod tests {
             nav_slide: None,
             speed_dial: None,
             search_open: None,
+            search_closed: None,
             settings: settings::State::new(&services),
             lyrics_extras: lyrics::State::new(&services),
             services,

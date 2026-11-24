@@ -30,6 +30,9 @@ const NAME_WIDTH: f32 = 140.0;
 /// Glass surface ids: the search button or field, and incognito beside it.
 const SEARCH_GLASS: u64 = 13;
 pub(crate) const INCOGNITO_GLASS: u64 = 14;
+const SEARCH_CLOSE_GLASS: u64 = 18;
+/// Between the search field and the buttons beside it.
+const GAP: f32 = 8.0;
 /// How long the search field takes to grow out of its button.
 pub(crate) const POP: std::time::Duration = std::time::Duration::from_millis(240);
 
@@ -414,33 +417,42 @@ impl App {
     }
 
     /// Search: a round button at the page's bottom right that grows into
-    /// the field, and shrinks back when closed or away from Search.
+    /// the field, with its close button as a glass circle of its own beside
+    /// it (iOS 26), and shrinks back when closed or away from Search.
     pub(crate) fn search_fab(&self) -> Element<'_, Message> {
         const RADIUS: f32 = theme::FAB / 2.0;
-        let Some(opened) = self.search_open else {
-            let fab = button(container(ui::icon(search::icons::SEARCH, 24.0)).center(theme::FAB))
-                .padding(0)
-                .on_press(Message::OpenSearch)
-                .style(|_, status| button::Style {
-                    background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                        .then_some(Background::Color(theme::hover())),
-                    border: Border::default().rounded(RADIUS),
-                    ..button::Style::default()
-                });
-            return place(crate::downloads::hint(
-                ui::glass_hug(SEARCH_GLASS, RADIUS, fab),
-                "Search".to_owned(),
-            ));
+        let progress = |at: std::time::Instant| (at.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
+        // 0 the button, 1 the field: easing out as it grows, in as it shrinks.
+        let t = match (self.search_open, self.search_closed) {
+            (Some(opened), _) => 1.0 - (1.0 - progress(opened)).powi(3),
+            (None, Some(closed)) if closed.elapsed() < POP => (1.0 - progress(closed)).powi(3),
+            _ => {
+                let fab =
+                    button(container(ui::icon(search::icons::SEARCH, 24.0)).center(theme::FAB))
+                        .padding(0)
+                        .on_press(Message::OpenSearch)
+                        .style(|_, status| button::Style {
+                            background: matches!(
+                                status,
+                                button::Status::Hovered | button::Status::Pressed
+                            )
+                            .then_some(Background::Color(theme::hover())),
+                            border: Border::default().rounded(RADIUS),
+                            ..button::Style::default()
+                        });
+                return place(crate::downloads::hint(
+                    ui::glass_hug(SEARCH_GLASS, RADIUS, fab),
+                    "Search".to_owned(),
+                ));
+            }
         };
-        // Ease out from the button's width to the field's.
-        let t = (opened.elapsed().as_secs_f32() / POP.as_secs_f32()).min(1.0);
-        let t = 1.0 - (1.0 - t).powi(3);
         let room = self.window.width
             - self.sidebar_edge()
             - self.panel_width()
             - theme::INSET
             - 2.0 * theme::CONTENT_RIGHT;
-        let wide = SEARCH_WIDTH.min(room).max(theme::FAB);
+        // The field, the gap and the close circle share the room.
+        let wide = (SEARCH_WIDTH.min(room) - GAP - theme::FAB).max(theme::FAB);
         let width = theme::FAB + (wide - theme::FAB) * t;
         let field = text_input("Search songs, artists, albums", &self.search.query)
             .id(search::INPUT)
@@ -451,7 +463,7 @@ impl App {
                 top: 19.0,
                 bottom: 19.0,
                 left: 52.0,
-                right: 54.0,
+                right: 20.0,
             })
             // Clear: the glass under it is the field.
             .style(|theme, status| {
@@ -470,30 +482,44 @@ impl App {
             ..Padding::ZERO
         })
         .center_y(Length::Fill);
-        let close = container(icon_button(
-            crate::title_bar::icons::CLOSE,
-            Message::CloseSearch,
-            "Close Search",
-        ))
-        .padding(Padding {
-            right: 10.0,
-            ..Padding::ZERO
-        })
-        .align_right(Length::Fill)
-        .center_y(Length::Fill);
         let mut bar = row![ui::glass_panel(
             SEARCH_GLASS,
             RADIUS,
             Length::Fixed(width),
             Length::Fixed(theme::FAB),
-            container(stack![field, glyph, close]).clip(true),
+            container(stack![field, glyph]).clip(true),
         )]
-        .spacing(8)
+        .spacing(GAP * t)
         .align_y(Alignment::Center);
+        // The close circle grows out of nothing beside the field.
+        let side = theme::FAB * t;
+        if side >= 1.0 {
+            let close = button(
+                container(ui::icon(crate::downloads::icons::CLOSE, 20.0)).center(side),
+            )
+            .padding(0)
+            .on_press(Message::CloseSearch)
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then_some(Background::Color(theme::hover())),
+                border: Border::default().rounded(theme::PILL),
+                ..button::Style::default()
+            });
+            bar = bar.push(crate::downloads::hint(
+                ui::glass_panel(
+                    SEARCH_CLOSE_GLASS,
+                    side / 2.0,
+                    Length::Fixed(side),
+                    Length::Fixed(side),
+                    container(close).clip(true),
+                ),
+                "Close Search".to_owned(),
+            ));
+        }
         if *self.route() == Route::Search {
             bar = row![search::incognito_button(self.settings.prefs.is_incognito)]
                 .push(bar)
-                .spacing(8)
+                .spacing(GAP)
                 .align_y(Alignment::Center);
         }
         place(bar.into())
