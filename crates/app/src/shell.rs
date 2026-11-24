@@ -225,9 +225,10 @@ impl App {
                     .filter(|items| !items.is_empty())
                     .map(|items| {
                         column(items.iter().map(|(item, subtitle)| {
-                            let selected =
-                                crate::collections::route_of(item).is_some_and(|r| &r == current);
                             let open = ui::open(item, &no_songs);
+                            // Selected: the row opens the page on screen.
+                            let selected =
+                                matches!(&open, Some(Message::Navigate(r)) if r == current);
                             library_row(&self.covers, item, subtitle, fold, selected, open)
                         }))
                         .spacing(2)
@@ -828,16 +829,23 @@ fn library_row<'a>(
     } else {
         ui::THUMB_RADIUS
     };
-    // Selected, the cover is ringed as the shortcut cards are.
-    let art = container(ui::cover(covers, item.thumbnail_url(), ROW_ART, radius))
-        .padding(RING)
-        .style(move |_| container::Style {
-            border: Border::default()
-                .rounded(radius + RING)
-                .width(RING)
-                .color(ring(selected, false)),
-            ..container::Style::default()
-        });
+    // The cover ringed as the shortcut cards are: selected, or fainter
+    // while the pointer is on the row.
+    let framed = move |content: Element<'a, Message>, hovered: bool| {
+        container(content)
+            .padding(RING)
+            .style(move |_| container::Style {
+                border: Border::default()
+                    .rounded(radius + RING)
+                    .width(RING)
+                    .color(ring(selected, hovered)),
+                ..container::Style::default()
+            })
+    };
+    let art = framed(
+        ui::cover(covers, item.thumbnail_url(), ROW_ART, radius),
+        false,
+    );
     let subtitle = match (subtitle, item) {
         ("", YTItem::Playlist(_)) => "Playlist",
         ("", YTItem::Album(_)) => "Album",
@@ -862,12 +870,21 @@ fn library_row<'a>(
     .spacing(1)
     // Padding, not row spacing, so folded the cover keeps its 40 px.
     .padding(Padding::ZERO.left(12.0 - RING));
-    let content = row![art, words].align_y(Alignment::Center);
+    let content: Element<'a, Message> = row![art, words].align_y(Alignment::Center).into();
+    let content = if selected {
+        content
+    } else {
+        let ring = framed(Space::new().width(ROW_ART).height(ROW_ART).into(), true);
+        iced::widget::hover(content, container(ring).center_y(Length::Fill))
+    };
     let row = button(container(content).clip(true))
         .padding([4.0 - RING, ROW_INSET - RING])
         .width(Length::Fill)
         .on_press_maybe(message)
-        .style(move |_, status| row_style(false, status));
+        .style(|_, _| button::Style {
+            text_color: theme::text(),
+            ..button::Style::default()
+        });
     if fold >= 1.0 {
         crate::downloads::hint(row, item.title().to_owned())
     } else {
