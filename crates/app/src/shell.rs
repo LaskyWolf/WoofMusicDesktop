@@ -576,6 +576,20 @@ const CHIPS: f32 = theme::SIDEBAR_WIDTH - 4.0 * SIDE - PLUS - 6.0;
 /// under the icons.
 const PLUS_FOLDED_RIGHT: f32 = (theme::SIDEBAR_FOLDED - PLUS) / 2.0 - SIDE;
 
+/// The ring around a selected (or hovered) shortcut card or library cover.
+const RING: f32 = 2.0;
+
+fn ring(selected: bool, hovered: bool) -> Color {
+    let alpha = if selected {
+        0.7
+    } else if hovered {
+        0.35
+    } else {
+        0.0
+    };
+    faded(theme::text(), alpha)
+}
+
 /// How visible the sidebar's words are as it folds: gone halfway.
 fn fade(fold: f32) -> f32 {
     (1.0 - 2.0 * fold).max(0.0)
@@ -655,7 +669,6 @@ fn shortcut_card<'a>(
     let radius = 16.0 - 6.0 * fold;
     // The hover and selected ring sits in the button's padding: a button
     // draws its border under its content, which here is opaque.
-    const RING: f32 = 2.0;
     const HEIGHT: f32 = 58.0;
     const COVER: f32 = 34.0;
     let Card {
@@ -758,15 +771,7 @@ fn shortcut_card<'a>(
                 .clip(true),
         );
     }
-    let ring = move |status| {
-        if selected {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.7)
-        } else if status == button::Status::Hovered {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.35)
-        } else {
-            Color::TRANSPARENT
-        }
-    };
+    let ring = move |status| ring(selected, status == button::Status::Hovered);
     let card = container(
         button(layers)
             .padding(RING)
@@ -818,17 +823,21 @@ fn library_row<'a>(
     selected: bool,
     message: Option<Message>,
 ) -> Element<'a, Message> {
-    let round = matches!(item, YTItem::Artist(_));
-    let art = ui::cover(
-        covers,
-        item.thumbnail_url(),
-        ROW_ART,
-        if round {
-            ROW_ART / 2.0
-        } else {
-            ui::THUMB_RADIUS
-        },
-    );
+    let radius = if matches!(item, YTItem::Artist(_)) {
+        ROW_ART / 2.0
+    } else {
+        ui::THUMB_RADIUS
+    };
+    // Selected, the cover is ringed as the shortcut cards are.
+    let art = container(ui::cover(covers, item.thumbnail_url(), ROW_ART, radius))
+        .padding(RING)
+        .style(move |_| container::Style {
+            border: Border::default()
+                .rounded(radius + RING)
+                .width(RING)
+                .color(ring(selected, false)),
+            ..container::Style::default()
+        });
     let subtitle = match (subtitle, item) {
         ("", YTItem::Playlist(_)) => "Playlist",
         ("", YTItem::Album(_)) => "Album",
@@ -852,13 +861,13 @@ fn library_row<'a>(
     ]
     .spacing(1)
     // Padding, not row spacing, so folded the cover keeps its 40 px.
-    .padding(Padding::ZERO.left(12.0));
+    .padding(Padding::ZERO.left(12.0 - RING));
     let content = row![art, words].align_y(Alignment::Center);
     let row = button(container(content).clip(true))
-        .padding([4.0, ROW_INSET])
+        .padding([4.0 - RING, ROW_INSET - RING])
         .width(Length::Fill)
         .on_press_maybe(message)
-        .style(move |_, status| row_style(selected, status));
+        .style(move |_, status| row_style(false, status));
     if fold >= 1.0 {
         crate::downloads::hint(row, item.title().to_owned())
     } else {
