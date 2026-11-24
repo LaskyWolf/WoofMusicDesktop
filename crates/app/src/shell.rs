@@ -829,8 +829,9 @@ fn library_row<'a>(
     } else {
         ui::THUMB_RADIUS
     };
-    // The cover ringed as the shortcut cards are: selected, or fainter
-    // while the pointer is on the row.
+    // Open, the row is washed as Home's is; folded, down to its cover, the
+    // cover is ringed as the shortcut cards are. They cross while it folds.
+    let alpha = fade(fold);
     let framed = move |content: Element<'a, Message>, hovered: bool| {
         container(content)
             .padding(RING)
@@ -838,7 +839,7 @@ fn library_row<'a>(
                 border: Border::default()
                     .rounded(radius + RING)
                     .width(RING)
-                    .color(ring(selected, hovered)),
+                    .color(faded(ring(selected, hovered), 1.0 - alpha)),
                 ..container::Style::default()
             })
     };
@@ -855,7 +856,6 @@ fn library_row<'a>(
     };
     // The open sidebar's inner width less the row's padding, the art and the gap.
     const TEXT: f32 = theme::SIDEBAR_WIDTH - 2.0 * SIDE - 2.0 * ROW_INSET - ROW_ART - 12.0;
-    let alpha = fade(fold);
     let words = column![
         text(ui::fit(item.title(), TEXT, 14.0))
             .size(14)
@@ -881,9 +881,12 @@ fn library_row<'a>(
         .padding([4.0 - RING, ROW_INSET - RING])
         .width(Length::Fill)
         .on_press_maybe(message)
-        .style(|_, _| button::Style {
-            text_color: theme::text(),
-            ..button::Style::default()
+        .style(move |_, status| {
+            let mut style = row_style(selected, status);
+            if let Some(Background::Color(wash)) = &mut style.background {
+                wash.a *= alpha;
+            }
+            style
         });
     if fold >= 1.0 {
         crate::downloads::hint(row, item.title().to_owned())
