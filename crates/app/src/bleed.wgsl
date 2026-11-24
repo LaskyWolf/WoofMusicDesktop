@@ -45,7 +45,9 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let r = u.shape.y;
     let d = position.xy - u.rect.xy;
     let corner = vec2<f32>(max(r - d.x, d.x - (u.rect.z - r)), r - d.y);
-    let outside = length(max(corner, vec2<f32>(0.0))) - r;
+    // Inside, the distance to the nearest edge counts too: without it every
+    // pixel read as 0.5 + r and the cover faded as the radius shrank to 0.
+    let outside = length(max(corner, vec2<f32>(0.0))) + min(max(corner.x, corner.y), 0.0) - r;
     let rounded = select(1.0, clamp(0.5 - outside, 0.0, 1.0), r > 0.0);
     let alpha = color.a * across * down * rounded * u.image.z;
     return vec4<f32>(color.rgb * alpha, alpha);
