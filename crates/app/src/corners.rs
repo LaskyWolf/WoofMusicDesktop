@@ -164,6 +164,7 @@ impl shader::Primitive for Primitive {
 
 /// The rows of a rounded rectangle as rectangles `(x, y, width, height)`, for
 /// a blur region that ends where the corners do. One row per px in a corner.
+#[cfg(any(target_os = "linux", test))]
 pub fn region(width: i32, height: i32, radius: i32) -> Vec<(i32, i32, i32, i32)> {
     let radius = radius.min(width / 2).min(height / 2).max(0);
     let mut rows = Vec::with_capacity(2 * radius as usize + 1);
