@@ -564,17 +564,34 @@ impl Studio {
     }
 
     fn tray(&self, height: f32) -> Element<'_, Message> {
-        let style = self.style;
-        let chips = |options: Vec<(String, bool, Msg)>| {
-            iced::widget::Row::with_children(
-                options
-                    .into_iter()
-                    .map(|(label, on, msg)| chip(label, on, Message::Studio(msg))),
+        let tray = self
+            .tray_options()
+            .push(group("Colours"))
+            .push(self.swatches())
+            .push(group("Stickers"))
+            .push(self.sticker_row())
+            .push(
+                text("Drag to move, scroll to resize, click to remove.")
+                    .size(11)
+                    .color(theme::secondary()),
             )
-            .spacing(6)
-            .wrap()
-            .vertical_spacing(6)
-        };
+            .push(Space::new().height(4))
+            .push(self.toggles());
+        column![
+            scrollable(tray)
+                .direction(theme::no_scrollbar())
+                .height(Length::Fill),
+            self.actions(),
+        ]
+        .spacing(8)
+        .width(Length::Fixed(TRAY))
+        .height(Length::Fixed(height))
+        .into()
+    }
+
+    /// The tray's title, the song, and the background, frame and text choices.
+    fn tray_options(&self) -> iced::widget::Column<'_, Message> {
+        let style = self.style;
         let mut tray = column![
             row![
                 text("Style")
@@ -616,7 +633,13 @@ impl Studio {
                     .collect(),
             ));
         }
-        let swatches = row((0..3).map(|index| {
+        tray
+    }
+
+    /// One round swatch per colour palette.
+    fn swatches(&self) -> Element<'_, Message> {
+        let style = self.style;
+        row((0..3).map(|index| {
             let [a, b, _] = self.content.palette(index);
             let selected = style.palette == index;
             button(Space::new().width(30).height(30))
@@ -638,8 +661,12 @@ impl Studio {
                 })
                 .into()
         }))
-        .spacing(10);
-        tray = tray.push(group("Colours")).push(swatches);
+        .spacing(10)
+        .into()
+    }
+
+    /// The sticker buttons, with Clear first once a sticker is on the card.
+    fn sticker_row(&self) -> Element<'_, Message> {
         let mut stickers = STICKERS
             .iter()
             .map(|&emoji| {
@@ -663,19 +690,16 @@ impl Studio {
                 .into(),
             );
         }
-        tray = tray
-            .push(group("Stickers"))
-            .push(
-                iced::widget::Row::with_children(stickers)
-                    .spacing(4)
-                    .wrap()
-                    .vertical_spacing(4),
-            )
-            .push(
-                text("Drag to move, scroll to resize, click to remove.")
-                    .size(11)
-                    .color(theme::secondary()),
-            );
+        iced::widget::Row::with_children(stickers)
+            .spacing(4)
+            .wrap()
+            .vertical_spacing(4)
+            .into()
+    }
+
+    /// The Time and QR Code switches, each shown only when the card can have it.
+    fn toggles(&self) -> Element<'_, Message> {
+        let style = self.style;
         let mut toggles = row![].spacing(6);
         if self.content.start_time.is_some() {
             toggles = toggles.push(chip(
@@ -691,7 +715,11 @@ impl Studio {
                 Message::Studio(Msg::Code(!style.shows_code)),
             ));
         }
-        tray = tray.push(Space::new().height(4)).push(toggles);
+        toggles.into()
+    }
+
+    /// The status line and the save, copy, back and done buttons.
+    fn actions(&self) -> Element<'_, Message> {
         let make = |output| {
             let idle = self.making.is_none();
             idle.then_some(Message::Studio(Msg::Make(output)))
@@ -732,27 +760,19 @@ impl Studio {
             ));
         }
         column![
-            scrollable(tray)
-                .direction(theme::no_scrollbar())
-                .height(Length::Fill),
-            column![
-                self.status(),
-                save,
-                copy,
-                row![
-                    ui::pill_button(
-                        if self.from_lyrics { "Back" } else { "Cancel" },
-                        Message::Studio(Msg::Back)
-                    ),
-                    ui::pill_button("Done", Message::Studio(Msg::Done)),
-                ]
-                .spacing(8),
+            self.status(),
+            save,
+            copy,
+            row![
+                ui::pill_button(
+                    if self.from_lyrics { "Back" } else { "Cancel" },
+                    Message::Studio(Msg::Back)
+                ),
+                ui::pill_button("Done", Message::Studio(Msg::Done)),
             ]
             .spacing(8),
         ]
         .spacing(8)
-        .width(Length::Fixed(TRAY))
-        .height(Length::Fixed(height))
         .into()
     }
 
@@ -802,6 +822,19 @@ impl Studio {
 }
 
 const TRAY: f32 = 300.0;
+
+/// A wrapping row of choice chips.
+fn chips<'a>(options: Vec<(String, bool, Msg)>) -> Element<'a, Message> {
+    iced::widget::Row::with_children(
+        options
+            .into_iter()
+            .map(|(label, on, msg)| chip(label, on, Message::Studio(msg))),
+    )
+    .spacing(6)
+    .wrap()
+    .vertical_spacing(6)
+    .into()
+}
 
 fn group(title: &str) -> Element<'_, Message> {
     container(
@@ -908,33 +941,37 @@ fn card<'a>(
         }));
     }
     for (index, sticker) in stickers.iter().enumerate() {
-        let side = 52.0 * sticker.scale;
-        let mut emoji: Element<'_, Message> = container(text(sticker.emoji).size(side))
-            .center(side * 1.3)
-            .into();
-        if editing {
-            emoji = mouse_area(emoji)
-                .on_press(Message::Studio(Msg::Grab(index)))
-                .on_scroll(move |delta| {
-                    let y = match delta {
-                        mouse::ScrollDelta::Lines { y, .. } => y,
-                        mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
-                    };
-                    Message::Studio(Msg::Resize(index, y))
-                })
-                .interaction(mouse::Interaction::Grab)
-                .into();
-        }
-        layers = layers.push(
-            pin(emoji)
-                .x(sticker.x * WIDTH - side * 0.65)
-                .y(sticker.y * HEIGHT - side * 0.65),
-        );
+        layers = layers.push(sticker_view(index, sticker, editing));
     }
     container(layers)
         .width(WIDTH)
         .height(HEIGHT)
         .clip(true)
+        .into()
+}
+
+/// One sticker pinned where it sits; while editing it can be grabbed and scrolled to resize.
+fn sticker_view(index: usize, sticker: &Sticker, editing: bool) -> Element<'_, Message> {
+    let side = 52.0 * sticker.scale;
+    let mut emoji: Element<'_, Message> = container(text(sticker.emoji).size(side))
+        .center(side * 1.3)
+        .into();
+    if editing {
+        emoji = mouse_area(emoji)
+            .on_press(Message::Studio(Msg::Grab(index)))
+            .on_scroll(move |delta| {
+                let y = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+                };
+                Message::Studio(Msg::Resize(index, y))
+            })
+            .interaction(mouse::Interaction::Grab)
+            .into();
+    }
+    pin(emoji)
+        .x(sticker.x * WIDTH - side * 0.65)
+        .y(sticker.y * HEIGHT - side * 0.65)
         .into()
 }
 
@@ -1255,129 +1292,139 @@ fn lines_view<'a>(lines: &'a [String], kind: TextKind, colors: [Color; 3]) -> El
     let rows = lines.iter().enumerate().map(|(index, line)| {
         let even = index % 2 == 0;
         let line = line.as_str();
-        let row: Element<'a, Message> = match kind {
-            TextKind::Paper => container(
-                container(
-                    text(line)
-                        .size(size)
-                        .font(theme::weight(Weight::Bold))
-                        .color(INK),
-                )
-                .padding([8, 12])
-                .style(|_| container::Style {
-                    background: Some(Background::Color(PAPER)),
-                    border: Border::default().rounded(6),
-                    shadow: drop_shadow(0.0, 2.0, 0.18),
-                    ..container::Style::default()
-                }),
-            )
-            .padding(iced::Padding::ZERO.left(if even { 0.0 } else { 18.0 }))
-            .into(),
-            // A highlighter stroke behind the lower half of the words.
-            TextKind::Marker => {
-                let words = |color: Color| {
-                    text(line)
-                        .size(size + 3.0)
-                        .font(Font {
-                            weight: Weight::Black,
-                            style: iced::font::Style::Italic,
-                            ..theme::FONT
-                        })
-                        .color(color)
-                };
-                let band = colors[1];
-                let highlight = container(
-                    Space::new()
-                        .width(Length::Fill)
-                        .height((size * 0.55) as u32),
-                )
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(alpha(band, 0.85))),
-                    ..container::Style::default()
-                });
-                // The words are the base layer; the stroke sits under them, at the bottom.
-                stack![words(Color::WHITE)]
-                    .push_under(
-                        container(highlight)
-                            .align_bottom(Length::Fill)
-                            .padding(iced::Padding::ZERO.bottom(2)),
-                    )
-                    .push_under(
-                        container(words(alpha(colors[0], 0.9))).padding(iced::Padding {
-                            top: 2.0,
-                            left: 2.0,
-                            ..iced::Padding::ZERO
-                        }),
-                    )
-                    .into()
-            }
-            // A typed strip with an accent bar on its left edge.
-            TextKind::Typewriter => {
-                let accent = colors[1];
-                stack![
-                    container(
-                        text(line)
-                            .size(size - 2.0)
-                            .font(Font {
-                                weight: Weight::Bold,
-                                ..Font::MONOSPACE
-                            })
-                            .color(INK),
-                    )
-                    .padding([7, 12])
-                    .width(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color::from_rgb(0.96, 0.94, 0.89))),
-                        ..container::Style::default()
-                    }),
-                    container(Space::new().width(4).height(Length::Fill)).style(move |_| {
-                        container::Style {
-                            background: Some(Background::Color(accent)),
-                            ..container::Style::default()
-                        }
-                    }),
-                ]
-                .into()
-            }
-            // The lines answer each other, like messages.
-            TextKind::Chat => {
-                let fill = if even {
-                    Color::WHITE
-                } else {
-                    mix(colors[2], Color::WHITE, 0.6)
-                };
-                let bubble = container(
-                    text(line)
-                        .size(size - 1.0)
-                        .font(theme::weight(Weight::Semibold))
-                        .color(INK),
-                )
-                .padding([9, 14])
-                .max_width(260)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(fill)),
-                    border: Border::default().rounded(iced::border::Radius {
-                        top_left: 18.0,
-                        top_right: 18.0,
-                        bottom_left: if even { 4.0 } else { 18.0 },
-                        bottom_right: if even { 18.0 } else { 4.0 },
-                    }),
-                    ..container::Style::default()
-                });
-                container(bubble)
-                    .width(Length::Fill)
-                    .align_x(if even {
-                        Alignment::Start
-                    } else {
-                        Alignment::End
-                    })
-                    .into()
-            }
-        };
-        row
+        match kind {
+            TextKind::Paper => paper_line(line, size, even),
+            TextKind::Marker => marker_line(line, size, colors),
+            TextKind::Typewriter => typewriter_line(line, size, colors),
+            TextKind::Chat => chat_line(line, size, even, colors),
+        }
     });
     container(column(rows).spacing(12).width(Length::Fill))
         .padding([0, 28])
+        .into()
+}
+
+/// A paper slip, every other one set in from the left.
+fn paper_line(line: &str, size: f32, even: bool) -> Element<'_, Message> {
+    container(
+        container(
+            text(line)
+                .size(size)
+                .font(theme::weight(Weight::Bold))
+                .color(INK),
+        )
+        .padding([8, 12])
+        .style(|_| container::Style {
+            background: Some(Background::Color(PAPER)),
+            border: Border::default().rounded(6),
+            shadow: drop_shadow(0.0, 2.0, 0.18),
+            ..container::Style::default()
+        }),
+    )
+    .padding(iced::Padding::ZERO.left(if even { 0.0 } else { 18.0 }))
+    .into()
+}
+
+/// A highlighter stroke behind the lower half of the words.
+fn marker_line(line: &str, size: f32, colors: [Color; 3]) -> Element<'_, Message> {
+    let words = |color: Color| {
+        text(line)
+            .size(size + 3.0)
+            .font(Font {
+                weight: Weight::Black,
+                style: iced::font::Style::Italic,
+                ..theme::FONT
+            })
+            .color(color)
+    };
+    let band = colors[1];
+    let highlight = container(
+        Space::new()
+            .width(Length::Fill)
+            .height((size * 0.55) as u32),
+    )
+    .style(move |_| container::Style {
+        background: Some(Background::Color(alpha(band, 0.85))),
+        ..container::Style::default()
+    });
+    // The words are the base layer; the stroke sits under them, at the bottom.
+    stack![words(Color::WHITE)]
+        .push_under(
+            container(highlight)
+                .align_bottom(Length::Fill)
+                .padding(iced::Padding::ZERO.bottom(2)),
+        )
+        .push_under(
+            container(words(alpha(colors[0], 0.9))).padding(iced::Padding {
+                top: 2.0,
+                left: 2.0,
+                ..iced::Padding::ZERO
+            }),
+        )
+        .into()
+}
+
+/// A typed strip with an accent bar on its left edge.
+fn typewriter_line(line: &str, size: f32, colors: [Color; 3]) -> Element<'_, Message> {
+    let accent = colors[1];
+    stack![
+        container(
+            text(line)
+                .size(size - 2.0)
+                .font(Font {
+                    weight: Weight::Bold,
+                    ..Font::MONOSPACE
+                })
+                .color(INK),
+        )
+        .padding([7, 12])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb(0.96, 0.94, 0.89))),
+            ..container::Style::default()
+        }),
+        container(Space::new().width(4).height(Length::Fill)).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(accent)),
+                ..container::Style::default()
+            }
+        }),
+    ]
+    .into()
+}
+
+/// The lines answer each other, like messages.
+fn chat_line(line: &str, size: f32, even: bool, colors: [Color; 3]) -> Element<'_, Message> {
+    let fill = if even {
+        Color::WHITE
+    } else {
+        mix(colors[2], Color::WHITE, 0.6)
+    };
+    let bubble = container(
+        text(line)
+            .size(size - 1.0)
+            .font(theme::weight(Weight::Semibold))
+            .color(INK),
+    )
+    .padding([9, 14])
+    .max_width(260)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border::default().rounded(iced::border::Radius {
+            top_left: 18.0,
+            top_right: 18.0,
+            bottom_left: if even { 4.0 } else { 18.0 },
+            bottom_right: if even { 18.0 } else { 4.0 },
+        }),
+        ..container::Style::default()
+    });
+    container(bubble)
+        .width(Length::Fill)
+        .align_x(if even {
+            Alignment::Start
+        } else {
+            Alignment::End
+        })
         .into()
 }
 
@@ -1518,102 +1565,10 @@ fn backdrop(frame: &mut Frame, size: Size, kind: Backdrop, colors: [Color; 3], p
     match kind {
         // A layer of its own, below.
         Backdrop::Glow => {}
-        // Bars along the bottom; each bounces a whole number of times per loop.
-        Backdrop::Equalizer => {
-            frame.fill(
-                &full,
-                canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, h))
-                    .add_stop(0.0, colors[0])
-                    .add_stop(1.0, colors[1]),
-            );
-            let count = 18;
-            let gap = 6.0;
-            let width = (w - gap * (count as f32 + 1.0)) / count as f32;
-            for index in 0..count {
-                let bounces = (1 + index % 3) as f32;
-                let wave = ((phase * bounces + noise(index, 4)) * TAU).sin();
-                let height = h * (0.18 + 0.16 * (wave + 1.0) + 0.12 * noise(index, 5));
-                let x = gap + index as f32 * (width + gap);
-                let top = h - height;
-                frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(x, top),
-                        Size::new(width, height + width / 2.0),
-                        (width / 2.0).into(),
-                    ),
-                    canvas::gradient::Linear::new(Point::new(x, top), Point::new(x, h))
-                        .add_stop(0.0, colors[2])
-                        .add_stop(1.0, alpha(colors[2], 0.25)),
-                );
-            }
-        }
-        // Paw prints drifting up two rows and right one cell per loop.
-        Backdrop::Paws => {
-            frame.fill(&full, colors[1]);
-            let ink = alpha(Color::WHITE, 0.3);
-            let cell = 64.0;
-            let mut row = 0;
-            let mut y = -cell - phase * cell * 2.0;
-            while y < h + cell {
-                let mut x = -cell + phase * cell + if row % 2 == 0 { 0.0 } else { cell / 2.0 };
-                while x < w + cell {
-                    paw(
-                        frame,
-                        Point::new(x, y),
-                        22.0,
-                        if row % 2 == 0 { -0.3 } else { 0.3 },
-                        ink,
-                    );
-                    x += cell;
-                }
-                y += cell;
-                row += 1;
-            }
-        }
-        Backdrop::Halftone => {
-            frame.fill(
-                &full,
-                canvas::gradient::Linear::new(Point::ORIGIN, Point::new(w, h))
-                    .add_stop(0.0, colors[2])
-                    .add_stop(1.0, colors[1]),
-            );
-            let step = 12.0;
-            let dot = alpha(colors[0], 0.55);
-            let mut y = 0.0;
-            while y < h + step {
-                // Dots grow toward the bottom, like a comic print.
-                let radius = 0.8 + 3.4 * y / h;
-                let mut x = 0.0;
-                while x < w + step {
-                    frame.fill(&Path::circle(Point::new(x, y), radius), dot);
-                    x += step;
-                }
-                y += step;
-            }
-        }
-        // Pieces fall one or two card heights per loop.
-        Backdrop::Confetti => {
-            frame.fill(&full, colors[0]);
-            let palette = [colors[1], colors[2], Color::WHITE];
-            for index in 0..46 {
-                let laps = (1 + index % 2) as f32;
-                let fall = (noise(index, 2) + phase * laps).fract();
-                let x = noise(index, 1) * w;
-                let y = fall * (h + 40.0) - 20.0;
-                frame.with_save(|frame| {
-                    frame.translate(Vector::new(x, y));
-                    frame.rotate(Radians((noise(index, 3) + phase * laps) * TAU));
-                    frame.fill(
-                        &Path::rounded_rectangle(
-                            Point::new(-4.0, -7.0),
-                            Size::new(8.0, 14.0),
-                            2.0.into(),
-                        ),
-                        palette[index % 3],
-                    );
-                });
-            }
-        }
+        Backdrop::Equalizer => equalizer(frame, &full, w, h, colors, phase),
+        Backdrop::Paws => paws(frame, &full, w, h, colors, phase),
+        Backdrop::Halftone => halftone(frame, &full, w, h, colors),
+        Backdrop::Confetti => confetti(frame, &full, w, h, colors, phase),
     }
     // Darker toward the bottom, so the lines and the footer stand out on light covers.
     frame.fill(
@@ -1622,6 +1577,103 @@ fn backdrop(frame: &mut Frame, size: Size, kind: Backdrop, colors: [Color; 3], p
             .add_stop(0.0, Color::TRANSPARENT)
             .add_stop(1.0, alpha(Color::BLACK, 0.25)),
     );
+}
+
+/// Bars along the bottom; each bounces a whole number of times per loop.
+fn equalizer(frame: &mut Frame, full: &Path, w: f32, h: f32, colors: [Color; 3], phase: f32) {
+    frame.fill(
+        full,
+        canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, h))
+            .add_stop(0.0, colors[0])
+            .add_stop(1.0, colors[1]),
+    );
+    let count = 18;
+    let gap = 6.0;
+    let width = (w - gap * (count as f32 + 1.0)) / count as f32;
+    for index in 0..count {
+        let bounces = (1 + index % 3) as f32;
+        let wave = ((phase * bounces + noise(index, 4)) * TAU).sin();
+        let height = h * (0.18 + 0.16 * (wave + 1.0) + 0.12 * noise(index, 5));
+        let x = gap + index as f32 * (width + gap);
+        let top = h - height;
+        frame.fill(
+            &Path::rounded_rectangle(
+                Point::new(x, top),
+                Size::new(width, height + width / 2.0),
+                (width / 2.0).into(),
+            ),
+            canvas::gradient::Linear::new(Point::new(x, top), Point::new(x, h))
+                .add_stop(0.0, colors[2])
+                .add_stop(1.0, alpha(colors[2], 0.25)),
+        );
+    }
+}
+
+/// Paw prints drifting up two rows and right one cell per loop.
+fn paws(frame: &mut Frame, full: &Path, w: f32, h: f32, colors: [Color; 3], phase: f32) {
+    frame.fill(full, colors[1]);
+    let ink = alpha(Color::WHITE, 0.3);
+    let cell = 64.0;
+    let mut row = 0;
+    let mut y = -cell - phase * cell * 2.0;
+    while y < h + cell {
+        let mut x = -cell + phase * cell + if row % 2 == 0 { 0.0 } else { cell / 2.0 };
+        while x < w + cell {
+            paw(
+                frame,
+                Point::new(x, y),
+                22.0,
+                if row % 2 == 0 { -0.3 } else { 0.3 },
+                ink,
+            );
+            x += cell;
+        }
+        y += cell;
+        row += 1;
+    }
+}
+
+/// Dots on a gradient, growing toward the bottom.
+fn halftone(frame: &mut Frame, full: &Path, w: f32, h: f32, colors: [Color; 3]) {
+    frame.fill(
+        full,
+        canvas::gradient::Linear::new(Point::ORIGIN, Point::new(w, h))
+            .add_stop(0.0, colors[2])
+            .add_stop(1.0, colors[1]),
+    );
+    let step = 12.0;
+    let dot = alpha(colors[0], 0.55);
+    let mut y = 0.0;
+    while y < h + step {
+        // Dots grow toward the bottom, like a comic print.
+        let radius = 0.8 + 3.4 * y / h;
+        let mut x = 0.0;
+        while x < w + step {
+            frame.fill(&Path::circle(Point::new(x, y), radius), dot);
+            x += step;
+        }
+        y += step;
+    }
+}
+
+/// Pieces fall one or two card heights per loop.
+fn confetti(frame: &mut Frame, full: &Path, w: f32, h: f32, colors: [Color; 3], phase: f32) {
+    frame.fill(full, colors[0]);
+    let palette = [colors[1], colors[2], Color::WHITE];
+    for index in 0..46 {
+        let laps = (1 + index % 2) as f32;
+        let fall = (noise(index, 2) + phase * laps).fract();
+        let x = noise(index, 1) * w;
+        let y = fall * (h + 40.0) - 20.0;
+        frame.with_save(|frame| {
+            frame.translate(Vector::new(x, y));
+            frame.rotate(Radians((noise(index, 3) + phase * laps) * TAU));
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(-4.0, -7.0), Size::new(8.0, 14.0), 2.0.into()),
+                palette[index % 3],
+            );
+        });
+    }
 }
 
 fn paw(frame: &mut Frame, center: Point, size: f32, tilt: f32, color: Color) {

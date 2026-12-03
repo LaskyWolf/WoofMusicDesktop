@@ -766,28 +766,6 @@ impl State {
         prefs: &'a SettingsStore,
     ) -> Element<'a, Msg> {
         let has_lines = lyrics.is_some_and(|lyrics| !lyrics.lines.is_empty());
-        let action = |label: &'a str, message: Option<Message>| -> Element<'a, Msg> {
-            let enabled = message.is_some();
-            button(text(label).size(14).font(theme::weight(Weight::Medium)))
-                .width(Length::Fill)
-                .padding([9, 14])
-                .on_press_maybe(message.map(crate::Message::Lyrics))
-                .style(move |_, status| button::Style {
-                    background: (status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::hover())),
-                    border: Border::default().rounded(crate::theme::PILL),
-                    text_color: if enabled {
-                        theme::text()
-                    } else {
-                        Color {
-                            a: 0.4,
-                            ..theme::text()
-                        }
-                    },
-                    ..button::Style::default()
-                })
-                .into()
-        };
         let change = |edit: fn(&mut SettingsStore, bool)| {
             move |on| {
                 let mut prefs = prefs.clone();
@@ -795,6 +773,50 @@ impl State {
                 crate::Message::Settings(crate::settings::Message::Change(prefs))
             }
         };
+        let offset = self.offset_control(prefs);
+        let karaoke_note =
+            (self.karaoke && lyrics.is_some_and(|lyrics| !lyrics.has_words())).then(|| {
+                text("No word-timed lyrics found")
+                    .size(12)
+                    .color(theme::secondary())
+            });
+        let copied = self.copied.as_deref() == Some(video_id);
+        let list = column![
+            menu_action("Edit Lyrics…", Some(Message::EditLyrics)),
+            menu_action("Search Lyrics…", Some(Message::SearchLyrics)),
+            menu_action("Refetch Lyrics", Some(Message::Refetch)),
+            menu_action(
+                if copied { "Copied" } else { "Copy Lyrics" },
+                has_lines.then_some(Message::Copy),
+            ),
+            menu_action("Share Card…", has_lines.then_some(Message::ShareCard(None))),
+            divider(),
+            offset,
+            switch_row(
+                "Show Interval Indicator",
+                None,
+                prefs.show_interval_indicator,
+                change(|p, on| p.show_interval_indicator = on),
+            ),
+            switch_row(
+                "Romanize Current Track",
+                None,
+                prefs.romanize_current_track,
+                change(|p, on| p.romanize_current_track = on),
+            ),
+            switch_row("Karaoke", karaoke_note, self.karaoke, |on| {
+                crate::Message::Lyrics(Message::Karaoke(on))
+            }),
+        ]
+        .spacing(2)
+        .padding(6);
+        // It scrolls where the lyrics' card is shorter than the menu.
+        let list = scrollable(list).direction(theme::no_scrollbar());
+        menu_panel(list)
+    }
+
+    /// The lyric offset: typed seconds, a reset, and a slider with fine steps.
+    fn offset_control<'a>(&self, prefs: &'a SettingsStore) -> Element<'a, Msg> {
         let offset = prefs.lyrics_offset_seconds;
         // Typed, unless it changed some other way since.
         let offset_text = if typed_offset(&self.offset) == offset {
@@ -835,7 +857,7 @@ impl State {
                     .style(|_, _| button::Style::default()),
             );
         }
-        let offset = column![
+        column![
             offset_title,
             row![
                 step(MINUS, -0.05),
@@ -848,63 +870,53 @@ impl State {
             .align_y(Alignment::Center),
         ]
         .spacing(6)
-        .padding([8, 14]);
-        let karaoke_note =
-            (self.karaoke && lyrics.is_some_and(|lyrics| !lyrics.has_words())).then(|| {
-                text("No word-timed lyrics found")
-                    .size(12)
-                    .color(theme::secondary())
-            });
-        let copied = self.copied.as_deref() == Some(video_id);
-        let list = column![
-            action("Edit Lyrics…", Some(Message::EditLyrics)),
-            action("Search Lyrics…", Some(Message::SearchLyrics)),
-            action("Refetch Lyrics", Some(Message::Refetch)),
-            action(
-                if copied { "Copied" } else { "Copy Lyrics" },
-                has_lines.then_some(Message::Copy),
-            ),
-            action("Share Card…", has_lines.then_some(Message::ShareCard(None))),
-            divider(),
-            offset,
-            switch_row(
-                "Show Interval Indicator",
-                None,
-                prefs.show_interval_indicator,
-                change(|p, on| p.show_interval_indicator = on),
-            ),
-            switch_row(
-                "Romanize Current Track",
-                None,
-                prefs.romanize_current_track,
-                change(|p, on| p.romanize_current_track = on),
-            ),
-            switch_row("Karaoke", karaoke_note, self.karaoke, |on| {
-                crate::Message::Lyrics(Message::Karaoke(on))
-            }),
-        ]
-        .spacing(2)
-        .padding(6);
-        // It scrolls where the lyrics' card is shorter than the menu.
-        let list = scrollable(list).direction(theme::no_scrollbar());
-        // A solid panel: the lyrics under it would show through glass.
-        container(list)
-            .width(MENU_WIDTH)
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::menu())),
-                border: Border::default().rounded(18).width(1).color(theme::hover()),
-                shadow: Shadow {
-                    color: Color {
-                        a: 0.4,
-                        ..Color::BLACK
-                    },
-                    offset: Vector::new(0.0, 12.0),
-                    blur_radius: 32.0,
-                },
-                ..container::Style::default()
-            })
-            .into()
+        .padding([8, 14])
+        .into()
     }
+}
+
+/// One row of the menu, dimmed when it has nothing to do.
+fn menu_action<'a>(label: &'a str, message: Option<Message>) -> Element<'a, Msg> {
+    let enabled = message.is_some();
+    button(text(label).size(14).font(theme::weight(Weight::Medium)))
+        .width(Length::Fill)
+        .padding([9, 14])
+        .on_press_maybe(message.map(crate::Message::Lyrics))
+        .style(move |_, status| button::Style {
+            background: (status == button::Status::Hovered)
+                .then_some(Background::Color(theme::hover())),
+            border: Border::default().rounded(crate::theme::PILL),
+            text_color: if enabled {
+                theme::text()
+            } else {
+                Color {
+                    a: 0.4,
+                    ..theme::text()
+                }
+            },
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// The menu's solid panel: the lyrics under it would show through glass.
+fn menu_panel<'a>(list: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+    container(list.into())
+        .width(MENU_WIDTH)
+        .style(|_| container::Style {
+            background: Some(Background::Color(theme::menu())),
+            border: Border::default().rounded(18).width(1).color(theme::hover()),
+            shadow: Shadow {
+                color: Color {
+                    a: 0.4,
+                    ..Color::BLACK
+                },
+                offset: Vector::new(0.0, 12.0),
+                blur_radius: 32.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// A sheet's panel: solid, rounded, with a title row.
@@ -1147,84 +1159,11 @@ fn switch_row<'a>(
 /// pops up, cocks its head, barks three times and drops away; on stop it
 /// rises, yawns and a 💤 drifts up.
 fn greeting_view<'a>(greeting: &Greeting) -> Element<'a, Msg> {
-    let t = greeting.time();
-    let ease = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
-    let (lift, bubbles): (f32, Vec<(&str, f32)>) = if greeting.on {
-        let lift = if t < 1.8 {
-            ease(t / 0.4)
-        } else {
-            1.0 - ease((t - 1.8) / 0.3)
-        };
-        let words = if greeting.wolf {
-            ["a-", "woo", "AWOOO!"]
-        } else {
-            ["woof!", "woof!", "WOOF!"]
-        };
-        let starts = if greeting.wolf {
-            [0.9, 1.2, 1.5]
-        } else {
-            [0.7, 1.0, 1.3]
-        };
-        // Each bark pops in, floats up and fades over 0.6 s.
-        let bubbles = words
-            .into_iter()
-            .zip(starts)
-            .map(|(word, start)| (word, (t - start) / 0.6))
-            .collect();
-        (lift, bubbles)
-    } else {
-        let lift = if t < 2.4 {
-            ease(t / 0.5)
-        } else {
-            1.0 - ease((t - 2.4) / 0.6)
-        };
-        let sleep = if greeting.wolf { "🌙" } else { "💤" };
-        (lift, vec![(sleep, (t - 0.8) / 1.8)])
-    };
+    let (lift, bubbles) = greeting_motion(greeting);
     let mascot = text(if greeting.wolf { "🐺" } else { "🐶" }).size(12.0 + 40.0 * lift);
-    let bubble_row = row(bubbles.into_iter().map(|(word, progress)| {
-        let shown = (0.0..1.0).contains(&progress);
-        let alpha = if progress < 0.6 {
-            1.0
-        } else {
-            1.0 - (progress - 0.6) / 0.4
-        };
-        let rise = 26.0 * ease(progress);
-        let label = text(word)
-            .size(if word.chars().any(char::is_uppercase) {
-                17
-            } else {
-                13
-            })
-            .font(theme::weight(Weight::Black))
-            .color(Color {
-                a: alpha,
-                ..Color::BLACK
-            });
-        let bubble = container(label)
-            .padding([4, 10])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: alpha,
-                    ..Color::WHITE
-                })),
-                border: Border::default().rounded(14),
-                ..container::Style::default()
-            });
-        // Keeps its slot while hidden, so the others do not jump.
-        let slot: Element<'a, Msg> = if shown {
-            bubble.into()
-        } else {
-            Space::new().into()
-        };
-        container(slot)
-            .height(Length::Fixed(56.0))
-            .padding(iced::Padding::ZERO.bottom(rise))
-            .align_bottom(Length::Fixed(56.0))
-            .width(Length::Fixed(74.0))
-            .align_x(Alignment::Center)
-            .into()
-    }));
+    let bubble_row = row(bubbles
+        .into_iter()
+        .map(|(word, progress)| bark_bubble(word, progress)));
     column![
         bubble_row,
         container(mascot)
@@ -1233,6 +1172,87 @@ fn greeting_view<'a>(greeting: &Greeting) -> Element<'a, Msg> {
     ]
     .align_x(Alignment::Center)
     .into()
+}
+
+/// A cubic ease-out over 0..1.
+fn ease(x: f32) -> f32 {
+    1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3)
+}
+
+/// How far the mascot is up (0..1), and each bubble's word with its progress.
+fn greeting_motion(greeting: &Greeting) -> (f32, Vec<(&'static str, f32)>) {
+    let t = greeting.time();
+    if !greeting.on {
+        let lift = if t < 2.4 {
+            ease(t / 0.5)
+        } else {
+            1.0 - ease((t - 2.4) / 0.6)
+        };
+        let sleep = if greeting.wolf { "🌙" } else { "💤" };
+        return (lift, vec![(sleep, (t - 0.8) / 1.8)]);
+    }
+    let lift = if t < 1.8 {
+        ease(t / 0.4)
+    } else {
+        1.0 - ease((t - 1.8) / 0.3)
+    };
+    let (words, starts) = if greeting.wolf {
+        (["a-", "woo", "AWOOO!"], [0.9, 1.2, 1.5])
+    } else {
+        (["woof!", "woof!", "WOOF!"], [0.7, 1.0, 1.3])
+    };
+    // Each bark pops in, floats up and fades over 0.6 s.
+    let bubbles = words
+        .into_iter()
+        .zip(starts)
+        .map(|(word, start)| (word, (t - start) / 0.6))
+        .collect();
+    (lift, bubbles)
+}
+
+/// One bark's bubble, rising and fading as `progress` goes from 0 to 1.
+fn bark_bubble<'a>(word: &'static str, progress: f32) -> Element<'a, Msg> {
+    let shown = (0.0..1.0).contains(&progress);
+    let alpha = if progress < 0.6 {
+        1.0
+    } else {
+        1.0 - (progress - 0.6) / 0.4
+    };
+    let rise = 26.0 * ease(progress);
+    let label = text(word)
+        .size(if word.chars().any(char::is_uppercase) {
+            17
+        } else {
+            13
+        })
+        .font(theme::weight(Weight::Black))
+        .color(Color {
+            a: alpha,
+            ..Color::BLACK
+        });
+    let bubble = container(label)
+        .padding([4, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: alpha,
+                ..Color::WHITE
+            })),
+            border: Border::default().rounded(14),
+            ..container::Style::default()
+        });
+    // Keeps its slot while hidden, so the others do not jump.
+    let slot: Element<'a, Msg> = if shown {
+        bubble.into()
+    } else {
+        Space::new().into()
+    };
+    container(slot)
+        .height(Length::Fixed(56.0))
+        .padding(iced::Padding::ZERO.bottom(rise))
+        .align_bottom(Length::Fixed(56.0))
+        .width(Length::Fixed(74.0))
+        .align_x(Alignment::Center)
+        .into()
 }
 
 /// Step 1 (Swift `pickStep`): the lines with a tick each, up to four.
@@ -1263,59 +1283,13 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
     ]
     .align_y(Alignment::Center)
     .padding([16, 18]);
-    let lines = column(composer.lines.iter().enumerate().map(|(index, line)| {
-        let on = composer.picked.contains(&index);
-        let mark: Element<'_, Msg> = if on {
-            container(ui::icon(TICK, 16.0).style(|_, _| iced::widget::svg::Style {
-                color: Some(theme::ON_ACCENT),
-            }))
-            .center(22)
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::accent())),
-                border: Border::default().rounded(11),
-                ..container::Style::default()
-            })
-            .into()
-        } else {
-            ui::icon(CIRCLE, 22.0)
-                .style(|_, _| iced::widget::svg::Style {
-                    color: Some(Color {
-                        a: 0.35,
-                        ..theme::text()
-                    }),
-                })
-                .into()
-        };
-        button(
-            row![
-                mark,
-                text(line.as_str())
-                    .size(15)
-                    .font(theme::weight(if on {
-                        Weight::Semibold
-                    } else {
-                        Weight::Normal
-                    }))
-                    .color(if on {
-                        theme::text()
-                    } else {
-                        theme::secondary()
-                    }),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([9, 14])
-        .on_press(crate::Message::Lyrics(Message::Pick(index)))
-        .style(|_, status| button::Style {
-            background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(crate::theme::PILL),
-            ..button::Style::default()
-        })
-        .into()
-    }))
+    let lines = column(
+        composer
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| pick_row(index, line, composer.picked.contains(&index))),
+    )
     .padding([0, 8]);
     let list = scrollable(lines)
         .id(PICK_SCROLL)
@@ -1328,6 +1302,60 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
         Length::Fixed(620.0),
         column![header, list].padding(iced::Padding::ZERO.bottom(10)),
     )
+}
+
+/// One line with its tick, picked or not.
+fn pick_row(index: usize, line: &str, on: bool) -> Element<'_, Msg> {
+    let mark: Element<'_, Msg> = if on {
+        container(ui::icon(TICK, 16.0).style(|_, _| iced::widget::svg::Style {
+            color: Some(theme::ON_ACCENT),
+        }))
+        .center(22)
+        .style(|_| container::Style {
+            background: Some(Background::Color(theme::accent())),
+            border: Border::default().rounded(11),
+            ..container::Style::default()
+        })
+        .into()
+    } else {
+        ui::icon(CIRCLE, 22.0)
+            .style(|_, _| iced::widget::svg::Style {
+                color: Some(Color {
+                    a: 0.35,
+                    ..theme::text()
+                }),
+            })
+            .into()
+    };
+    button(
+        row![
+            mark,
+            text(line)
+                .size(15)
+                .font(theme::weight(if on {
+                    Weight::Semibold
+                } else {
+                    Weight::Normal
+                }))
+                .color(if on {
+                    theme::text()
+                } else {
+                    theme::secondary()
+                }),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([9, 14])
+    .on_press(crate::Message::Lyrics(Message::Pick(index)))
+    .style(|_, status| button::Style {
+        background: (status == button::Status::Hovered)
+            .then_some(Background::Color(theme::hover())),
+        border: Border::default().rounded(crate::theme::PILL),
+        ..button::Style::default()
+    })
+    .into()
 }
 
 const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></g></svg>"##;

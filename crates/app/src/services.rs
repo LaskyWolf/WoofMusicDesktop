@@ -1743,41 +1743,92 @@ impl Library {
     }
 
     fn read(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Self> {
-        let hidden = |id: &str| PlaylistEntity::HIDDEN_IDS.contains(&id);
-        let strings = |sql: &str| {
-            db.read(|conn| {
-                conn.prepare(sql)?
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-        };
-        let counts = song_counts(db)?;
-        let mut own_playlists = HashSet::new();
-        let playlists = db.fetch_all_sql::<PlaylistEntity>(
-            "SELECT * FROM playlist WHERE bookmarked_at IS NOT NULL ORDER BY name",
-            [],
-        )?;
-        let playlists = sorted(playlists, sort, |playlist| playlist.bookmarked_at)
-            .into_iter()
-            .filter(|playlist| !hidden(&playlist.id))
-            .map(|playlist| {
-                let subtitle = counts
-                    .get(&playlist.id)
-                    .map_or_else(String::new, |n| songs_label(*n));
-                if playlist.is_editable {
-                    own_playlists.insert(playlist.id.clone());
-                }
-                let item = YTItem::Playlist(PlaylistItem {
-                    id: playlist.id,
-                    title: playlist.name,
-                    author: None,
-                    thumbnail_url: playlist.thumbnail_url,
-                    song_count: None,
-                });
-                (item, subtitle)
-            })
-            .collect();
-        let albums = sorted(db.fetch_all_albums()?, sort, |album| album.bookmarked_at)
+        let (playlists, own_playlists) = library_playlists(db, sort)?;
+        Ok(Self {
+            liked_count: db.fetch_all_liked_song_count()?,
+            liked_covers: strings(
+                db,
+                "SELECT thumbnail_url FROM song WHERE liked = 1 AND thumbnail_url <> '' \
+                 GROUP BY thumbnail_url ORDER BY MAX(create_date) DESC LIMIT 4",
+            )?,
+            top_covers: strings(
+                db,
+                "SELECT thumbnail_url FROM song WHERE total_play_time > 0 AND thumbnail_url <> '' \
+                 ORDER BY total_play_time DESC LIMIT 2",
+            )?,
+            downloaded_count: db.read(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM downloaded_track", [], |row| {
+                    row.get(0)
+                })
+            })?,
+            downloaded_covers: strings(
+                db,
+                "SELECT thumbnail_url FROM downloaded_track WHERE thumbnail_url <> '' \
+                 ORDER BY downloaded_at DESC LIMIT 2",
+            )?,
+            playlists,
+            own_playlists,
+            albums: library_albums(db, sort)?,
+            artists: library_artists(db, sort)?,
+            podcasts: library_podcasts(db, sort)?,
+        })
+    }
+}
+
+/// The first column of every row `sql` returns.
+fn strings(db: &DatabaseService, sql: &str) -> rusqlite::Result<Vec<String>> {
+    db.read(|conn| {
+        conn.prepare(sql)?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+}
+
+fn hidden(id: &str) -> bool {
+    PlaylistEntity::HIDDEN_IDS.contains(&id)
+}
+
+/// Library items, each with the subtitle its tile shows.
+type Tiles = Vec<(YTItem, String)>;
+
+/// The saved playlists with their song counts, and which of them are yours.
+fn library_playlists(
+    db: &DatabaseService,
+    sort: LibrarySort,
+) -> rusqlite::Result<(Tiles, HashSet<String>)> {
+    let counts = song_counts(db)?;
+    let mut own_playlists = HashSet::new();
+    let playlists = db.fetch_all_sql::<PlaylistEntity>(
+        "SELECT * FROM playlist WHERE bookmarked_at IS NOT NULL ORDER BY name",
+        [],
+    )?;
+    let playlists = sorted(playlists, sort, |playlist| playlist.bookmarked_at)
+        .into_iter()
+        .filter(|playlist| !hidden(&playlist.id))
+        .map(|playlist| {
+            let subtitle = counts
+                .get(&playlist.id)
+                .map_or_else(String::new, |n| songs_label(*n));
+            if playlist.is_editable {
+                own_playlists.insert(playlist.id.clone());
+            }
+            let item = YTItem::Playlist(PlaylistItem {
+                id: playlist.id,
+                title: playlist.name,
+                author: None,
+                thumbnail_url: playlist.thumbnail_url,
+                song_count: None,
+            });
+            (item, subtitle)
+        })
+        .collect();
+    Ok((playlists, own_playlists))
+}
+
+/// The saved albums with their song counts.
+fn library_albums(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Tiles> {
+    Ok(
+        sorted(db.fetch_all_albums()?, sort, |album| album.bookmarked_at)
             .into_iter()
             .map(|album| {
                 let subtitle = songs_label(album.song_count);
@@ -1792,29 +1843,39 @@ impl Library {
                 });
                 (item, subtitle)
             })
-            .collect();
-        let artists = db.fetch_all_sql::<trop::database::entities::artist_entity::ArtistEntity>(
-            "SELECT * FROM artist WHERE bookmarked_at IS NOT NULL ORDER BY name",
-            [],
-        )?;
-        let artists = sorted(artists, sort, |artist| artist.bookmarked_at)
-            .into_iter()
-            .map(|artist| {
-                let subtitle = if artist.is_podcast_channel {
-                    "Podcast Channel"
-                } else {
-                    "Artist"
-                };
-                let item = YTItem::Artist(ArtistItem {
-                    browse_id: artist.id,
-                    name: artist.name,
-                    thumbnail_url: artist.thumbnail_url,
-                    is_subscribed: true,
-                });
-                (item, subtitle.to_owned())
-            })
-            .collect();
-        let podcasts = sorted(db.fetch_all_podcasts()?, sort, |show| show.subscribed_at)
+            .collect(),
+    )
+}
+
+/// The followed artists and podcast channels.
+fn library_artists(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Tiles> {
+    let artists = db.fetch_all_sql::<trop::database::entities::artist_entity::ArtistEntity>(
+        "SELECT * FROM artist WHERE bookmarked_at IS NOT NULL ORDER BY name",
+        [],
+    )?;
+    Ok(sorted(artists, sort, |artist| artist.bookmarked_at)
+        .into_iter()
+        .map(|artist| {
+            let subtitle = if artist.is_podcast_channel {
+                "Podcast Channel"
+            } else {
+                "Artist"
+            };
+            let item = YTItem::Artist(ArtistItem {
+                browse_id: artist.id,
+                name: artist.name,
+                thumbnail_url: artist.thumbnail_url,
+                is_subscribed: true,
+            });
+            (item, subtitle.to_owned())
+        })
+        .collect())
+}
+
+/// The subscribed podcasts.
+fn library_podcasts(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Tiles> {
+    Ok(
+        sorted(db.fetch_all_podcasts()?, sort, |show| show.subscribed_at)
             .into_iter()
             .filter(|podcast| !hidden(&podcast.id))
             .map(|podcast| {
@@ -1827,33 +1888,8 @@ impl Library {
                 // The library stores no author.
                 (item, "Podcast".to_owned())
             })
-            .collect();
-        Ok(Self {
-            liked_count: db.fetch_all_liked_song_count()?,
-            liked_covers: strings(
-                "SELECT thumbnail_url FROM song WHERE liked = 1 AND thumbnail_url <> '' \
-                 GROUP BY thumbnail_url ORDER BY MAX(create_date) DESC LIMIT 4",
-            )?,
-            top_covers: strings(
-                "SELECT thumbnail_url FROM song WHERE total_play_time > 0 AND thumbnail_url <> '' \
-                 ORDER BY total_play_time DESC LIMIT 2",
-            )?,
-            downloaded_count: db.read(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM downloaded_track", [], |row| {
-                    row.get(0)
-                })
-            })?,
-            downloaded_covers: strings(
-                "SELECT thumbnail_url FROM downloaded_track WHERE thumbnail_url <> '' \
-                 ORDER BY downloaded_at DESC LIMIT 2",
-            )?,
-            playlists,
-            own_playlists,
-            albums,
-            artists,
-            podcasts,
-        })
-    }
+            .collect(),
+    )
 }
 
 pub fn songs_label(count: i64) -> String {

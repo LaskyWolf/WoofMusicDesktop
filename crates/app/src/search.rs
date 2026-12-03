@@ -573,57 +573,9 @@ impl State {
             .filter(|songs| !songs.is_empty());
         let hero = artist_hero(covers, shown, page, songs, area.width, small, face);
 
-        let similar: Vec<_> = page
-            .into_iter()
-            .flat_map(|(.., shelves)| shelves)
-            .filter(|item| matches!(item, YTItem::Artist(_)))
-            .map(|item| (item, "Artist".to_owned()))
-            .collect();
         let height = (area.height - above - face - GAP).max(0.0);
         let body = Size::new(area.width, (height - HEADING).max(0.0));
-        let half = Size::new((area.width - 2.0 * GAP) / 2.0, body.height);
-        // The albums, in the room the songs leave.
-        let music = |songs: &'a Arc<Vec<SongItem>>, width: f32| {
-            let listed = songs.len() as f32 * ui::TRACK_ROW;
-            let left = body.height - listed - HEADING - GAP;
-            let albums: Vec<_> = page
-                .into_iter()
-                .flat_map(|(.., shelves)| shelves)
-                .filter(|item| matches!(item, YTItem::Album(_)))
-                .map(|item| (item, ui::subtitle(item)))
-                .collect();
-            let fits = left >= ALBUMS && !albums.is_empty();
-            let height = if fits { listed } else { body.height };
-            let songs = tiles::songs(covers, songs, playing, width, false);
-            let mut music = column![heading("Top songs"), container(songs).height(height)];
-            if fits {
-                let covers = tiles::covers(covers, albums, Size::new(width, left), ui::open);
-                music = music
-                    .push(Space::new().height(GAP))
-                    .push(heading("Albums"))
-                    .push(covers);
-            }
-            music.width(width)
-        };
-        let below: Element<'a, Message> = match (songs, similar.is_empty()) {
-            (Some(songs), false) => row![
-                music(songs, half.width),
-                column![
-                    heading("Similar artists"),
-                    tiles::covers(covers, similar, half, show)
-                ]
-                .width(half.width),
-            ]
-            .spacing(2.0 * GAP)
-            .into(),
-            (Some(songs), true) => music(songs, body.width).into(),
-            (None, false) => column![
-                heading("Similar artists"),
-                tiles::covers(covers, similar, body, show)
-            ]
-            .into(),
-            (None, true) => Space::new().into(),
-        };
+        let below = artist_below(covers, page, songs, playing, body);
         let mut whole = column![];
         if let Some(others) = others {
             whole = whole.push(container(ui::sideways(others)).height(BAR).clip(true));
@@ -828,18 +780,8 @@ impl App {
     pub(crate) fn search_page(&self) -> Element<'_, Message> {
         let search = &self.search;
         let results = match &search.results {
-            None | Some(Load::Loading) => return tiles::note("Loading…"),
-            Some(Load::Failed(error)) => {
-                return container(woof_look::empty(
-                    woof_look::Page::Error,
-                    "Search failed",
-                    error.clone(),
-                    Some(ui::pill_button("Try again", wrap(Msg::Retry))),
-                ))
-                .center(Length::Fill)
-                .into();
-            }
             Some(Load::Loaded(results)) => results,
+            other => return search_waiting(other.as_ref()),
         };
         let Some(top) = search.top() else {
             if search.awaits_videos {
@@ -874,30 +816,37 @@ impl App {
             first = first.push(section_tile(&self.covers, section, playing, size, small));
         }
         sections.push(first.into());
-        let hide_videos = self.settings.prefs.hide_videos;
         for (index, section) in search.shown.iter().enumerate() {
-            if index == songs || section.items.is_empty() {
-                continue;
+            if index != songs && !section.items.is_empty() {
+                sections.push(self.result_shelf(section, playing));
             }
-            let items = &section.items;
-            let shape = if ui::songs_of(items).len() == items.len() {
-                ui::Shelf::Rows
-            } else if !hide_videos && YTItem::are_all_videos(items) {
-                ui::Shelf::Videos
-            } else {
-                ui::Shelf::Cards
-            };
-            sections.push(ui::shelf(
-                &self.covers,
-                &section.title,
-                items,
-                shape,
-                &ui::songs_of(items),
-                playing,
-                self.likes(),
-            ));
         }
         ui::scroll_page(sections)
+    }
+
+    /// One results section as a shelf: rows for songs, video cards or plain cards.
+    fn result_shelf<'a>(
+        &'a self,
+        section: &'a SearchSection,
+        playing: Option<&'a str>,
+    ) -> Element<'a, Message> {
+        let items = &section.items;
+        let shape = if ui::songs_of(items).len() == items.len() {
+            ui::Shelf::Rows
+        } else if !self.settings.prefs.hide_videos && YTItem::are_all_videos(items) {
+            ui::Shelf::Videos
+        } else {
+            ui::Shelf::Cards
+        };
+        ui::shelf(
+            &self.covers,
+            &section.title,
+            items,
+            shape,
+            &ui::songs_of(items),
+            playing,
+            self.likes(),
+        )
     }
 
     /// While typing: the best match for the words and its first songs, and
@@ -934,32 +883,7 @@ impl App {
                     .map(|item| tiles::item(&self.covers, item, width)),
             );
         }
-        let all = row![
-            text(ui::fit(
-                &format!("Show all results for \"{typed}\""),
-                width - 90.0,
-                15.0
-            ))
-            .size(15)
-            .wrapping(text::Wrapping::None)
-            .width(Length::Fill),
-            text("Enter").size(12).color(theme::secondary()),
-        ]
-        .align_y(Alignment::Center);
-        let all = button(all)
-            .padding([10, 12])
-            .width(Length::Fill)
-            .on_press(wrap(Msg::Submit))
-            .style(|_, status| button::Style {
-                background: Some(Background::Color(match status {
-                    button::Status::Hovered => theme::placeholder(),
-                    _ => theme::hover(),
-                })),
-                border: Border::default().rounded(12),
-                text_color: theme::text(),
-                ..button::Style::default()
-            });
-        lines.push(container(all).padding(Padding::ZERO.top(12)).into());
+        lines.push(show_all(typed, width));
         tiles::list(lines)
     }
 
@@ -1292,6 +1216,120 @@ fn artist_page(shown: &Shown) -> Option<ArtistPage<'_>> {
         },
         _ => None,
     }
+}
+
+/// The page while results load or after they failed.
+fn search_waiting<'a>(results: Option<&Load<Results>>) -> Element<'a, Message> {
+    match results {
+        Some(Load::Failed(error)) => container(woof_look::empty(
+            woof_look::Page::Error,
+            "Search failed",
+            error.clone(),
+            Some(ui::pill_button("Try again", wrap(Msg::Retry))),
+        ))
+        .center(Length::Fill)
+        .into(),
+        _ => tiles::note("Loading…"),
+    }
+}
+
+/// The button that runs the search for everything typed.
+fn show_all<'a>(typed: &str, width: f32) -> Element<'a, Message> {
+    let all = row![
+        text(ui::fit(
+            &format!("Show all results for \"{typed}\""),
+            width - 90.0,
+            15.0
+        ))
+        .size(15)
+        .wrapping(text::Wrapping::None)
+        .width(Length::Fill),
+        text("Enter").size(12).color(theme::secondary()),
+    ]
+    .align_y(Alignment::Center);
+    let all = button(all)
+        .padding([10, 12])
+        .width(Length::Fill)
+        .on_press(wrap(Msg::Submit))
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered => theme::placeholder(),
+                _ => theme::hover(),
+            })),
+            border: Border::default().rounded(12),
+            text_color: theme::text(),
+            ..button::Style::default()
+        });
+    container(all).padding(Padding::ZERO.top(12)).into()
+}
+
+/// Below an artist's hero: the top songs, with the albums where they fit,
+/// beside similar artists.
+fn artist_below<'a>(
+    covers: &'a Covers,
+    page: Option<ArtistPage<'a>>,
+    songs: Option<&'a Arc<Vec<SongItem>>>,
+    playing: Option<&'a str>,
+    body: Size,
+) -> Element<'a, Message> {
+    let similar: Vec<_> = page
+        .into_iter()
+        .flat_map(|(.., shelves)| shelves)
+        .filter(|item| matches!(item, YTItem::Artist(_)))
+        .map(|item| (item, "Artist".to_owned()))
+        .collect();
+    let half = Size::new((body.width - 2.0 * GAP) / 2.0, body.height);
+    let music = |songs, width| artist_music(covers, page, songs, playing, width, body.height);
+    match (songs, similar.is_empty()) {
+        (Some(songs), false) => row![
+            music(songs, half.width),
+            column![
+                heading("Similar artists"),
+                tiles::covers(covers, similar, half, show)
+            ]
+            .width(half.width),
+        ]
+        .spacing(2.0 * GAP)
+        .into(),
+        (Some(songs), true) => music(songs, body.width).into(),
+        (None, false) => column![
+            heading("Similar artists"),
+            tiles::covers(covers, similar, body, show)
+        ]
+        .into(),
+        (None, true) => Space::new().into(),
+    }
+}
+
+/// An artist's top songs, then the albums in the room the songs leave.
+fn artist_music<'a>(
+    covers: &'a Covers,
+    page: Option<ArtistPage<'a>>,
+    songs: &'a Arc<Vec<SongItem>>,
+    playing: Option<&'a str>,
+    width: f32,
+    room: f32,
+) -> iced::widget::Column<'a, Message> {
+    let listed = songs.len() as f32 * ui::TRACK_ROW;
+    let left = room - listed - HEADING - GAP;
+    let albums: Vec<_> = page
+        .into_iter()
+        .flat_map(|(.., shelves)| shelves)
+        .filter(|item| matches!(item, YTItem::Album(_)))
+        .map(|item| (item, ui::subtitle(item)))
+        .collect();
+    let fits = left >= ALBUMS && !albums.is_empty();
+    let height = if fits { listed } else { room };
+    let songs = tiles::songs(covers, songs, playing, width, false);
+    let mut music = column![heading("Top songs"), container(songs).height(height)];
+    if fits {
+        let covers = tiles::covers(covers, albums, Size::new(width, left), ui::open);
+        music = music
+            .push(Space::new().height(GAP))
+            .push(heading("Albums"))
+            .push(covers);
+    }
+    music.width(width)
 }
 
 type ArtistPage<'a> = (

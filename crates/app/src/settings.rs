@@ -660,7 +660,49 @@ impl State {
     }
 
     fn appearance(&self) -> Element<'_, crate::Message> {
+        sections(vec![
+            (
+                "Theme",
+                "Choose how the app follows your device appearance.",
+                self.theme_group(),
+            ),
+            (
+                "Accent Color",
+                if cfg!(target_os = "linux") {
+                    "Applies to buttons, highlights and the app icon."
+                } else {
+                    "Applies to buttons and highlights."
+                },
+                group(vec![self.accents()]),
+            ),
+            (
+                "Player",
+                "Immersive spreads the cover behind the controls. Card shows it as a square on one colour from the cover.",
+                self.player_style_group(),
+            ),
+            ("Library", "", self.library_group()),
+            ("Lyrics", "", self.lyrics_group()),
+            ("General", "", self.start_page_group()),
+        ])
+    }
+
+    /// The light, dark or system theme switch.
+    fn theme_group(&self) -> Element<'_, crate::Message> {
         let prefs = &self.prefs;
+        group(vec![plain(
+            "Theme Mode",
+            segmented(ThemeMode::ALL.map(|mode| {
+                (
+                    mode.display_name(),
+                    prefs.theme_mode == mode,
+                    self.set(|p| p.theme_mode = mode),
+                )
+            })),
+        )])
+    }
+
+    /// One round swatch per accent colour, the chosen one ticked.
+    fn accents(&self) -> Element<'_, crate::Message> {
         let swatches = theme::ACCENTS.iter().map(|&(name, color)| {
             // An unknown saved name shows the default as chosen, as it is applied.
             let chosen = theme::accent() == color;
@@ -686,109 +728,89 @@ impl State {
                 })
                 .into()
         });
-        let accents = container(
+        container(
             iced::widget::Row::with_children(swatches)
                 .spacing(14)
                 .wrap()
                 .vertical_spacing(14),
         )
-        .padding([16, 18]);
-        sections(vec![
-            (
-                "Theme",
-                "Choose how the app follows your device appearance.",
-                group(vec![plain(
-                    "Theme Mode",
-                    segmented(ThemeMode::ALL.map(|mode| {
-                        (
-                            mode.display_name(),
-                            prefs.theme_mode == mode,
-                            self.set(|p| p.theme_mode = mode),
-                        )
-                    })),
-                )]),
+        .padding([16, 18])
+        .into()
+    }
+
+    /// The player style and player background switches.
+    fn player_style_group(&self) -> Element<'_, crate::Message> {
+        let prefs = &self.prefs;
+        group(vec![
+            plain(
+                "Player Style",
+                segmented(PlayerStyle::ALL.map(|style| {
+                    (
+                        style.display_name(),
+                        prefs.player_style == style,
+                        self.set(|p| p.player_style = style),
+                    )
+                })),
             ),
-            (
-                "Accent Color",
-                if cfg!(target_os = "linux") {
-                    "Applies to buttons, highlights and the app icon."
-                } else {
-                    "Applies to buttons and highlights."
-                },
-                group(vec![accents.into()]),
-            ),
-            (
-                "Player",
-                "Immersive spreads the cover behind the controls. Card shows it as a square on one colour from the cover.",
-                group(vec![
-                    plain(
-                        "Player Style",
-                        segmented(PlayerStyle::ALL.map(|style| {
-                            (
-                                style.display_name(),
-                                prefs.player_style == style,
-                                self.set(|p| p.player_style = style),
-                            )
-                        })),
-                    ),
-                    plain(
-                        "Player Background",
-                        segmented(PlayerBackgroundStyle::ALL.map(|style| {
-                            (
-                                style.display_name(),
-                                prefs.player_background_style == style,
-                                self.set(|p| p.player_background_style = style),
-                            )
-                        })),
-                    ),
-                ]),
-            ),
-            (
-                "Library",
-                "",
-                group(vec![plain(
-                    "Library Layout",
-                    segmented(LibraryLayout::ALL.map(|layout| {
-                        (
-                            layout.display_name(),
-                            prefs.library_layout == layout,
-                            self.set(|p| p.library_layout = layout),
-                        )
-                    })),
-                )]),
-            ),
-            (
-                "Lyrics",
-                "",
-                group(vec![plain(
-                    "Lyrics Alignment",
-                    segmented(LyricsAlignment::ALL.map(|alignment| {
-                        (
-                            alignment.display_name(),
-                            prefs.lyrics_alignment == alignment,
-                            self.set(|p| p.lyrics_alignment = alignment),
-                        )
-                    })),
-                )]),
-            ),
-            (
-                "General",
-                "",
-                group(vec![setting(
-                    "Start Page",
-                    caption("The page WoofMusic opens on."),
-                    Some(segmented(DEFAULT_TABS.iter().enumerate().map(
-                        |(index, label)| {
-                            (
-                                *label,
-                                prefs.default_tab == index,
-                                self.set(|p| p.default_tab = index),
-                            )
-                        },
-                    ))),
-                )]),
+            plain(
+                "Player Background",
+                segmented(PlayerBackgroundStyle::ALL.map(|style| {
+                    (
+                        style.display_name(),
+                        prefs.player_background_style == style,
+                        self.set(|p| p.player_background_style = style),
+                    )
+                })),
             ),
         ])
+    }
+
+    /// The library layout switch.
+    fn library_group(&self) -> Element<'_, crate::Message> {
+        let prefs = &self.prefs;
+        group(vec![plain(
+            "Library Layout",
+            segmented(LibraryLayout::ALL.map(|layout| {
+                (
+                    layout.display_name(),
+                    prefs.library_layout == layout,
+                    self.set(|p| p.library_layout = layout),
+                )
+            })),
+        )])
+    }
+
+    /// The lyrics alignment switch.
+    fn lyrics_group(&self) -> Element<'_, crate::Message> {
+        let prefs = &self.prefs;
+        group(vec![plain(
+            "Lyrics Alignment",
+            segmented(LyricsAlignment::ALL.map(|alignment| {
+                (
+                    alignment.display_name(),
+                    prefs.lyrics_alignment == alignment,
+                    self.set(|p| p.lyrics_alignment = alignment),
+                )
+            })),
+        )])
+    }
+
+    /// The page the app opens on.
+    fn start_page_group(&self) -> Element<'_, crate::Message> {
+        let prefs = &self.prefs;
+        group(vec![setting(
+            "Start Page",
+            caption("The page WoofMusic opens on."),
+            Some(segmented(DEFAULT_TABS.iter().enumerate().map(
+                |(index, label)| {
+                    (
+                        *label,
+                        prefs.default_tab == index,
+                        self.set(|p| p.default_tab = index),
+                    )
+                },
+            ))),
+        )])
     }
 
     fn player<'a>(
@@ -1119,31 +1141,7 @@ impl State {
             let check = check.clone().unwrap_or_else(|| "Checking…".to_owned());
             rows.push(("Account Check", check));
         }
-        let mut text_report = Vec::new();
-        let mut list = Vec::new();
-        for (title, rows) in report {
-            text_report.push(format!("## {title}"));
-            let mut cells = Vec::new();
-            for (label, value) in rows {
-                text_report.push(format!("{label}: {value}"));
-                cells.push(
-                    row![
-                        text(label)
-                            .size(14)
-                            .font(theme::weight(Weight::Medium))
-                            .width(Length::Fixed(180.0)),
-                        text(value)
-                            .size(14)
-                            .color(theme::secondary())
-                            .width(Length::Fill),
-                    ]
-                    .spacing(16)
-                    .padding([12, 18])
-                    .into(),
-                );
-            }
-            list.push((title, "", group(cells)));
-        }
+        let (mut text_report, list) = report_groups(report);
         text_report.push("## Recent Problems".to_owned());
         text_report.extend(self.problems.iter().cloned());
         let checking = matches!(self.account_check, Some(None));
@@ -1173,7 +1171,7 @@ impl State {
             Space::new().height(12),
             row![copy, check].spacing(8).align_y(Alignment::Center),
             Space::new().height(28),
-            sections(list),
+            list,
             Space::new().height(32),
             ui::section_title("Recent Problems"),
             Space::new().height(12),
@@ -1275,113 +1273,31 @@ impl State {
         song: Option<&SongItem>,
     ) -> Element<'a, crate::Message> {
         let options = status.discord_options.clone();
-        let flag = |on: bool, change: fn(&mut DiscordSettings, bool)| {
-            let options = options.clone();
-            toggle(on, move |on| {
-                let mut options = options.clone();
-                change(&mut options, on);
-                crate::Message::Settings(Message::DiscordOptions(Box::new(options)))
-            })
-        };
-        let field = |hint: &'static str, value: &str, change: fn(&mut DiscordSettings, String)| {
-            let options = options.clone();
-            text_input(hint, value)
-                .on_input(move |value| {
-                    let mut options = options.clone();
-                    change(&mut options, value);
-                    crate::Message::Settings(Message::DiscordOptions(Box::new(options)))
-                })
-                .size(14)
-                .padding([8, 12])
-                .width(Length::Fixed(300.0))
-                .style(ui::field_style)
-                .into()
-        };
-        let mut rows = vec![plain(
+        let advanced = plain(
             "Advanced Mode",
-            flag(options.advanced_mode, |o, on| o.advanced_mode = on),
-        )];
+            discord_flag(&options, options.advanced_mode, |o, on| {
+                o.advanced_mode = on
+            }),
+        );
         if !options.advanced_mode {
             return sections(vec![
                 (
                     "Discord Options",
                     "Advanced Mode lets you change the activity, its text and its buttons.",
-                    group(rows),
+                    group(vec![advanced]),
                 ),
                 ("Preview", "", discord_preview(&options, song)),
             ]);
         }
-        let kinds = [
-            ("Playing", "0"),
-            ("Listening", "2"),
-            ("Watching", "3"),
-            ("Competing", "5"),
-        ];
-        rows.push(plain(
-            "Activity Type",
-            segmented(kinds.map(|(label, value)| {
-                let mut next = options.clone();
-                next.activity_type = value.into();
-                (
-                    label,
-                    options.activity_type == value,
-                    crate::Message::Settings(Message::DiscordOptions(Box::new(next))),
-                )
-            })),
-        ));
-        rows.push(plain(
-            "Activity Name",
-            field("Artist name", &options.activity_name, |o, v| {
-                o.activity_name = v
-            }),
-        ));
-        rows.push(plain(
-            "State Template",
-            field("{artist.name}", &options.state_template, |o, v| {
-                o.state_template = v
-            }),
-        ));
-        rows.push(plain(
-            "Details Template",
-            field("{song.name}", &options.details_template, |o, v| {
-                o.details_template = v
-            }),
-        ));
-        let mut buttons = vec![plain(
-            "Button 1",
-            flag(options.button1_enabled, |o, on| o.button1_enabled = on),
-        )];
-        if options.button1_enabled {
-            buttons.push(plain(
-                "Label",
-                field("Label", &options.button1_label, |o, v| o.button1_label = v),
-            ));
-            buttons.push(plain(
-                "URL",
-                field("URL", &options.button1_url, |o, v| o.button1_url = v),
-            ));
-        }
-        buttons.push(plain(
-            "Button 2",
-            flag(options.button2_enabled, |o, on| o.button2_enabled = on),
-        ));
-        if options.button2_enabled {
-            buttons.push(plain(
-                "Label",
-                field("Label", &options.button2_label, |o, v| o.button2_label = v),
-            ));
-            buttons.push(plain(
-                "URL",
-                field("URL", &options.button2_url, |o, v| o.button2_url = v),
-            ));
-        }
+        let mut rows = vec![advanced];
+        rows.extend(discord_presence_rows(&options));
         sections(vec![
             (
                 "Discord Options",
                 "Templates can use {song.name}, {artist.name}, {album.name} and {song.id}.",
                 group(rows),
             ),
-            ("Buttons", "", group(buttons)),
+            ("Buttons", "", group(discord_buttons(&options))),
             ("Preview", "", discord_preview(&options, song)),
         ])
     }
@@ -1561,6 +1477,128 @@ fn slider_row<'a>(
     .into()
 }
 
+/// The message that saves `options` with one change.
+fn discord_change(
+    options: &DiscordSettings,
+    change: impl FnOnce(&mut DiscordSettings),
+) -> crate::Message {
+    let mut options = options.clone();
+    change(&mut options);
+    crate::Message::Settings(Message::DiscordOptions(Box::new(options)))
+}
+
+/// A switch that saves one Discord flag.
+fn discord_flag<'a>(
+    options: &DiscordSettings,
+    on: bool,
+    change: fn(&mut DiscordSettings, bool),
+) -> Element<'a, crate::Message> {
+    let options = options.clone();
+    toggle(on, move |on| discord_change(&options, |o| change(o, on)))
+}
+
+/// A text field that saves one Discord text on every keystroke.
+fn discord_field<'a>(
+    options: &DiscordSettings,
+    hint: &'static str,
+    value: &str,
+    change: fn(&mut DiscordSettings, String),
+) -> Element<'a, crate::Message> {
+    let options = options.clone();
+    text_input(hint, value)
+        .on_input(move |value| discord_change(&options, |o| change(o, value)))
+        .size(14)
+        .padding([8, 12])
+        .width(Length::Fixed(300.0))
+        .style(ui::field_style)
+        .into()
+}
+
+/// The activity type, its name and the two text templates.
+fn discord_presence_rows<'a>(options: &DiscordSettings) -> Vec<Element<'a, crate::Message>> {
+    let kinds = [
+        ("Playing", "0"),
+        ("Listening", "2"),
+        ("Watching", "3"),
+        ("Competing", "5"),
+    ];
+    vec![
+        plain(
+            "Activity Type",
+            segmented(kinds.map(|(label, value)| {
+                (
+                    label,
+                    options.activity_type == value,
+                    discord_change(options, |o| o.activity_type = value.into()),
+                )
+            })),
+        ),
+        plain(
+            "Activity Name",
+            discord_field(options, "Artist name", &options.activity_name, |o, v| {
+                o.activity_name = v
+            }),
+        ),
+        plain(
+            "State Template",
+            discord_field(options, "{artist.name}", &options.state_template, |o, v| {
+                o.state_template = v
+            }),
+        ),
+        plain(
+            "Details Template",
+            discord_field(options, "{song.name}", &options.details_template, |o, v| {
+                o.details_template = v
+            }),
+        ),
+    ]
+}
+
+/// The two profile buttons, each with its label and URL while it is on.
+fn discord_buttons<'a>(options: &DiscordSettings) -> Vec<Element<'a, crate::Message>> {
+    let mut buttons = vec![plain(
+        "Button 1",
+        discord_flag(options, options.button1_enabled, |o, on| {
+            o.button1_enabled = on
+        }),
+    )];
+    if options.button1_enabled {
+        buttons.push(plain(
+            "Label",
+            discord_field(options, "Label", &options.button1_label, |o, v| {
+                o.button1_label = v
+            }),
+        ));
+        buttons.push(plain(
+            "URL",
+            discord_field(options, "URL", &options.button1_url, |o, v| {
+                o.button1_url = v
+            }),
+        ));
+    }
+    buttons.push(plain(
+        "Button 2",
+        discord_flag(options, options.button2_enabled, |o, on| {
+            o.button2_enabled = on
+        }),
+    ));
+    if options.button2_enabled {
+        buttons.push(plain(
+            "Label",
+            discord_field(options, "Label", &options.button2_label, |o, v| {
+                o.button2_label = v
+            }),
+        ));
+        buttons.push(plain(
+            "URL",
+            discord_field(options, "URL", &options.button2_url, |o, v| {
+                o.button2_url = v
+            }),
+        ));
+    }
+    buttons
+}
+
 /// Swift `RichPresencePreview`: what Discord would show for the song playing,
 /// or for a sample one.
 fn discord_preview<'a>(
@@ -1660,63 +1698,68 @@ fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
         ),
     ];
     if settings.auto_mix_enabled {
-        let effects = settings.transition_effects;
-        let change = {
-            let settings = settings.clone();
-            move |value| {
-                crate::Message::Transitions(TransitionSettings {
-                    transition_effects: value,
-                    ..settings.clone()
-                })
-            }
-        };
         // Swift lists it right under AutoMix.
-        rows.insert(
-            1,
-            row![
-                text(format!(
-                    "Transition Effects {} %",
-                    (effects * 100.0).round() as i64
-                ))
-                .size(14)
-                .width(Length::Fixed(190.0)),
-                slider(0.0..=1.0, effects, change)
-                    .step(0.05)
-                    .style(crate::seek_style),
-            ]
-            .spacing(16)
-            .padding([14, 18])
-            .align_y(Alignment::Center)
-            .into(),
-        );
+        rows.insert(1, transition_effects(settings));
     }
     if settings.crossfade_enabled {
-        let seconds = settings.crossfade_seconds;
-        let length = {
-            let settings = settings.clone();
-            move |seconds| {
-                crate::Message::Transitions(TransitionSettings {
-                    crossfade_seconds: seconds,
-                    ..settings.clone()
-                })
-            }
-        };
-        rows.push(
-            row![
-                text(format!("Fade {} s", seconds.round() as i64))
-                    .size(14)
-                    .width(Length::Fixed(72.0)),
-                slider(1.0..=12.0, seconds, length)
-                    .step(1.0)
-                    .style(crate::seek_style),
-            ]
-            .spacing(16)
-            .padding([14, 18])
-            .align_y(Alignment::Center)
-            .into(),
-        );
+        rows.push(fade_length(settings));
     }
     group(rows)
+}
+
+/// The slider for how much AutoMix's effects colour a transition.
+fn transition_effects<'a>(settings: &TransitionSettings) -> Element<'a, crate::Message> {
+    let effects = settings.transition_effects;
+    let change = {
+        let settings = settings.clone();
+        move |value| {
+            crate::Message::Transitions(TransitionSettings {
+                transition_effects: value,
+                ..settings.clone()
+            })
+        }
+    };
+    row![
+        text(format!(
+            "Transition Effects {} %",
+            (effects * 100.0).round() as i64
+        ))
+        .size(14)
+        .width(Length::Fixed(190.0)),
+        slider(0.0..=1.0, effects, change)
+            .step(0.05)
+            .style(crate::seek_style),
+    ]
+    .spacing(16)
+    .padding([14, 18])
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The slider for how many seconds a Smart Crossfade lasts.
+fn fade_length<'a>(settings: &TransitionSettings) -> Element<'a, crate::Message> {
+    let seconds = settings.crossfade_seconds;
+    let length = {
+        let settings = settings.clone();
+        move |seconds| {
+            crate::Message::Transitions(TransitionSettings {
+                crossfade_seconds: seconds,
+                ..settings.clone()
+            })
+        }
+    };
+    row![
+        text(format!("Fade {} s", seconds.round() as i64))
+            .size(14)
+            .width(Length::Fixed(72.0)),
+        slider(1.0..=12.0, seconds, length)
+            .step(1.0)
+            .style(crate::seek_style),
+    ]
+    .spacing(16)
+    .padding([14, 18])
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// Rows on one rounded surface, a hairline between each.
@@ -1985,7 +2028,41 @@ pub(crate) fn menu_style(_: &iced::Theme) -> iced::overlay::menu::Style {
     }
 }
 
-/// The Diagnostics groups: title, then label and value rows.
+/// The report as text lines, and as sections of label and value rows, one per title.
+fn report_groups<'a>(
+    report: Vec<(&'static str, Vec<(&'static str, String)>)>,
+) -> (Vec<String>, Element<'a, crate::Message>) {
+    let mut text_report = Vec::new();
+    let mut list = Vec::new();
+    for (title, rows) in report {
+        text_report.push(format!("## {title}"));
+        let mut cells = Vec::new();
+        for (label, value) in rows {
+            text_report.push(format!("{label}: {value}"));
+            cells.push(diagnostic_row(label, value));
+        }
+        list.push((title, "", group(cells)));
+    }
+    (text_report, sections(list))
+}
+
+/// One label and its value.
+fn diagnostic_row<'a>(label: &'static str, value: String) -> Element<'a, crate::Message> {
+    row![
+        text(label)
+            .size(14)
+            .font(theme::weight(Weight::Medium))
+            .width(Length::Fixed(180.0)),
+        text(value)
+            .size(14)
+            .color(theme::secondary())
+            .width(Length::Fill),
+    ]
+    .spacing(16)
+    .padding([12, 18])
+    .into()
+}
+
 /// The last AutoMix transitions: what was planned and how each ended.
 fn transitions(app: &crate::App) -> Vec<(&'static str, String)> {
     let history = app.transitions.as_ref().map(Transitions::history);
@@ -2002,11 +2079,98 @@ fn transitions(app: &crate::App) -> Vec<(&'static str, String)> {
     }
 }
 
+/// The Diagnostics groups: title, then label and value rows.
 fn diagnostics(
     prefs: &SettingsStore,
     services: &Services,
     session: &Session,
 ) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
+    vec![
+        ("App", app_report()),
+        ("Playback", playback_report(prefs, services)),
+        ("Account", account_report(prefs, session)),
+        ("Lyrics", lyrics_report(prefs, services)),
+    ]
+}
+
+fn on_off(on: bool) -> String {
+    if on { "On" } else { "Off" }.to_owned()
+}
+
+/// The version, system, language and settings file.
+fn app_report() -> Vec<(&'static str, String)> {
+    vec![
+        ("Version", env!("CARGO_PKG_VERSION").to_owned()),
+        (
+            "System",
+            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        ),
+        (
+            "Language",
+            std::env::var("LANG").unwrap_or_else(|_| "Unknown".to_owned()),
+        ),
+        (
+            "Settings File",
+            prefs_path().map_or("None (no data folder)".to_owned(), |path| {
+                path.display().to_string()
+            }),
+        ),
+    ]
+}
+
+/// Whether the player started, and the audio quality.
+fn playback_report(prefs: &SettingsStore, services: &Services) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "libmpv",
+            if services.player.is_some() {
+                "Running"
+            } else {
+                "Did not start"
+            }
+            .to_owned(),
+        ),
+        (
+            "Audio Quality",
+            AUDIO_QUALITIES
+                .iter()
+                .find(|(quality, _)| *quality == prefs.audio_quality)
+                .map_or("Auto", |(_, label)| label)
+                .to_owned(),
+        ),
+    ]
+}
+
+/// Who is signed in and how plays are recorded.
+fn account_report(prefs: &SettingsStore, session: &Session) -> Vec<(&'static str, String)> {
+    let (signed_in, name) = match session {
+        Session::SignedIn(Some(Ok(info))) => ("Yes", info.name.clone()),
+        Session::SignedIn(Some(Err(error))) => ("Yes", format!("Not loaded: {error}")),
+        Session::SignedIn(None) => ("Yes", "Loading".to_owned()),
+        Session::Guest | Session::SigningIn => ("No", "–".to_owned()),
+    };
+    vec![
+        ("Signed In", signed_in.to_owned()),
+        ("Name", name),
+        ("Play History", on_off(prefs.track_play_history)),
+        (
+            "YouTube History",
+            match YouTubeHistoryReport::last() {
+                None => "No play sent yet".to_owned(),
+                Some((at, result)) => {
+                    let at = crate::dock::played_at(at, false);
+                    match result {
+                        Ok(()) => format!("{at} · Sent"),
+                        Err(problem) => format!("{at} · Not sent: {problem}"),
+                    }
+                }
+            },
+        ),
+    ]
+}
+
+/// The lyrics sources in use, karaoke and the offset.
+fn lyrics_report(prefs: &SettingsStore, services: &Services) -> Vec<(&'static str, String)> {
     let lyrics = prefs.lyrics_settings();
     let providers = LyricsProviderRegistry::all();
     let sources: Vec<&str> = lyrics
@@ -2015,92 +2179,17 @@ fn diagnostics(
         .filter(|id| !lyrics.disabled_providers.contains(*id))
         .filter_map(|id| providers.iter().find(|p| p.id() == id).map(|p| p.name()))
         .collect();
-    let (signed_in, name) = match session {
-        Session::SignedIn(Some(Ok(info))) => ("Yes", info.name.clone()),
-        Session::SignedIn(Some(Err(error))) => ("Yes", format!("Not loaded: {error}")),
-        Session::SignedIn(None) => ("Yes", "Loading".to_owned()),
-        Session::Guest | Session::SigningIn => ("No", "–".to_owned()),
-    };
-    let on_off = |on: bool| if on { "On" } else { "Off" }.to_owned();
     vec![
         (
-            "App",
-            vec![
-                ("Version", env!("CARGO_PKG_VERSION").to_owned()),
-                (
-                    "System",
-                    format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-                ),
-                (
-                    "Language",
-                    std::env::var("LANG").unwrap_or_else(|_| "Unknown".to_owned()),
-                ),
-                (
-                    "Settings File",
-                    prefs_path().map_or("None (no data folder)".to_owned(), |path| {
-                        path.display().to_string()
-                    }),
-                ),
-            ],
+            "Sources",
+            if sources.is_empty() {
+                "None".to_owned()
+            } else {
+                sources.join(", ")
+            },
         ),
-        (
-            "Playback",
-            vec![
-                (
-                    "libmpv",
-                    if services.player.is_some() {
-                        "Running"
-                    } else {
-                        "Did not start"
-                    }
-                    .to_owned(),
-                ),
-                (
-                    "Audio Quality",
-                    AUDIO_QUALITIES
-                        .iter()
-                        .find(|(quality, _)| *quality == prefs.audio_quality)
-                        .map_or("Auto", |(_, label)| label)
-                        .to_owned(),
-                ),
-            ],
-        ),
-        (
-            "Account",
-            vec![
-                ("Signed In", signed_in.to_owned()),
-                ("Name", name),
-                ("Play History", on_off(prefs.track_play_history)),
-                (
-                    "YouTube History",
-                    match YouTubeHistoryReport::last() {
-                        None => "No play sent yet".to_owned(),
-                        Some((at, result)) => {
-                            let at = crate::dock::played_at(at, false);
-                            match result {
-                                Ok(()) => format!("{at} · Sent"),
-                                Err(problem) => format!("{at} · Not sent: {problem}"),
-                            }
-                        }
-                    },
-                ),
-            ],
-        ),
-        (
-            "Lyrics",
-            vec![
-                (
-                    "Sources",
-                    if sources.is_empty() {
-                        "None".to_owned()
-                    } else {
-                        sources.join(", ")
-                    },
-                ),
-                ("Karaoke", on_off(services.karaoke_enabled())),
-                ("Offset", prefs.offset_description()),
-            ],
-        ),
+        ("Karaoke", on_off(services.karaoke_enabled())),
+        ("Offset", prefs.offset_description()),
     ]
 }
 

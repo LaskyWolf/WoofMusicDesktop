@@ -431,8 +431,8 @@ impl Room {
             | Msg::Kick(..)
             | Msg::MakeHost(..)
             | Msg::Suggest(..)
-            | Msg::CopyCode
-            | Msg::Event(..)) => self.update_reject_suggestion(message, cx),
+            | Msg::CopyCode) => self.update_reject_suggestion(message),
+            Msg::Event(connection, event) => self.update_event(connection, event, cx),
             message @ (Msg::Tick | Msg::Retry(..) | Msg::Picture(..)) => {
                 self.update_tick(message, cx)
             }
@@ -493,8 +493,7 @@ impl Room {
         (task, effects)
     }
 
-    fn update_reject_suggestion(&mut self, message: Msg, cx: &Cx) -> (Task<Message>, Vec<Effect>) {
-        let mut effects = Vec::new();
+    fn update_reject_suggestion(&mut self, message: Msg) -> (Task<Message>, Vec<Effect>) {
         let task = match message {
             Msg::RejectSuggestion(id) => {
                 self.send(kind::REJECT_SUGGESTION, &p::two_strings(&id, ""));
@@ -526,39 +525,53 @@ impl Room {
                     None => Task::none(),
                 }
             }
-            Msg::Event(connection, _) if connection != self.connection => Task::none(),
-            Msg::Event(_, Event::Message(kind, payload)) => {
-                match self.handle(&kind, &payload, cx, &mut effects) {
-                    Ok(task) => task,
-                    Err(error) => {
-                        log::warn!("Listen Together: unreadable {kind}: {error}");
-                        Task::none()
-                    }
-                }
-            }
-            Msg::Event(_, Event::Closed(reason)) => {
-                log::info!("Listen Together: connection closed: {reason}");
-                self.outbox = None;
-                if self.leaving {
-                    return (Task::none(), effects);
-                }
-                match self.session_token.clone() {
-                    Some(token) if self.is_in_room() => self.schedule_reconnect(token, None),
-                    _ => {
-                        self.notice = Some(if self.status == Status::Connecting {
-                            "Couldn't reach the Listen Together server.".to_owned()
-                        } else {
-                            "Disconnected from the room.".to_owned()
-                        });
-                        self.reset_room();
-                        self.status = Status::Idle;
-                        Task::none()
-                    }
-                }
-            }
             _ => unreachable!("`update` sends only these here"),
         };
+        (task, Vec::new())
+    }
+
+    /// A message from the server, or the connection closing; stale connections are ignored.
+    fn update_event(
+        &mut self,
+        connection: u64,
+        event: Event,
+        cx: &Cx,
+    ) -> (Task<Message>, Vec<Effect>) {
+        let mut effects = Vec::new();
+        let task = match event {
+            _ if connection != self.connection => Task::none(),
+            Event::Message(kind, payload) => match self.handle(&kind, &payload, cx, &mut effects) {
+                Ok(task) => task,
+                Err(error) => {
+                    log::warn!("Listen Together: unreadable {kind}: {error}");
+                    Task::none()
+                }
+            },
+            Event::Closed(reason) => self.closed(&reason),
+        };
         (task, effects)
+    }
+
+    /// The connection closed: reconnect while in a room, else go back to idle.
+    fn closed(&mut self, reason: &str) -> Task<Message> {
+        log::info!("Listen Together: connection closed: {reason}");
+        self.outbox = None;
+        if self.leaving {
+            return Task::none();
+        }
+        match self.session_token.clone() {
+            Some(token) if self.is_in_room() => self.schedule_reconnect(token, None),
+            _ => {
+                self.notice = Some(if self.status == Status::Connecting {
+                    "Couldn't reach the Listen Together server.".to_owned()
+                } else {
+                    "Disconnected from the room.".to_owned()
+                });
+                self.reset_room();
+                self.status = Status::Idle;
+                Task::none()
+            }
+        }
     }
 
     fn update_tick(&mut self, message: Msg, cx: &Cx) -> (Task<Message>, Vec<Effect>) {
@@ -1038,16 +1051,29 @@ impl Room {
             return;
         };
         if LocalSong::is_local(&song.video_id) {
-            // The others don't have this file, so the room waits for the next song.
-            if self.sent_playing
-                && let Some(track) = self.sent_track_id.clone()
-            {
-                let position = self.last_position.map_or(0.0, |(seconds, _)| seconds);
-                self.send_transport("pause", track, position);
-            }
-            self.sent_playing = false;
+            self.pause_for_local();
             return;
         }
+        if !self.send_track_and_queue(song, np) || np.loading {
+            return;
+        }
+        self.send_position(&song.video_id, np);
+    }
+
+    /// The others don't have this file, so the room waits for the next song.
+    fn pause_for_local(&mut self) {
+        if self.sent_playing
+            && let Some(track) = self.sent_track_id.clone()
+        {
+            let position = self.last_position.map_or(0.0, |(seconds, _)| seconds);
+            self.send_transport("pause", track, position);
+        }
+        self.sent_playing = false;
+    }
+
+    /// Sends a new song with its queue, or the queue alone when it changed.
+    /// False when the song changed: the room waits for it to load.
+    fn send_track_and_queue(&mut self, song: &SongItem, np: &Playback) -> bool {
         let upcoming = np.shared();
         let queue_ids: Vec<String> = upcoming.iter().map(|s| s.video_id.clone()).collect();
         if self.sent_track_id.as_ref() != Some(&song.video_id) {
@@ -1061,7 +1087,7 @@ impl Room {
             self.sent_playing = false;
             self.sent_queue_ids = queue_ids;
             self.last_position = None;
-            return;
+            return false;
         }
         if queue_ids != self.sent_queue_ids {
             let mut sync = self.action("sync_queue");
@@ -1069,11 +1095,13 @@ impl Room {
             self.send(kind::PLAYBACK_ACTION, &sync.encode());
             self.sent_queue_ids = queue_ids;
         }
-        if np.loading {
-            return;
-        }
+        true
+    }
+
+    /// Sends play or pause when it changed, or a seek when the position jumped.
+    fn send_position(&mut self, video_id: &str, np: &Playback) {
         let position = np.position;
-        let video_id = song.video_id.clone();
+        let video_id = video_id.to_owned();
         if np.playing != self.sent_playing {
             self.send_transport(
                 if np.playing { "play" } else { "pause" },
@@ -1347,46 +1375,12 @@ impl Room {
         let send = |msg| Message::Together(msg);
         let open =
             |icon, label: &str, page| opens(icon, label, Page::Together(page), theme::text());
-        let code = row![
-            text(self.room_code.as_deref().unwrap_or_default())
-                .size(20)
-                .font(Font {
-                    weight: Weight::Bold,
-                    ..Font::MONOSPACE
-                })
-                .width(Length::Fill),
-            round(
-                if self.copied {
-                    icons::CHECK
-                } else {
-                    icons::COPY
-                },
-                Some(send(Msg::CopyCode)),
-                self.copied,
-            ),
-        ]
-        .align_y(Alignment::Center);
-        top.push(line(code, crate::song_menu::ROW_INSET));
+        top.push(line(self.code_row(), crate::song_menu::ROW_INSET));
         top.push(note(match self.status {
             Status::Reconnecting => "Reconnecting…",
             _ if self.is_host() => "You're the host",
             _ => "The host picks the music",
         }));
-        let knocks = (self.is_host().then_some(&self.join_requests))
-            .into_iter()
-            .flatten()
-            .map(|p::Pair(id, username)| {
-                let name = split(username).0;
-                person(
-                    member_picture(name, self.picture(id, username, None), false, covers),
-                    format!("{name} wants to join"),
-                    vec![
-                        round(CLOSE, Some(send(Msg::Reject(id.clone()))), false),
-                        round(icons::CHECK, Some(send(Msg::Approve(id.clone()))), true),
-                    ],
-                )
-            })
-            .collect();
         let mut more = vec![open(
             PEOPLE,
             &format!("People · {}", self.users.len()),
@@ -1401,10 +1395,58 @@ impl Room {
         }
         vec![
             top,
-            knocks,
+            self.knocks(covers),
             more,
             vec![red_button(LEAVE, "Leave Room", send(Msg::Leave))],
         ]
+    }
+
+    /// The room code with its copy button.
+    fn code_row(&self) -> Element<'_, Message> {
+        row![
+            text(self.room_code.as_deref().unwrap_or_default())
+                .size(20)
+                .font(Font {
+                    weight: Weight::Bold,
+                    ..Font::MONOSPACE
+                })
+                .width(Length::Fill),
+            round(
+                if self.copied {
+                    crate::song_menu::icons::CHECK
+                } else {
+                    crate::song_menu::icons::COPY
+                },
+                Some(Message::Together(Msg::CopyCode)),
+                self.copied,
+            ),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// For the host: one row per person asking to join, to let in or turn away.
+    fn knocks<'a>(&'a self, covers: &'a ui::Covers) -> Vec<Element<'a, Message>> {
+        let send = |msg| Message::Together(msg);
+        (self.is_host().then_some(&self.join_requests))
+            .into_iter()
+            .flatten()
+            .map(|p::Pair(id, username)| {
+                let name = split(username).0;
+                person(
+                    member_picture(name, self.picture(id, username, None), false, covers),
+                    format!("{name} wants to join"),
+                    vec![
+                        round(CLOSE, Some(send(Msg::Reject(id.clone()))), false),
+                        round(
+                            crate::song_menu::icons::CHECK,
+                            Some(send(Msg::Approve(id.clone()))),
+                            true,
+                        ),
+                    ],
+                )
+            })
+            .collect()
     }
 
     fn people_menu<'a>(
