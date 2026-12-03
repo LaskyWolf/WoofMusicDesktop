@@ -10,7 +10,7 @@ Repowise reports several averages. Measured on `064603a` plus the working tree:
 | --- | --- | --- |
 | Per file, production code, code shape only | **9.51** ✅ (was 9.44) | 307 files, each counts once |
 | Per line, production code, code shape only | 8.28 (was 7.88) | big files count more |
-| Per line, everything, with git history | 7.24 | adds churn, tests and mockups |
+| Per line, everything, with git history | 7.24 | adds churn and tests |
 
 The target is the first one: it reaches 9.5 by fixing the few worst files. The per-line average reaches 9.5 only when about 20 files of 1,000 to 5,000 lines are all rewritten. That does not fit in one day before a release. The git-history half can't be fixed by editing code: it drops as the files stop changing.
 
