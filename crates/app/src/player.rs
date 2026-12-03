@@ -302,7 +302,10 @@ impl Face {
         let aside = if small { (side - cover) / 2.0 } else { 0.0 };
         face.cover = Rectangle::new(Point::new(x + aside, y), Size::new(cover, cover));
         let mut below = y + cover + sizes.gap;
+        // Where the rows start under the words.
+        let mut rows_at = under;
         if let Some(((shape, radius), open)) = bleeds {
+            rows_at = words + sizes.gap;
             below = place.y + place.height - sizes.rows(dial) - under;
             if !small {
                 below -= words + sizes.gap;
@@ -319,49 +322,85 @@ impl Face {
             );
             (face.corner, face.fade) = (radius, 1.0);
         }
-        if small || bleeds.is_some() {
-            face.words =
-                Rectangle::new(Point::new(x, below), Size::new(side - actions - 8.0, words));
-            face.actions = Rectangle::new(
-                Point::new(x + side - actions, below + (words - button) / 2.0),
-                Size::new(actions, button),
+        let stacked = small || bleeds.is_some();
+        let at = Point::new(x, if stacked { below } else { y });
+        face.place_words(stacked, at, side, cover, words, Size::new(actions, button));
+        face.place_rows(x, side, below + rows_at, &sizes, dial);
+
+        face.place_panel_cards(
+            Rectangle {
+                x: x + side + gap,
+                width: inside - side - gap,
+                ..place
+            },
+            fold,
+        );
+        face
+    }
+
+    /// Puts the words and the action buttons (`actions` big): under the
+    /// cover from `at` when `stacked`, else beside the cover at `at`.
+    fn place_words(
+        &mut self,
+        stacked: bool,
+        at: Point,
+        side: f32,
+        cover: f32,
+        words: f32,
+        actions: Size,
+    ) {
+        let Point { x, y } = at;
+        let button = actions.height;
+        if stacked {
+            self.words = Rectangle::new(
+                Point::new(x, y),
+                Size::new(side - actions.width - 8.0, words),
+            );
+            self.actions = Rectangle::new(
+                Point::new(x + side - actions.width, y + (words - button) / 2.0),
+                actions,
             );
         } else {
             let beside = x + cover + 18.0;
             let top = y + (cover - words - 8.0 - button) / 2.0;
-            face.words =
+            self.words =
                 Rectangle::new(Point::new(beside, top), Size::new(x + side - beside, words));
-            face.actions = Rectangle::new(
-                Point::new(beside - 4.0, top + words + 8.0),
-                Size::new(actions, button),
-            );
+            self.actions = Rectangle::new(Point::new(beside - 4.0, top + words + 8.0), actions);
         }
-        let under = if bleeds.is_some() {
-            words + sizes.gap
-        } else {
-            under
-        };
-        face.place_rows(x, side, below + under, &sizes, dial);
+    }
 
-        let cards = Rectangle {
-            x: x + side + gap,
-            width: inside - side - gap,
-            ..place
-        };
+    /// Puts the panel's two cards in `cards`, the top one `fold` of the way open.
+    fn place_panel_cards(&mut self, cards: Rectangle, fold: f32) {
         let open = (cards.height - HEAD - 10.0).max(HEAD);
         let top = HEAD + (open - HEAD) * fold;
-        face.top = Rectangle {
+        self.top = Rectangle {
             height: top,
             ..cards
         };
-        face.bottom = Rectangle {
+        self.bottom = Rectangle {
             y: cards.y + top + 10.0,
             height: cards.height - top - 10.0,
             ..cards
         };
-        (face.top_open, face.bottom_open) = (open, open);
-        face.lyrics = 20.0;
-        face
+        (self.top_open, self.bottom_open) = (open, open);
+        self.lyrics = 20.0;
+    }
+
+    /// Puts the window's two cards in `cards`, split by `small`'s shares.
+    fn place_window_cards(&mut self, cards: Rectangle, small: bool) {
+        let (top, bottom) = if small { (11.0, 9.0) } else { (3.0, 2.0) };
+        let room = cards.height - 12.0;
+        self.top = Rectangle {
+            height: room * top / (top + bottom),
+            ..cards
+        };
+        self.bottom = Rectangle {
+            y: cards.y + self.top.height + 12.0,
+            height: room - self.top.height,
+            ..cards
+        };
+        (self.top_open, self.bottom_open) = (self.top.height, self.bottom.height);
+        self.lyrics = 26.0;
     }
 
     /// The whole window's face. `bleeds`: the cover runs from the window's
@@ -426,23 +465,13 @@ impl Face {
             };
             face.cover = between(cover(1.0), cover(ui::VIDEO_SHAPE), wide);
         }
-        let cards = Rectangle::new(
-            Point::new(area.x + side + gap, area.y),
-            Size::new(side, end - area.y),
+        face.place_window_cards(
+            Rectangle::new(
+                Point::new(area.x + side + gap, area.y),
+                Size::new(side, end - area.y),
+            ),
+            small,
         );
-        let (top, bottom) = if small { (11.0, 9.0) } else { (3.0, 2.0) };
-        let room = cards.height - 12.0;
-        face.top = Rectangle {
-            height: room * top / (top + bottom),
-            ..cards
-        };
-        face.bottom = Rectangle {
-            y: cards.y + face.top.height + 12.0,
-            height: room - face.top.height,
-            ..cards
-        };
-        (face.top_open, face.bottom_open) = (face.top.height, face.bottom.height);
-        face.lyrics = 26.0;
         face
     }
 
@@ -708,82 +737,9 @@ impl App {
     /// Everything about the song playing, and the cover when it doesn't fade.
     fn song_side<'a>(&'a self, song: &'a SongItem, face: &Face) -> Element<'a, Message> {
         let player = &self.player;
-        let playing = player.state == PlayState::Playing;
         let u = face.u;
-        let opens = |content: Element<'a, Message>| -> Element<'a, Message> {
-            if self.now_playing {
-                content
-            } else {
-                mouse_area(content)
-                    .on_press(Message::ToggleNowPlaying)
-                    .interaction(iced::mouse::Interaction::Pointer)
-                    .into()
-            }
-        };
-
-        let words = column![
-            opens(marquee::marquee(
-                &song.title,
-                face.title,
-                face.words.width,
-                theme::weight(Weight::Bold),
-                theme::text(),
-                false,
-            )),
-            self.artist_link(song, face.words.width, face.artist),
-        ]
-        .spacing(2);
-
-        let mut actions = row![].spacing(ACTION_GAP * u).align_y(Alignment::Center);
-        if self.downloads.saved.contains(&song.video_id) {
-            actions = actions.push(ui::saved_mark(ui::MARK * u));
-        }
-        if matches!(self.session, Session::SignedIn(_)) {
-            actions = actions.push(self.like_button(song, u));
-        }
-        let actions = actions.push(devices_button(MORE)).push(transport_button(
-            song_menu::icons::MORE,
-            MORE,
-            Some(Message::MoreMenu),
-        ));
-
         let time = player.seeking.unwrap_or(player.position);
         let duration = player.duration.max(0.0);
-        let seek = slider(
-            0.0..=duration.max(0.001),
-            time.min(duration),
-            Message::Seeking,
-        )
-        .on_release(Message::Seek)
-        .step(0.5)
-        .height(SLIDER)
-        .style(thick_seek);
-
-        // The transport: the skips' centres 96 pt from play's.
-        let slot = |content: button::Button<'a, Message>| {
-            container(content).center_x((96.0 * u).min(face.transport.width / 3.0))
-        };
-        let skip = 37.0 * u;
-        let play_scale = self.lyrics_extras.play_scale();
-        let transport = row![
-            slot(transport_content(
-                self.skip.glyph(true, skip, true),
-                Some(Message::Previous)
-            )),
-            slot(transport_content(
-                ui::icon(
-                    if playing { icons::PAUSE } else { icons::PLAY },
-                    play_size(u) * play_scale.max(0.0)
-                )
-                .into(),
-                (play_scale > 0.5).then_some(Message::TogglePlay),
-            )),
-            slot(transport_content(
-                self.skip.glyph(false, skip, player.has_next()),
-                player.has_next().then_some(Message::Next)
-            )),
-        ]
-        .align_y(Alignment::Center);
 
         let line = |content: Element<'a, Message>| container(content).center_y(Length::Fill);
         let all = || Space::new().width(Length::Fill).height(Length::Fill);
@@ -791,7 +747,7 @@ impl App {
         let cover: Element<'a, Message> = if self.now_playing {
             all().into()
         } else {
-            opens(all().into())
+            self.opens(all().into())
         };
         let layers = stack![
             all(),
@@ -801,38 +757,25 @@ impl App {
                 self.face_cover(face)
             },
             at(face.cover, cover),
-            at(face.words, line(words.into())),
-            at(face.actions, line(actions.into())),
+            at(face.words, line(self.song_words(song, face))),
+            at(face.actions, line(self.song_actions(song, u))),
             at(face.lyric, line(self.sung_line(song, face))),
         ];
         // Swift hides the cover and title in karaoke because its lyrics take
         // their place; here the lyrics have their own card, so both stay.
         let mut layers = layers.push(stack![
-            at(face.seek, seek),
+            at(face.seek, seek_slider(time, duration)),
             at(face.times, line(self.times(time, duration, u))),
-            at(face.transport, container(transport).center(Length::Fill)),
+            at(
+                face.transport,
+                container(self.song_transport(face)).center(Length::Fill)
+            ),
         ]);
         if let Some(volume) = self.stream_volume {
             layers = layers.push(at(face.volume, volume_row(volume, u)));
         }
-        // Swift `KaraokeCountdownOverlay`: the mascot stands where play is,
-        // its barks rising above it.
-        if let Some(greeting) = self.lyrics_extras.greeting() {
-            let middle = face.transport.center();
-            let place = Rectangle::new(
-                Point::new(
-                    middle.x - GREETING.width / 2.0,
-                    middle.y + 28.0 - GREETING.height,
-                ),
-                GREETING,
-            );
-            // The goodbye has one bubble, not three: centred all the same.
-            layers = layers.push(at(
-                place,
-                container(greeting)
-                    .center_x(Length::Fill)
-                    .align_bottom(Length::Fill),
-            ));
+        if let Some(greeting) = self.greeting_layer(face) {
+            layers = layers.push(greeting);
         }
         if let Some(shows_video) = self.video_choice() {
             layers = layers.push(at(
@@ -856,6 +799,107 @@ impl App {
         layers.into()
     }
 
+    /// `content`, which opens the player on a press while it is a panel.
+    fn opens<'a>(&self, content: Element<'a, Message>) -> Element<'a, Message> {
+        if self.now_playing {
+            content
+        } else {
+            mouse_area(content)
+                .on_press(Message::ToggleNowPlaying)
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into()
+        }
+    }
+
+    /// The song's title, which opens the player, over its artists.
+    fn song_words<'a>(&'a self, song: &'a SongItem, face: &Face) -> Element<'a, Message> {
+        column![
+            self.opens(marquee::marquee(
+                &song.title,
+                face.title,
+                face.words.width,
+                theme::weight(Weight::Bold),
+                theme::text(),
+                false,
+            )),
+            self.artist_link(song, face.words.width, face.artist),
+        ]
+        .spacing(2)
+        .into()
+    }
+
+    /// The buttons beside the title: saved, Like, devices and More.
+    fn song_actions<'a>(&'a self, song: &'a SongItem, u: f32) -> Element<'a, Message> {
+        let mut actions = row![].spacing(ACTION_GAP * u).align_y(Alignment::Center);
+        if self.downloads.saved.contains(&song.video_id) {
+            actions = actions.push(ui::saved_mark(ui::MARK * u));
+        }
+        if matches!(self.session, Session::SignedIn(_)) {
+            actions = actions.push(self.like_button(song, u));
+        }
+        actions
+            .push(devices_button(MORE))
+            .push(transport_button(
+                song_menu::icons::MORE,
+                MORE,
+                Some(Message::MoreMenu),
+            ))
+            .into()
+    }
+
+    /// The transport: the skips' centres 96 pt from play's.
+    fn song_transport<'a>(&'a self, face: &Face) -> Element<'a, Message> {
+        let player = &self.player;
+        let playing = player.state == PlayState::Playing;
+        let u = face.u;
+        let slot = |content: button::Button<'a, Message>| {
+            container(content).center_x((96.0 * u).min(face.transport.width / 3.0))
+        };
+        let skip = 37.0 * u;
+        let play_scale = self.lyrics_extras.play_scale();
+        row![
+            slot(transport_content(
+                self.skip.glyph(true, skip, true),
+                Some(Message::Previous)
+            )),
+            slot(transport_content(
+                ui::icon(
+                    if playing { icons::PAUSE } else { icons::PLAY },
+                    play_size(u) * play_scale.max(0.0)
+                )
+                .into(),
+                (play_scale > 0.5).then_some(Message::TogglePlay),
+            )),
+            slot(transport_content(
+                self.skip.glyph(false, skip, player.has_next()),
+                player.has_next().then_some(Message::Next)
+            )),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// Swift `KaraokeCountdownOverlay`: the mascot stands where play is,
+    /// its barks rising above it.
+    fn greeting_layer<'a>(&'a self, face: &Face) -> Option<Element<'a, Message>> {
+        let greeting = self.lyrics_extras.greeting()?;
+        let middle = face.transport.center();
+        let place = Rectangle::new(
+            Point::new(
+                middle.x - GREETING.width / 2.0,
+                middle.y + 28.0 - GREETING.height,
+            ),
+            GREETING,
+        );
+        // The goodbye has one bubble, not three: centred all the same.
+        Some(at(
+            place,
+            container(greeting)
+                .center_x(Length::Fill)
+                .align_bottom(Length::Fill),
+        ))
+    }
+
     /// The cover: the Immersive one fades into the colours behind it, the
     /// others are rounded squares with a shadow.
     fn face_cover(&self, face: &Face) -> Element<'_, Message> {
@@ -865,27 +909,12 @@ impl App {
             fade,
             ..
         } = *face;
-        let side = cover.width.min(cover.height);
-        let artwork = self.current_artwork().map(|artwork| &artwork.image);
         // The full-screen cover shows the video then; the shader draws one
         // at a time.
         if self.looks.cover.is_some() && self.player_covers() && self.video(1.0).is_some() {
             return Space::new().width(Length::Fill).height(Length::Fill).into();
         }
-        let video = self.video(1.0);
-        let mut image = stack![].width(Length::Fill).height(Length::Fill);
-        if artwork.is_none() && fade == 0.0 {
-            let url = self
-                .player
-                .song()
-                .and_then(|song| song.thumbnail_url.as_deref());
-            let small = ui::cover(&self.covers, url, side, corner);
-            image = image.push(container(small).center(Length::Fill));
-        }
-        if artwork.is_some() || video.is_some() {
-            image = image.push(bleed::cover(artwork, video, fade, corner));
-        }
-        image = image.push(self.video_problem());
+        let image = self.cover_image(cover.width.min(cover.height), corner, fade);
         if fade > 0.0 {
             return at(cover, image);
         }
@@ -915,6 +944,26 @@ impl App {
             at(cover, image)
         ]
         .into()
+    }
+
+    /// The cover's picture, `side` px square while the artwork loads, then
+    /// the artwork or the video, and a note if the video fails.
+    fn cover_image(&self, side: f32, corner: f32, fade: f32) -> Element<'_, Message> {
+        let artwork = self.current_artwork().map(|artwork| &artwork.image);
+        let video = self.video(1.0);
+        let mut image = stack![].width(Length::Fill).height(Length::Fill);
+        if artwork.is_none() && fade == 0.0 {
+            let url = self
+                .player
+                .song()
+                .and_then(|song| song.thumbnail_url.as_deref());
+            let small = ui::cover(&self.covers, url, side, corner);
+            image = image.push(container(small).center(Length::Fill));
+        }
+        if artwork.is_some() || video.is_some() {
+            image = image.push(bleed::cover(artwork, video, fade, corner));
+        }
+        image.push(self.video_problem()).into()
     }
 
     /// The line being sung (Swift `PlayerLyricPreview`).
@@ -1123,33 +1172,36 @@ impl App {
     /// Lyrics and Comments over Up Next. In the panel one of the two is
     /// open and the other folded to its header.
     fn cards<'a>(&'a self, song: &'a SongItem, face: &Face, t: f32) -> Element<'a, Message> {
-        let full = self.now_playing;
-        let top_shown = full || self.view.top_open();
-        let tab = |card: Card, label: &'a str| {
-            let on = top_shown && self.view.card == card;
-            button(
-                text(label)
-                    .size(15)
-                    .font(theme::weight(Weight::Semibold))
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([9, 14])
-            .on_press(Message::ShowCard(card))
-            .style(move |_, status| button::Style {
-                background: if on {
-                    Some(Background::Color(theme::pressed()))
-                } else {
-                    (status == button::Status::Hovered).then_some(Background::Color(theme::hover()))
-                },
-                border: Border::default().rounded(theme::PILL),
-                text_color: if on {
-                    theme::text()
-                } else {
-                    theme::secondary()
-                },
-                ..button::Style::default()
-            })
-        };
+        let queue = &self.player.queue;
+        let first = self.queue_first();
+        let count = queue.songs.len() - first;
+        stack![
+            Space::new().width(Length::Fill).height(Length::Fill),
+            // Swift drops the lyrics panel's glass in karaoke.
+            card(
+                face.top,
+                face.top_open,
+                1.0 - self.karaoke_shown(song),
+                self.cards_head(song, face, t),
+                || self.cards_top_body(song, face)
+            ),
+            card(
+                face.bottom,
+                face.bottom_open,
+                1.0,
+                self.queue_title(face, count),
+                || self.queue_body(face, count, first)
+            ),
+        ]
+        .into()
+    }
+
+    /// The top card's header: the Lyrics and Comments tabs, the lyrics'
+    /// menu, and Full screen while the player isn't.
+    fn cards_head<'a>(&'a self, song: &'a SongItem, face: &Face, t: f32) -> Element<'a, Message> {
+        let top_shown = self.now_playing || self.view.top_open();
+        let tab =
+            |card: Card, label: &'a str| card_tab(top_shown && self.view.card == card, card, label);
         let mut head = row![
             tab(Card::Lyrics, "Lyrics"),
             tab(Card::Comments, "Comments"),
@@ -1167,7 +1219,7 @@ impl App {
                         .center(40.0),
                 )
                 .padding(0)
-                .on_press_maybe((!full).then_some(Message::ToggleNowPlaying))
+                .on_press_maybe((!self.now_playing).then_some(Message::ToggleNowPlaying))
                 .style(|_, status| button::Style {
                     background: (status == button::Status::Hovered)
                         .then_some(Background::Color(theme::hover())),
@@ -1177,25 +1229,30 @@ impl App {
                 "Full screen".to_owned(),
             ));
         }
-        let top_body = || -> Element<'a, Message> {
-            match (self.view.card, self.lyrics_pane(song, face.lyrics)) {
-                (Card::Lyrics, Some(pane)) => now_playing::lyrics_body(pane),
-                (Card::Lyrics, None) => container(
-                    text("Looking for lyrics…")
-                        .size(14)
-                        .color(theme::secondary()),
-                )
-                .center(Length::Fill)
-                .into(),
-                (Card::Comments, _) => self
-                    .comments
-                    .view(&self.covers, matches!(self.session, Session::SignedIn(_))),
-            }
-        };
+        head.into()
+    }
 
-        let queue = &self.player.queue;
-        let first = self.queue_first();
-        let count = queue.songs.len() - first;
+    /// The top card's body: the lyrics, a note while they load, or the comments.
+    fn cards_top_body<'a>(&'a self, song: &'a SongItem, face: &Face) -> Element<'a, Message> {
+        match (self.view.card, self.lyrics_pane(song, face.lyrics)) {
+            (Card::Lyrics, Some(pane)) => now_playing::lyrics_body(pane),
+            (Card::Lyrics, None) => container(
+                text("Looking for lyrics…")
+                    .size(14)
+                    .color(theme::secondary()),
+            )
+            .center(Length::Fill)
+            .into(),
+            (Card::Comments, _) => self
+                .comments
+                .view(&self.covers, matches!(self.session, Session::SignedIn(_))),
+        }
+    }
+
+    /// Up Next's header: its title and count, Shuffle, Repeat and Show all
+    /// while it is open, and a press that opens it while folded.
+    fn queue_title<'a>(&'a self, face: &Face, count: usize) -> Element<'a, Message> {
+        let full = self.now_playing;
         let mut title = row![
             text("Up Next").size(20).font(theme::weight(Weight::Bold)),
             text(match count {
@@ -1211,22 +1268,46 @@ impl App {
         .spacing(10)
         .align_y(Alignment::Center);
         if full || !self.view.top_open() {
-            // Swift's `playbackPillsRow`.
-            title = title
-                .push(queue_button(
-                    song_menu::icons::SHUFFLE,
-                    "Shuffle",
-                    queue.is_shuffle_on,
-                    (queue.songs.len() > 1).then_some(Message::Shuffle),
-                ))
-                .push(queue_button(
-                    icons::REPEAT,
-                    "Repeat this song",
-                    queue.is_repeat_on,
-                    Some(Message::Repeat),
-                ));
+            title = self.queue_pills(title);
         }
-        if queue.index > 0 && (full || !self.view.top_open()) {
+        let folded = !full && self.view.top_open();
+        if folded {
+            title = title.push(container(ui::icon(crate::shell::icons::UP, 20.0)).center(40.0));
+        }
+        let title = container(title)
+            .padding(Padding::ZERO.left(8.0))
+            .center_y(Length::Fill);
+        if folded {
+            mouse_area(title)
+                .on_press(Message::ShowQueue)
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into()
+        } else {
+            title.into()
+        }
+    }
+
+    /// Swift's `playbackPillsRow` at the end of `title`: Shuffle and
+    /// Repeat, then Show all or Show next once songs have played.
+    fn queue_pills<'a>(
+        &self,
+        title: iced::widget::Row<'a, Message>,
+    ) -> iced::widget::Row<'a, Message> {
+        let queue = &self.player.queue;
+        let mut title = title
+            .push(queue_button(
+                song_menu::icons::SHUFFLE,
+                "Shuffle",
+                queue.is_shuffle_on,
+                (queue.songs.len() > 1).then_some(Message::Shuffle),
+            ))
+            .push(queue_button(
+                icons::REPEAT,
+                "Repeat this song",
+                queue.is_repeat_on,
+                Some(Message::Repeat),
+            ));
+        if queue.index > 0 {
             // The songs already played are in the queue too.
             title = title.push(ui::pill_button(
                 if self.view.whole_queue {
@@ -1237,54 +1318,30 @@ impl App {
                 Message::WholeQueue,
             ));
         }
-        let folded = !full && self.view.top_open();
-        if folded {
-            title = title.push(container(ui::icon(crate::shell::icons::UP, 20.0)).center(40.0));
-        }
-        let title = container(title)
-            .padding(Padding::ZERO.left(8.0))
-            .center_y(Length::Fill);
-        let title: Element<'a, Message> = if folded {
-            mouse_area(title)
-                .on_press(Message::ShowQueue)
-                .interaction(iced::mouse::Interaction::Pointer)
-                .into()
-        } else {
-            title.into()
-        };
-        let bottom_body = || -> Element<'a, Message> {
-            if count == 0 {
-                return container(
-                    text("Nothing after this song.")
-                        .size(14)
-                        .color(theme::secondary()),
-                )
-                .center(Length::Fill)
-                .into();
-            }
-            now_playing::queue(
-                &self.covers,
-                &self.queue_list,
-                &queue.songs,
-                queue.index,
-                first,
-                self.queue_drag,
-                face.bottom.width - 2.0 * CARD_PAD,
+        title
+    }
+
+    /// Up Next's songs, or a note when none come after this one.
+    fn queue_body<'a>(&'a self, face: &Face, count: usize, first: usize) -> Element<'a, Message> {
+        if count == 0 {
+            return container(
+                text("Nothing after this song.")
+                    .size(14)
+                    .color(theme::secondary()),
             )
-        };
-        stack![
-            Space::new().width(Length::Fill).height(Length::Fill),
-            // Swift drops the lyrics panel's glass in karaoke.
-            card(
-                face.top,
-                face.top_open,
-                1.0 - self.karaoke_shown(song),
-                head.into(),
-                top_body
-            ),
-            card(face.bottom, face.bottom_open, 1.0, title, bottom_body),
-        ]
-        .into()
+            .center(Length::Fill)
+            .into();
+        }
+        let queue = &self.player.queue;
+        now_playing::queue(
+            &self.covers,
+            &self.queue_list,
+            &queue.songs,
+            queue.index,
+            first,
+            self.queue_drag,
+            face.bottom.width - 2.0 * CARD_PAD,
+        )
     }
 
     /// The queue's first song Up Next shows.
@@ -1364,6 +1421,32 @@ fn video_switch<'a>(shows_video: bool) -> Element<'a, Message> {
         .into()
 }
 
+/// A tab in the top card's header, shaded while `on`.
+fn card_tab(on: bool, card: Card, label: &str) -> button::Button<'_, Message> {
+    button(
+        text(label)
+            .size(15)
+            .font(theme::weight(Weight::Semibold))
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([9, 14])
+    .on_press(Message::ShowCard(card))
+    .style(move |_, status| button::Style {
+        background: if on {
+            Some(Background::Color(theme::pressed()))
+        } else {
+            (status == button::Status::Hovered).then_some(Background::Color(theme::hover()))
+        },
+        border: Border::default().rounded(theme::PILL),
+        text_color: if on {
+            theme::text()
+        } else {
+            theme::secondary()
+        },
+        ..button::Style::default()
+    })
+}
+
 /// A card in `rect` with its header. Its body keeps the place it has when
 /// the card is `open` tall, and is cut off where the card ends.
 fn card<'a>(
@@ -1404,6 +1487,20 @@ fn card<'a>(
         layers = layers.push(frame::frame(shown, place, body()));
     }
     layers.into()
+}
+
+/// The seek bar at `time` of `duration` seconds.
+fn seek_slider<'a>(time: f64, duration: f64) -> Element<'a, Message> {
+    slider(
+        0.0..=duration.max(0.001),
+        time.min(duration),
+        Message::Seeking,
+    )
+    .on_release(Message::Seek)
+    .step(0.5)
+    .height(SLIDER)
+    .style(thick_seek)
+    .into()
 }
 
 /// `seek_style` with a thick rounded track.

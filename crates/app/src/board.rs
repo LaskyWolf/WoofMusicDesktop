@@ -736,8 +736,6 @@ impl App {
             return Task::none();
         };
         let (tile, shape) = self.board.tiles[at];
-        let (rows, columns) = shape.spans();
-        let (rows, columns) = (rows as f32, columns as f32);
         let changed = match (key, shift) {
             (Named::Delete | Named::Backspace, _) => self.change_board(|board| board.remove(tile)),
             (Named::ArrowLeft | Named::ArrowUp, false) => {
@@ -748,13 +746,7 @@ impl App {
             }
             (_, false) => Task::none(),
             (_, true) => {
-                let shape = match key {
-                    Named::ArrowLeft => Shape::nearest(rows, columns - 1.0),
-                    Named::ArrowRight => Shape::nearest(rows, columns + 1.0),
-                    Named::ArrowUp => Shape::nearest(rows - 1.0, columns),
-                    Named::ArrowDown => Shape::nearest(rows + 1.0, columns),
-                    _ => shape,
-                };
+                let shape = resized(shape, key);
                 self.change_board(|board| board.shape(tile, shape))
             }
         };
@@ -778,30 +770,10 @@ impl App {
         let fit = self.board_fit();
         let small = self.dock().small;
         let mut layers = stack![Space::new().width(place.width).height(fit.height)];
-        let lifted = board.held.and_then(|held| match held.grip {
-            Grip::Drag(_) => Some(held.tile),
-            _ => None,
-        });
+        let lifted = self.board_lifted();
         if board.editing {
-            // The empty places, and the one the lifted tile goes to.
-            let (rows, columns) = fit.grid;
-            for cell in 0..rows * columns {
-                let spot = fit.spot((cell / columns, cell % columns), (1, 1));
-                let mut placed = board.tiles.iter().zip(&fit.rects);
-                if placed.any(|((tile, _), rect)| lifted != Some(*tile) && rect.intersects(&spot)) {
-                    continue;
-                }
-                let edge = container(Space::new().width(Length::Fill).height(Length::Fill));
-                layers = layers.push(at(
-                    spot,
-                    edge.style(|_| container::Style {
-                        border: Border::default()
-                            .rounded(RADIUS)
-                            .width(1.5)
-                            .color(theme::pressed()),
-                        ..container::Style::default()
-                    }),
-                ));
+            for spot in self.empty_spots(&fit, lifted) {
+                layers = layers.push(at(spot, empty_spot()));
             }
         }
         // In the same order wherever they are, so a moved tile's list stays
@@ -829,6 +801,26 @@ impl App {
                 .height(Length::Fill),
         ]
         .into()
+    }
+
+    /// The tile being dragged, if any.
+    fn board_lifted(&self) -> Option<Tile> {
+        self.board.held.and_then(|held| match held.grip {
+            Grip::Drag(_) => Some(held.tile),
+            _ => None,
+        })
+    }
+
+    /// The grid's places no tile covers, the lifted one's place among them.
+    fn empty_spots(&self, fit: &Fit, lifted: Option<Tile>) -> Vec<Rectangle> {
+        let (rows, columns) = fit.grid;
+        (0..rows * columns)
+            .map(|cell| fit.spot((cell / columns, cell % columns), (1, 1)))
+            .filter(|spot| {
+                let mut placed = self.board.tiles.iter().zip(&fit.rects);
+                !placed.any(|((tile, _), rect)| lifted != Some(*tile) && rect.intersects(spot))
+            })
+            .collect()
     }
 
     fn board_head(&self) -> Element<'_, Message> {
@@ -907,6 +899,17 @@ impl App {
         if !editing {
             return face;
         }
+        self.editing_tile(tile, face, lifted)
+    }
+
+    /// A tile while the board is edited: `face` half hidden and out of
+    /// reach, with Remove, the resize corner, and a ring while selected.
+    fn editing_tile<'a>(
+        &self,
+        tile: Tile,
+        face: Element<'a, Message>,
+        lifted: bool,
+    ) -> Element<'a, Message> {
         let whole = || {
             container(Space::new())
                 .width(Length::Fill)
@@ -927,18 +930,6 @@ impl App {
         } else {
             Interaction::Grab
         });
-        let remove = button(container(ui::icon(crate::lyrics::MINUS, 18.0)).center(32))
-            .padding(0)
-            .on_press(Message::Board(Msg::Remove(tile)))
-            .style(|_, status| button::Style {
-                background: Some(Background::Color(if status == button::Status::Hovered {
-                    theme::CLOSE
-                } else {
-                    theme::pressed()
-                })),
-                border: Border::default().rounded(theme::PILL),
-                ..button::Style::default()
-            });
         let corner = mouse_area(ui::icon(CORNER, 40.0))
             .on_press(Message::Board(Msg::Corner(tile)))
             .interaction(Interaction::ResizingDiagonallyDown);
@@ -947,7 +938,7 @@ impl App {
             face,
             opaque(shield),
             container(crate::downloads::hint(
-                remove,
+                remove_button(tile),
                 format!("Remove {}", TILES[tile as usize].2)
             ))
             .padding(Padding::ZERO.top(6.0).right(8.0))
@@ -1000,173 +991,222 @@ impl App {
     }
 
     pub(crate) fn tile_body(&self, tile: Tile, area: Size) -> Element<'_, Message> {
-        let covers = &self.covers;
-        let playing = self.player.song().map(|song| song.video_id.as_str());
         match tile {
-            Tile::Picks => {
-                // Guests have no Quick Picks: Home's first songs stand in.
-                let items = self
-                    .home_items(|section| matches!(section, HomeSection::QuickPicks(_)))
-                    .or_else(|| {
-                        self.home_items(|section| {
-                            matches!(section, HomeSection::HomePage(..)) && section.is_songs_only()
-                        })
-                    });
-                let picks = home::picks(&self.home.pins, items.unwrap_or_default());
-                if picks.is_empty() {
-                    return self.home_note("Songs picked for you show up here.");
-                }
-                let queue: Arc<Vec<SongItem>> =
-                    Arc::new(picks.iter().map(|(song, _)| (*song).clone()).collect());
-                tiles::pictures(picks.len(), area, |index, side| {
-                    let (song, pinned) = picks[index];
-                    let now = playing == Some(song.video_id.as_str());
-                    home::quick_pick(covers, song, pinned, &queue, index, now, side)
-                })
-            }
-            Tile::Queue => {
-                let songs = &self.player.queue.songs;
-                let next = (self.player.queue.index + 1).min(songs.len());
-                if next == songs.len() {
-                    return tiles::note(if playing.is_some() {
-                        "Nothing after this song."
-                    } else {
-                        "What plays next shows up here."
-                    });
-                }
-                let end = songs.len().min(next + QUEUE);
-                let room = area.width - tiles::SCROLLBAR - ui::SONG_CHROME;
-                tiles::list((next..end).map(|index| {
-                    let artists = ui::artists(&songs[index].artists);
-                    ui::track_row(covers, songs, index, true, false, artists, Some(room))
-                }))
-            }
-            // The cover, or the video when the song shows one.
-            Tile::Playing => match self.player.song() {
-                // The cover fills the whole card, under the heading.
-                Some(_) if self.playing_art().is_some() => Space::new().into(),
-                Some(song) => {
-                    let side = area.width.min(area.height);
-                    container(ui::cover(
-                        covers,
-                        song.thumbnail_url.as_deref(),
-                        side,
-                        RADIUS,
-                    ))
-                    .center(Length::Fill)
-                    .into()
-                }
-                None => tiles::note("Play a song to see its cover here."),
-            },
-            Tile::Lyrics => match self.player.song() {
-                Some(song) => match self.lyrics_pane(song, 18.0) {
-                    Some(pane) => now_playing::lyrics_preview(pane),
-                    None => tiles::note("Looking for lyrics…"),
-                },
-                None => tiles::note("Play a song to see its lyrics."),
-            },
-            Tile::Keep => {
-                let items =
-                    self.home_items(|section| matches!(section, HomeSection::KeepListening(_)));
-                match items {
-                    Some(items) => tiles::covers(covers, with_subtitles(items), area, ui::open),
-                    None => self.home_note("What you play a lot shows up here."),
-                }
-            }
-            Tile::Discover => {
-                let items = self
-                    .home_items(|section| matches!(section, HomeSection::DailyDiscover(_)))
-                    .or_else(|| self.home_items(|section| !section.is_songs_only()));
-                match items {
-                    Some(items) => tiles::covers(covers, with_subtitles(items), area, ui::open),
-                    None => self.home_note("New music for you shows up here."),
-                }
-            }
-            Tile::Mixes => {
-                let Load::Loaded(feed) = &self.home.feed else {
-                    return self.home_note("");
-                };
-                if feed.mixes.is_empty() {
-                    return tiles::note("Play some songs and your mixes show up here.");
-                }
-                let cards = feed.mixes.iter().map(crate::home::mix_card);
-                tiles::cards(covers, cards.collect(), area, tiles::WIDE_CARD)
-            }
-            Tile::Releases => {
-                let news = self.feeds.activity.as_deref().unwrap_or_default();
-                if !news.is_empty() {
-                    let width = area.width - tiles::SCROLLBAR;
-                    return tiles::list(news.iter().take(tiles::LINES).map(|item| {
-                        let open = item.album_id.clone().map(|album| {
-                            Message::Feeds(crate::feeds::Msg::Open(item.id.clone(), album))
-                        });
-                        tiles::line(
-                            tiles::picture(covers, item.thumbnail.as_deref()),
-                            &item.message,
-                            item.time.as_deref().unwrap_or_default(),
-                            width,
-                            open,
-                        )
-                    }));
-                }
-                let section = self.explore_section(|section| {
-                    section.kind == ExploreSectionKind::Cards && !section.items.is_empty()
-                });
-                match section {
-                    Some(section) => {
-                        tiles::covers(covers, with_subtitles(&section.items), area, ui::open)
-                    }
-                    None => self.explore_note("New releases show up here."),
-                }
-            }
-            Tile::Trending => {
-                let section = self
-                    .explore_section(|section| {
-                        section.title.to_lowercase().contains("trending")
-                            && !section.items.is_empty()
-                    })
-                    .or_else(|| {
-                        self.explore_section(|section| {
-                            section.kind == ExploreSectionKind::Rows && !section.items.is_empty()
-                        })
-                    });
-                let Some(section) = section else {
-                    return self.explore_note("Nothing is trending right now.");
-                };
-                let songs = ui::songs_of(&section.items);
-                if songs.len() == section.items.len() {
-                    tiles::songs(covers, &songs, playing, area.width, true)
-                } else {
-                    tiles::covers(covers, with_subtitles(&section.items), area, ui::open)
-                }
-            }
+            Tile::Picks => self.picks_tile(area),
+            Tile::Queue => self.queue_tile(area),
+            Tile::Playing => self.playing_tile(area),
+            Tile::Lyrics => self.lyrics_tile(),
+            Tile::Keep => self.keep_tile(area),
+            Tile::Discover => self.discover_tile(area),
+            Tile::Mixes => self.mixes_tile(area),
+            Tile::Releases => self.releases_tile(area),
+            Tile::Trending => self.trending_tile(area),
             Tile::Genres => self.genres(area),
-            Tile::Saved => match &self.library {
-                Some(Load::Loaded(library)) => {
-                    let cards = crate::shell::shortcuts(library).map(|card| tiles::Card {
-                        title: card.title.to_owned(),
-                        detail: card.subtitle,
-                        color: card.tint,
-                        cover: card.urls.first().map(String::as_str),
-                        message: Message::Navigate(card.route),
-                    });
-                    tiles::cards(covers, cards.into(), area, tiles::WIDE_CARD)
-                }
-                Some(Load::Failed(_)) => tiles::note(LIBRARY_FAILED),
-                _ => tiles::note("Loading…"),
-            },
+            Tile::Saved => self.saved_tile(area),
             Tile::Playlists => self.library_covers(LibraryFilter::Playlists, area),
             Tile::Artists => self.library_covers(LibraryFilter::Artists, area),
             Tile::Albums => self.library_covers(LibraryFilter::Albums, area),
             Tile::Podcasts => self.library_covers(LibraryFilter::Podcasts, area),
-            Tile::History => {
-                let songs: Vec<_> = self.heard().into_iter().cloned().collect();
-                if songs.is_empty() {
-                    return tiles::note("Nothing here yet. Songs show up after you play them.");
-                }
-                tiles::songs(covers, &Arc::new(songs), playing, area.width, false)
-            }
+            Tile::History => self.history_tile(area),
         }
+    }
+
+    /// The id of the song playing, if any.
+    fn playing_id(&self) -> Option<&str> {
+        self.player.song().map(|song| song.video_id.as_str())
+    }
+
+    /// Quick Picks as pictures. Guests have no Quick Picks: Home's first
+    /// songs stand in.
+    fn picks_tile(&self, area: Size) -> Element<'_, Message> {
+        let covers = &self.covers;
+        let playing = self.playing_id();
+        let items = self
+            .home_items(|section| matches!(section, HomeSection::QuickPicks(_)))
+            .or_else(|| {
+                self.home_items(|section| {
+                    matches!(section, HomeSection::HomePage(..)) && section.is_songs_only()
+                })
+            });
+        let picks = home::picks(&self.home.pins, items.unwrap_or_default());
+        if picks.is_empty() {
+            return self.home_note("Songs picked for you show up here.");
+        }
+        let queue: Arc<Vec<SongItem>> =
+            Arc::new(picks.iter().map(|(song, _)| (*song).clone()).collect());
+        tiles::pictures(picks.len(), area, |index, side| {
+            let (song, pinned) = picks[index];
+            let now = playing == Some(song.video_id.as_str());
+            home::quick_pick(covers, song, pinned, &queue, index, now, side)
+        })
+    }
+
+    /// The songs after the one playing.
+    fn queue_tile(&self, area: Size) -> Element<'_, Message> {
+        let covers = &self.covers;
+        let songs = &self.player.queue.songs;
+        let next = (self.player.queue.index + 1).min(songs.len());
+        if next == songs.len() {
+            return tiles::note(if self.playing_id().is_some() {
+                "Nothing after this song."
+            } else {
+                "What plays next shows up here."
+            });
+        }
+        let end = songs.len().min(next + QUEUE);
+        let room = area.width - tiles::SCROLLBAR - ui::SONG_CHROME;
+        tiles::list((next..end).map(|index| {
+            let artists = ui::artists(&songs[index].artists);
+            ui::track_row(covers, songs, index, true, false, artists, Some(room))
+        }))
+    }
+
+    /// The cover, or the video when the song shows one.
+    fn playing_tile(&self, area: Size) -> Element<'_, Message> {
+        match self.player.song() {
+            // The cover fills the whole card, under the heading.
+            Some(_) if self.playing_art().is_some() => Space::new().into(),
+            Some(song) => {
+                let side = area.width.min(area.height);
+                container(ui::cover(
+                    &self.covers,
+                    song.thumbnail_url.as_deref(),
+                    side,
+                    RADIUS,
+                ))
+                .center(Length::Fill)
+                .into()
+            }
+            None => tiles::note("Play a song to see its cover here."),
+        }
+    }
+
+    /// The lyrics of the song playing.
+    fn lyrics_tile(&self) -> Element<'_, Message> {
+        match self.player.song() {
+            Some(song) => match self.lyrics_pane(song, 18.0) {
+                Some(pane) => now_playing::lyrics_preview(pane),
+                None => tiles::note("Looking for lyrics…"),
+            },
+            None => tiles::note("Play a song to see its lyrics."),
+        }
+    }
+
+    /// Home's Keep Listening as covers.
+    fn keep_tile(&self, area: Size) -> Element<'_, Message> {
+        let items = self.home_items(|section| matches!(section, HomeSection::KeepListening(_)));
+        match items {
+            Some(items) => tiles::covers(&self.covers, with_subtitles(items), area, ui::open),
+            None => self.home_note("What you play a lot shows up here."),
+        }
+    }
+
+    /// Home's Daily Discover, or its first section of cards, as covers.
+    fn discover_tile(&self, area: Size) -> Element<'_, Message> {
+        let items = self
+            .home_items(|section| matches!(section, HomeSection::DailyDiscover(_)))
+            .or_else(|| self.home_items(|section| !section.is_songs_only()));
+        match items {
+            Some(items) => tiles::covers(&self.covers, with_subtitles(items), area, ui::open),
+            None => self.home_note("New music for you shows up here."),
+        }
+    }
+
+    /// Home's mixes as cards.
+    fn mixes_tile(&self, area: Size) -> Element<'_, Message> {
+        let Load::Loaded(feed) = &self.home.feed else {
+            return self.home_note("");
+        };
+        if feed.mixes.is_empty() {
+            return tiles::note("Play some songs and your mixes show up here.");
+        }
+        let cards = feed.mixes.iter().map(crate::home::mix_card);
+        tiles::cards(&self.covers, cards.collect(), area, tiles::WIDE_CARD)
+    }
+
+    /// What's new from the artists followed, else Explore's new releases.
+    fn releases_tile(&self, area: Size) -> Element<'_, Message> {
+        let covers = &self.covers;
+        let news = self.feeds.activity.as_deref().unwrap_or_default();
+        if !news.is_empty() {
+            let width = area.width - tiles::SCROLLBAR;
+            return tiles::list(news.iter().take(tiles::LINES).map(|item| {
+                let open = item
+                    .album_id
+                    .clone()
+                    .map(|album| Message::Feeds(crate::feeds::Msg::Open(item.id.clone(), album)));
+                tiles::line(
+                    tiles::picture(covers, item.thumbnail.as_deref()),
+                    &item.message,
+                    item.time.as_deref().unwrap_or_default(),
+                    width,
+                    open,
+                )
+            }));
+        }
+        let section = self.explore_section(|section| {
+            section.kind == ExploreSectionKind::Cards && !section.items.is_empty()
+        });
+        match section {
+            Some(section) => tiles::covers(covers, with_subtitles(&section.items), area, ui::open),
+            None => self.explore_note("New releases show up here."),
+        }
+    }
+
+    /// Explore's trending section, or its first rows of songs.
+    fn trending_tile(&self, area: Size) -> Element<'_, Message> {
+        let covers = &self.covers;
+        let section = self
+            .explore_section(|section| {
+                section.title.to_lowercase().contains("trending") && !section.items.is_empty()
+            })
+            .or_else(|| {
+                self.explore_section(|section| {
+                    section.kind == ExploreSectionKind::Rows && !section.items.is_empty()
+                })
+            });
+        let Some(section) = section else {
+            return self.explore_note("Nothing is trending right now.");
+        };
+        let songs = ui::songs_of(&section.items);
+        if songs.len() == section.items.len() {
+            tiles::songs(covers, &songs, self.playing_id(), area.width, true)
+        } else {
+            tiles::covers(covers, with_subtitles(&section.items), area, ui::open)
+        }
+    }
+
+    /// The Library's shortcuts as cards.
+    fn saved_tile(&self, area: Size) -> Element<'_, Message> {
+        match &self.library {
+            Some(Load::Loaded(library)) => {
+                let cards = crate::shell::shortcuts(library).map(|card| tiles::Card {
+                    title: card.title.to_owned(),
+                    detail: card.subtitle,
+                    color: card.tint,
+                    cover: card.urls.first().map(String::as_str),
+                    message: Message::Navigate(card.route),
+                });
+                tiles::cards(&self.covers, cards.into(), area, tiles::WIDE_CARD)
+            }
+            Some(Load::Failed(_)) => tiles::note(LIBRARY_FAILED),
+            _ => tiles::note("Loading…"),
+        }
+    }
+
+    /// The songs played last.
+    fn history_tile(&self, area: Size) -> Element<'_, Message> {
+        let songs: Vec<_> = self.heard().into_iter().cloned().collect();
+        if songs.is_empty() {
+            return tiles::note("Nothing here yet. Songs show up after you play them.");
+        }
+        tiles::songs(
+            &self.covers,
+            &Arc::new(songs),
+            self.playing_id(),
+            area.width,
+            false,
+        )
     }
 
     /// Explore's genres as cards.
@@ -1263,6 +1303,48 @@ fn with_subtitles(items: &[YTItem]) -> Vec<(&YTItem, String)> {
 }
 
 /// A picked up tile: solid, over a soft shadow.
+/// `shape` one cell wider, narrower, shorter or taller by the arrow `key`.
+fn resized(shape: Shape, key: Named) -> Shape {
+    let (rows, columns) = shape.spans();
+    let (rows, columns) = (rows as f32, columns as f32);
+    match key {
+        Named::ArrowLeft => Shape::nearest(rows, columns - 1.0),
+        Named::ArrowRight => Shape::nearest(rows, columns + 1.0),
+        Named::ArrowUp => Shape::nearest(rows - 1.0, columns),
+        Named::ArrowDown => Shape::nearest(rows + 1.0, columns),
+        _ => shape,
+    }
+}
+
+/// The outline of an empty place on the board while it is edited.
+fn empty_spot<'a>() -> Element<'a, Message> {
+    container(Space::new().width(Length::Fill).height(Length::Fill))
+        .style(|_| container::Style {
+            border: Border::default()
+                .rounded(RADIUS)
+                .width(1.5)
+                .color(theme::pressed()),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// The button that takes `tile` off the board.
+fn remove_button<'a>(tile: Tile) -> button::Button<'a, Message> {
+    button(container(ui::icon(crate::lyrics::MINUS, 18.0)).center(32))
+        .padding(0)
+        .on_press(Message::Board(Msg::Remove(tile)))
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered {
+                theme::CLOSE
+            } else {
+                theme::pressed()
+            })),
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        })
+}
+
 fn lifted_back<'a>() -> Element<'a, Message> {
     container(tiles::back())
         .style(|_| container::Style {

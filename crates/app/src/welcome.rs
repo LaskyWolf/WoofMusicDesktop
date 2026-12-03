@@ -156,6 +156,16 @@ impl Welcome {
         }
     }
 
+    /// Back one step. While "save later?" is asked, Back only closes it.
+    fn back(&mut self) {
+        if std::mem::take(&mut self.asks_later) || self.steps.len() < 2 {
+            return;
+        }
+        let from = self.step();
+        self.steps.pop();
+        self.turn(from);
+    }
+
     fn turn(&mut self, from: Step) {
         self.from = from;
         self.asks_later = false;
@@ -223,12 +233,7 @@ impl App {
                 if self.sync.is_asking() {
                     return self.update_sync(sync::Msg::Cancel);
                 }
-                if std::mem::take(&mut welcome.asks_later) || welcome.steps.len() < 2 {
-                    return Task::none();
-                }
-                let from = welcome.step();
-                welcome.steps.pop();
-                welcome.turn(from);
+                welcome.back();
                 Task::none()
             }
             Msg::AskLater(asks) => {
@@ -256,16 +261,7 @@ impl App {
             }
             Msg::Done => {
                 welcome.left = Some(Instant::now());
-                // Asked for by a dev aid, it can show again.
-                if std::env::var("WOOF_WELCOME").is_err()
-                    && let Some(marker) = marker()
-                    && let Err(error) = marker
-                        .parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|()| std::fs::write(&marker, b""))
-                {
-                    log::warn!("The welcome will show again: {error}");
-                }
+                remember_welcomed();
                 Task::none()
             }
         }
@@ -406,162 +402,211 @@ impl App {
     }
 
     fn welcome_buttons(&self, step: Step, look: Look, asks_later: bool) -> Element<'_, Message> {
-        let go = |step| Some(Message::Welcome(Msg::Go(step)));
+        match step {
+            Step::Hello => hello_buttons(look),
+            Step::Code if self.sync.is_asking() => asking_buttons(look),
+            Step::Code if asks_later => later_buttons(look),
+            Step::Code => self.code_buttons(look),
+            Step::Existing => self.existing_buttons(look),
+            Step::SignIn => self.sign_in_buttons(look),
+        }
+        .into()
+    }
+
+    /// The code step's buttons for the tag on show: make the code, or save
+    /// and copy it.
+    fn code_buttons(&self, look: Look) -> iced::widget::Column<'_, Message> {
         let later = || {
             let done = Some(Message::Welcome(Msg::CodeDone));
             choice("Set Up Sync Later", Kind::Plain, look, done)
         };
+        let make = || {
+            self.sync
+                .can_make()
+                .then_some(Message::Sync(sync::Msg::Ask(sync::Work::Make)))
+        };
         let buttons = column![].spacing(8);
-        match step {
-            Step::Hello => buttons
-                .push(choice("Get Started", Kind::Main, look, go(Step::Code)))
-                .push(choice(
-                    "I Have a Sync Code",
-                    Kind::Plain,
-                    look,
-                    go(Step::Existing),
-                )),
-            Step::Code if self.sync.is_asking() => buttons
-                .push(choice(
-                    "Use That Code",
-                    Kind::Main,
-                    look,
-                    go(Step::Existing),
-                ))
-                .push(choice(
-                    "Make a New Code",
-                    Kind::Soft,
-                    look,
-                    Some(Message::Sync(sync::Msg::Confirm)),
-                ))
-                .push(choice(
-                    "Cancel",
-                    Kind::Plain,
-                    look,
-                    Some(Message::Sync(sync::Msg::Cancel)),
-                )),
-            Step::Code if asks_later => buttons
-                .push(choice(
-                    "Go Back",
-                    Kind::Main,
-                    look,
-                    Some(Message::Welcome(Msg::AskLater(false))),
-                ))
-                .push(choice(
-                    "Save Later",
-                    Kind::Plain,
-                    look,
-                    Some(Message::Welcome(Msg::CodeDone)),
-                )),
-            Step::Code => {
-                let make = || {
-                    self.sync
-                        .can_make()
-                        .then_some(Message::Sync(sync::Msg::Ask(sync::Work::Make)))
-                };
-                match self.tag(step) {
-                    Tag::Paw => buttons
-                        .push(choice("Make My Code", Kind::Main, look, make()))
-                        .push(later()),
-                    Tag::Making => {
-                        buttons.push(choice("Making Your Code…", Kind::Main, look, None))
-                    }
-                    Tag::Missing(_) => buttons
-                        .push(choice("Try Again", Kind::Main, look, make()))
-                        .push(later()),
-                    Tag::Code(_) => {
-                        let (saved, copied) = (self.sync.saved_file, self.sync.copied);
-                        let is_kept = saved || copied;
-                        let save = choice(
-                            match (saved, is_kept) {
-                                (true, _) => "Saved",
-                                (_, true) => "Save",
-                                _ => "Save Code",
-                            },
-                            if is_kept { Kind::Soft } else { Kind::Main },
-                            look,
-                            Some(Message::Sync(sync::Msg::SaveFile)),
-                        );
-                        let copy = choice(
-                            if copied { "Copied" } else { "Copy" },
-                            Kind::Soft,
-                            look,
-                            Some(Message::Sync(sync::Msg::Copy)),
-                        );
-                        let next = if is_kept {
-                            let done = Some(Message::Welcome(Msg::CodeDone));
-                            choice("Continue", Kind::Main, look, done)
-                        } else {
-                            let ask = Some(Message::Welcome(Msg::AskLater(true)));
-                            choice("Save It Later", Kind::Plain, look, ask)
-                        };
-                        buttons.push(row![save, copy].spacing(8)).push(next)
-                    }
-                }
-            }
-            Step::Existing => {
-                let is_busy = self.sync.is_checking();
-                let mut field = text_input("XXXX-XXXX-XXXX-XXXX", self.sync.typed())
-                    .id(sync::ENTRY)
-                    .size(17)
-                    .font(theme::weight(Weight::Bold))
-                    .align_x(Alignment::Center)
-                    .padding([15, 16])
-                    .style(move |theme, status| text_input::Style {
-                        background: Background::Color(look.field),
-                        border: Border::default().rounded(15).color(look.ink).width(
-                            if matches!(status, text_input::Status::Focused { .. }) {
-                                2
-                            } else {
-                                0
-                            },
-                        ),
-                        placeholder: look.soft,
-                        value: look.ink,
-                        ..ui::field_style(theme, status)
-                    });
-                if !is_busy {
-                    field = field
-                        .on_input(|typed| Message::Sync(sync::Msg::Input(typed)))
-                        .on_submit(Message::Welcome(Msg::UseCode));
-                }
-                let problem = self.sync.entry_problem().map(|problem| {
-                    text(problem.to_string())
-                        .size(15)
-                        .font(theme::weight(Weight::Semibold))
-                        .color(look.bad)
-                });
-                let (label, press) = if is_busy {
-                    ("Checking…", None)
-                } else {
-                    ("Continue", Some(Message::Welcome(Msg::UseCode)))
-                };
-                buttons
-                    .push(field)
-                    .push(problem)
-                    .push(choice(label, Kind::Main, look, press))
-            }
-            Step::SignIn => {
-                let done = Some(Message::Welcome(Msg::Done));
-                let (label, press) = match self.session {
-                    Session::SignedIn(_) => ("Google Added", None),
-                    Session::SigningIn => ("Finish in the Google window", None),
-                    Session::Guest => ("Continue with Google", Some(Message::SignIn)),
-                };
-                let is_in = matches!(self.session, Session::SignedIn(_));
-                let problem = (self.sign_in_error.as_deref().filter(|_| !is_in))
-                    .map(|problem| text(problem).size(15).color(look.bad));
-                buttons
-                    .push(choice(label, Kind::Sticker { is_in }, look, press))
-                    .push(problem)
-                    .push(if is_in {
-                        choice("Open Woof Music", Kind::Main, look, done)
-                    } else {
-                        choice("Sign In Later", Kind::Plain, look, done)
-                    })
-            }
+        match self.tag(Step::Code) {
+            Tag::Paw => buttons
+                .push(choice("Make My Code", Kind::Main, look, make()))
+                .push(later()),
+            Tag::Making => buttons.push(choice("Making Your Code…", Kind::Main, look, None)),
+            Tag::Missing(_) => buttons
+                .push(choice("Try Again", Kind::Main, look, make()))
+                .push(later()),
+            Tag::Code(_) => self.keep_code_buttons(look),
         }
-        .into()
+    }
+
+    /// Save and Copy for the code on the tag, then Continue once it's kept.
+    fn keep_code_buttons(&self, look: Look) -> iced::widget::Column<'_, Message> {
+        let (saved, copied) = (self.sync.saved_file, self.sync.copied);
+        let is_kept = saved || copied;
+        let save = choice(
+            match (saved, is_kept) {
+                (true, _) => "Saved",
+                (_, true) => "Save",
+                _ => "Save Code",
+            },
+            if is_kept { Kind::Soft } else { Kind::Main },
+            look,
+            Some(Message::Sync(sync::Msg::SaveFile)),
+        );
+        let copy = choice(
+            if copied { "Copied" } else { "Copy" },
+            Kind::Soft,
+            look,
+            Some(Message::Sync(sync::Msg::Copy)),
+        );
+        let next = if is_kept {
+            let done = Some(Message::Welcome(Msg::CodeDone));
+            choice("Continue", Kind::Main, look, done)
+        } else {
+            let ask = Some(Message::Welcome(Msg::AskLater(true)));
+            choice("Save It Later", Kind::Plain, look, ask)
+        };
+        column![]
+            .spacing(8)
+            .push(row![save, copy].spacing(8))
+            .push(next)
+    }
+
+    /// The field for a saved code, what's wrong with it, and Continue.
+    fn existing_buttons(&self, look: Look) -> iced::widget::Column<'_, Message> {
+        let is_busy = self.sync.is_checking();
+        let mut field = text_input("XXXX-XXXX-XXXX-XXXX", self.sync.typed())
+            .id(sync::ENTRY)
+            .size(17)
+            .font(theme::weight(Weight::Bold))
+            .align_x(Alignment::Center)
+            .padding([15, 16])
+            .style(move |theme, status| text_input::Style {
+                background: Background::Color(look.field),
+                border: Border::default().rounded(15).color(look.ink).width(
+                    if matches!(status, text_input::Status::Focused { .. }) {
+                        2
+                    } else {
+                        0
+                    },
+                ),
+                placeholder: look.soft,
+                value: look.ink,
+                ..ui::field_style(theme, status)
+            });
+        if !is_busy {
+            field = field
+                .on_input(|typed| Message::Sync(sync::Msg::Input(typed)))
+                .on_submit(Message::Welcome(Msg::UseCode));
+        }
+        let problem = self.sync.entry_problem().map(|problem| {
+            text(problem.to_string())
+                .size(15)
+                .font(theme::weight(Weight::Semibold))
+                .color(look.bad)
+        });
+        let (label, press) = if is_busy {
+            ("Checking…", None)
+        } else {
+            ("Continue", Some(Message::Welcome(Msg::UseCode)))
+        };
+        column![]
+            .spacing(8)
+            .push(field)
+            .push(problem)
+            .push(choice(label, Kind::Main, look, press))
+    }
+
+    /// Sign in with Google, what went wrong, then Open Woof Music or later.
+    fn sign_in_buttons(&self, look: Look) -> iced::widget::Column<'_, Message> {
+        let done = Some(Message::Welcome(Msg::Done));
+        let (label, press) = match self.session {
+            Session::SignedIn(_) => ("Google Added", None),
+            Session::SigningIn => ("Finish in the Google window", None),
+            Session::Guest => ("Continue with Google", Some(Message::SignIn)),
+        };
+        let is_in = matches!(self.session, Session::SignedIn(_));
+        let problem = (self.sign_in_error.as_deref().filter(|_| !is_in))
+            .map(|problem| text(problem).size(15).color(look.bad));
+        column![]
+            .spacing(8)
+            .push(choice(label, Kind::Sticker { is_in }, look, press))
+            .push(problem)
+            .push(if is_in {
+                choice("Open Woof Music", Kind::Main, look, done)
+            } else {
+                choice("Sign In Later", Kind::Plain, look, done)
+            })
+    }
+}
+
+/// The first step's buttons: start, or bring a sync code.
+fn hello_buttons<'a>(look: Look) -> iced::widget::Column<'a, Message> {
+    let go = |step| Some(Message::Welcome(Msg::Go(step)));
+    column![]
+        .spacing(8)
+        .push(choice("Get Started", Kind::Main, look, go(Step::Code)))
+        .push(choice(
+            "I Have a Sync Code",
+            Kind::Plain,
+            look,
+            go(Step::Existing),
+        ))
+}
+
+/// While asked whether another Woof app has a code: use it, make a new
+/// one, or cancel.
+fn asking_buttons<'a>(look: Look) -> iced::widget::Column<'a, Message> {
+    column![]
+        .spacing(8)
+        .push(choice(
+            "Use That Code",
+            Kind::Main,
+            look,
+            Some(Message::Welcome(Msg::Go(Step::Existing))),
+        ))
+        .push(choice(
+            "Make a New Code",
+            Kind::Soft,
+            look,
+            Some(Message::Sync(sync::Msg::Confirm)),
+        ))
+        .push(choice(
+            "Cancel",
+            Kind::Plain,
+            look,
+            Some(Message::Sync(sync::Msg::Cancel)),
+        ))
+}
+
+/// While asked whether to save the code later: go back, or save later.
+fn later_buttons<'a>(look: Look) -> iced::widget::Column<'a, Message> {
+    column![]
+        .spacing(8)
+        .push(choice(
+            "Go Back",
+            Kind::Main,
+            look,
+            Some(Message::Welcome(Msg::AskLater(false))),
+        ))
+        .push(choice(
+            "Save Later",
+            Kind::Plain,
+            look,
+            Some(Message::Welcome(Msg::CodeDone)),
+        ))
+}
+
+/// Keeps the welcome from showing again. Asked for by a dev aid, it can
+/// show again.
+fn remember_welcomed() {
+    if std::env::var("WOOF_WELCOME").is_err()
+        && let Some(marker) = marker()
+        && let Err(error) = marker
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&marker, b""))
+    {
+        log::warn!("The welcome will show again: {error}");
     }
 }
 
@@ -914,31 +959,9 @@ impl Welcome {
     ) -> Element<'_, Message> {
         let [x, y, size, lean, head_turn, tag_size] = layout.pup;
         let is_close = self.step() == Step::Code;
-        // Up, then back down, like a small jump.
-        let hop = self.hopped.map_or(0.0, |at| {
-            let top = if is_close { 20.0 } else { 60.0 };
-            let time = at.elapsed().as_secs_f32();
-            match (time / 0.18, (time - 0.18) / 0.27) {
-                (up, _) if up < 1.0 => top * up * (2.0 - up),
-                (_, down) if down < 1.0 => top * (1.0 - down * down),
-                _ => 0.0,
-            }
-        });
-        // Each swing goes less far than the one before.
-        let swings = if is_close {
-            [-15.0, 10.0, -5.0, 2.0]
-        } else {
-            [9.0, -5.0, 2.0, 0.0]
-        };
-        let keys = [
-            (0.0, swings[0]),
-            (0.5, swings[1]),
-            (0.9, swings[2]),
-            (1.3, swings[3]),
-            (1.7, 0.0),
-        ];
+        let hop = self.hop(is_close);
         let stamp = self.stamp.value();
-        let swing = glide::through(&keys, self.swung.elapsed().as_secs_f32()) - 3.0 * stamp;
+        let swing = self.swing(is_close) - 3.0 * stamp;
 
         let mut stance = self.stance();
         stance.head_turn += head_turn * (1.0 - self.sadness.value());
@@ -981,54 +1004,96 @@ impl Welcome {
             origin.x + (x + COLLAR.x * size) * scale,
             origin.y + (y - hop * size + COLLAR.y * size) * scale,
         );
-        let words = share_card::paint(room.width, room.height, move |frame, _| {
-            let unit = scale * size * tag_size;
-            woof_look::turned(frame, hook, swing, unit, |frame| {
-                frame.translate(Point::ORIGIN - HOOK);
-                let mut write = |line: &str, size: f32, middle: Point, font, color: Color| {
-                    frame.fill_text(canvas::Text {
-                        content: line.to_owned(),
-                        position: middle,
-                        color,
-                        size: size.into(),
-                        line_height: text::LineHeight::Relative(1.1),
-                        font,
-                        align_x: text::Alignment::Center,
-                        align_y: iced::alignment::Vertical::Center,
-                        shaping: text::Shaping::Advanced,
-                        ..canvas::Text::default()
-                    });
-                };
-                let middle = Point::new(130.0, 150.0);
-                match &tag {
-                    Tag::Paw => {}
-                    Tag::Making => write("Making…", 22.0, middle, theme::BRICOLAGE, hex(TAG_INK)),
-                    Tag::Missing(_) => {
-                        write("No code yet", 22.0, middle, theme::BRICOLAGE, hex(TAG_INK))
-                    }
-                    Tag::Code(code) => {
-                        write(code, 31.0, middle, theme::BRICOLAGE, hex(TAG_INK));
-                    }
-                }
-            });
-            if stamp > 0.5 {
-                woof_look::turned(frame, hook, swing, unit, |frame| {
-                    frame.translate(STAMP_MIDDLE - HOOK);
-                    frame.rotate(Radians(STAMP_TURN.to_radians()));
-                    frame.fill_text(canvas::Text {
-                        content: "Saved".to_owned(),
-                        color: Color::WHITE.scale_alpha(stamp),
-                        size: 20.0.into(),
-                        font: theme::BRICOLAGE,
-                        align_x: text::Alignment::Center,
-                        align_y: iced::alignment::Vertical::Center,
-                        ..canvas::Text::default()
-                    });
-                });
-            }
-        });
+        let words = tag_words(tag, room, hook, swing, scale * size * tag_size, stamp);
         stack![drawing, words].into()
     }
+
+    /// How high the pup is in its hop: up, then back down, like a small jump.
+    fn hop(&self, is_close: bool) -> f32 {
+        self.hopped.map_or(0.0, |at| {
+            let top = if is_close { 20.0 } else { 60.0 };
+            let time = at.elapsed().as_secs_f32();
+            match (time / 0.18, (time - 0.18) / 0.27) {
+                (up, _) if up < 1.0 => top * up * (2.0 - up),
+                (_, down) if down < 1.0 => top * (1.0 - down * down),
+                _ => 0.0,
+            }
+        })
+    }
+
+    /// The tag's swing, in degrees. Each swing goes less far than the one before.
+    fn swing(&self, is_close: bool) -> f32 {
+        let swings = if is_close {
+            [-15.0, 10.0, -5.0, 2.0]
+        } else {
+            [9.0, -5.0, 2.0, 0.0]
+        };
+        let keys = [
+            (0.0, swings[0]),
+            (0.5, swings[1]),
+            (0.9, swings[2]),
+            (1.3, swings[3]),
+            (1.7, 0.0),
+        ];
+        glide::through(&keys, self.swung.elapsed().as_secs_f32())
+    }
+}
+
+/// The words on the tag hung at `hook`, turned `swing` degrees and drawn
+/// `unit` times its size, and the Saved stamp once it shows.
+fn tag_words<'a>(
+    tag: Tag,
+    room: Size,
+    hook: Point,
+    swing: f32,
+    unit: f32,
+    stamp: f32,
+) -> Element<'a, Message> {
+    share_card::paint(room.width, room.height, move |frame, _| {
+        woof_look::turned(frame, hook, swing, unit, |frame| {
+            frame.translate(Point::ORIGIN - HOOK);
+            let mut write = |line: &str, size: f32, middle: Point, font, color: Color| {
+                frame.fill_text(canvas::Text {
+                    content: line.to_owned(),
+                    position: middle,
+                    color,
+                    size: size.into(),
+                    line_height: text::LineHeight::Relative(1.1),
+                    font,
+                    align_x: text::Alignment::Center,
+                    align_y: iced::alignment::Vertical::Center,
+                    shaping: text::Shaping::Advanced,
+                    ..canvas::Text::default()
+                });
+            };
+            let middle = Point::new(130.0, 150.0);
+            match &tag {
+                Tag::Paw => {}
+                Tag::Making => write("Making…", 22.0, middle, theme::BRICOLAGE, hex(TAG_INK)),
+                Tag::Missing(_) => {
+                    write("No code yet", 22.0, middle, theme::BRICOLAGE, hex(TAG_INK))
+                }
+                Tag::Code(code) => {
+                    write(code, 31.0, middle, theme::BRICOLAGE, hex(TAG_INK));
+                }
+            }
+        });
+        if stamp > 0.5 {
+            woof_look::turned(frame, hook, swing, unit, |frame| {
+                frame.translate(STAMP_MIDDLE - HOOK);
+                frame.rotate(Radians(STAMP_TURN.to_radians()));
+                frame.fill_text(canvas::Text {
+                    content: "Saved".to_owned(),
+                    color: Color::WHITE.scale_alpha(stamp),
+                    size: 20.0.into(),
+                    font: theme::BRICOLAGE,
+                    align_x: text::Alignment::Center,
+                    align_y: iced::alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
+            });
+        }
+    })
 }
 
 const STAMP_MIDDLE: Point = Point::new(244.0, 236.0);

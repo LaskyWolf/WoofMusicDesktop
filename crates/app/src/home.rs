@@ -425,74 +425,90 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         }
         Load::Failed(error) => return ui::status(Some(error), Message::Retry),
     };
-    let covers = &app.covers;
-    let playing = app.player.song().map(|song| song.video_id.as_str());
-    let mut sections: Vec<Element<'_, Message>> = Vec::new();
-    let mut aside = Vec::new();
     if feed.chip_loading {
         // YouTube localises chip titles; "Podcast" matches English and Italian.
         let podcasts = feed
             .chip
             .as_deref()
             .is_some_and(|chip| chip.to_lowercase().contains("podcast"));
-        sections.extend(chip_placeholders(podcasts));
-    } else {
-        // Swift shows the Recap card in Keep Listening's place. It's too wide
-        // for the column, so here it leads the page.
-        sections.extend(app.profile.home_card(&app.settings.prefs));
-        if !feed.mixes.is_empty() {
-            sections.push(mixes(covers, &feed.mixes));
-        }
-        for section in &feed.sections {
-            match section {
-                HomeSection::QuickPicks(items) => {
-                    let size = app.settings.prefs.quick_picks_size;
-                    aside.extend(quick_picks(covers, items, &app.home, playing, size, side));
-                }
-                HomeSection::KeepListening(items) => {
-                    aside.push(keep_listening(covers, items, &app.home, side));
-                }
-                section
-                    if section
-                        .items()
-                        .iter()
-                        .any(|item| matches!(item, YTItem::Podcast(_))) =>
-                {
-                    sections.push(podcasts(app, section));
-                }
-                // Swift `sectionView`: only Forgotten Favorites and songs-only
-                // server shelves are rows; Daily Discover and the rest are cards.
-                section => {
-                    let rows = match section {
-                        HomeSection::ForgottenFavorites(_) => true,
-                        HomeSection::HomePage(shelf, _) => shelf.is_songs_only(),
-                        _ => false,
-                    };
-                    let items = section.items();
-                    let shape = if rows {
-                        ui::Shelf::Rows
-                    } else if !app.settings.prefs.hide_videos && YTItem::are_all_videos(items) {
-                        ui::Shelf::Videos
-                    } else {
-                        ui::Shelf::Cards
-                    };
-                    sections.push(ui::shelf(
-                        covers,
-                        section.display_title(),
-                        items,
-                        shape,
-                        &ui::songs_of(items),
-                        playing,
-                        app.likes(),
-                    ));
-                }
+        return beside(Vec::new(), side, chip_placeholders(podcasts));
+    }
+    let (aside, sections) = feed_parts(app, feed, side);
+    beside(aside, side, sections)
+}
+
+/// The loaded feed as the side column (Quick Picks, Keep Listening) and
+/// the sections beside it.
+fn feed_parts<'a>(
+    app: &'a App,
+    feed: &'a HomeFeed,
+    side: &Aside,
+) -> (Vec<Element<'a, Message>>, Vec<Element<'a, Message>>) {
+    let covers = &app.covers;
+    let playing = app.player.song().map(|song| song.video_id.as_str());
+    let mut sections: Vec<Element<'_, Message>> = Vec::new();
+    let mut aside = Vec::new();
+    // Swift shows the Recap card in Keep Listening's place. It's too wide
+    // for the column, so here it leads the page.
+    sections.extend(app.profile.home_card(&app.settings.prefs));
+    if !feed.mixes.is_empty() {
+        sections.push(mixes(covers, &feed.mixes));
+    }
+    for section in &feed.sections {
+        match section {
+            HomeSection::QuickPicks(items) => {
+                let size = app.settings.prefs.quick_picks_size;
+                aside.extend(quick_picks(covers, items, &app.home, playing, size, side));
             }
-        }
-        if feed.loading_more {
-            sections.push(cards_placeholder(3));
+            HomeSection::KeepListening(items) => {
+                aside.push(keep_listening(covers, items, &app.home, side));
+            }
+            section
+                if section
+                    .items()
+                    .iter()
+                    .any(|item| matches!(item, YTItem::Podcast(_))) =>
+            {
+                sections.push(podcasts(app, section));
+            }
+            section => sections.push(shelf_section(app, section, playing)),
         }
     }
-    beside(aside, side, sections)
+    if feed.loading_more {
+        sections.push(cards_placeholder(3));
+    }
+    (aside, sections)
+}
+
+/// Swift `sectionView`: only Forgotten Favorites and songs-only server
+/// shelves are rows; Daily Discover and the rest are cards.
+fn shelf_section<'a>(
+    app: &'a App,
+    section: &'a HomeSection,
+    playing: Option<&str>,
+) -> Element<'a, Message> {
+    let rows = match section {
+        HomeSection::ForgottenFavorites(_) => true,
+        HomeSection::HomePage(shelf, _) => shelf.is_songs_only(),
+        _ => false,
+    };
+    let items = section.items();
+    let shape = if rows {
+        ui::Shelf::Rows
+    } else if !app.settings.prefs.hide_videos && YTItem::are_all_videos(items) {
+        ui::Shelf::Videos
+    } else {
+        ui::Shelf::Cards
+    };
+    ui::shelf(
+        &app.covers,
+        section.display_title(),
+        items,
+        shape,
+        &ui::songs_of(items),
+        playing,
+        app.likes(),
+    )
 }
 
 /// Home's moods: shimmers while Home loads, nothing offline or when it has none.
@@ -873,11 +889,41 @@ fn keep_listening<'a>(
     side: &Aside,
 ) -> Element<'a, Message> {
     let toggle = Message::Home(Msg::ToggleKeepListening);
-    let (spread, amount) = (home.spread, home.spread_amount());
+    let spread = home.spread;
     let quarter = std::f32::consts::FRAC_PI_2;
     let turn = if spread { quarter } else { -quarter };
     let title = aside_title("Keep Listening", [arrow(turn, Some(toggle.clone()))]);
+    let fan = keep_fan(covers, items, side, spread, home.spread_amount());
+    // Stacked, the whole card spreads it.
+    button(column![title, fan].spacing(ASIDE_GAP))
+        .padding(CARD_PAD)
+        .width(side.width)
+        .on_press_maybe((!spread).then_some(toggle))
+        .style(|_, status| {
+            let lit = match status {
+                button::Status::Hovered => 0.04,
+                button::Status::Pressed => 0.08,
+                _ => 0.0,
+            };
+            button::Style {
+                background: Some(Background::Color(blend(theme::menu(), theme::text(), lit))),
+                border: Border::default().rounded(CARD_RADIUS),
+                text_color: theme::text(),
+                ..button::Style::default()
+            }
+        })
+        .into()
+}
 
+/// Keep Listening's covers, `amount` of the way from fanned in a stack to
+/// spread in a row that scrolls sideways. Spread, each cover opens.
+fn keep_fan<'a>(
+    covers: &'a Covers,
+    items: &'a [YTItem],
+    side: &Aside,
+    spread: bool,
+    amount: f32,
+) -> Element<'a, Message> {
     let has_playlist = (items.iter()).any(|item| matches!(item, YTItem::Playlist(_)));
     let lift = if has_playlist {
         2.0 * KEEP_EDGE_STEP
@@ -917,29 +963,11 @@ fn keep_listening<'a>(
         }
         fan = fan.push(at(around + (place.position() - Point::ORIGIN), cover));
     }
-    // Stacked, the whole card spreads it.
-    let fan = scrollable(fan)
+    scrollable(fan)
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::hidden(),
         ))
-        .width(width);
-    button(column![title, fan].spacing(ASIDE_GAP))
-        .padding(CARD_PAD)
-        .width(side.width)
-        .on_press_maybe((!spread).then_some(toggle))
-        .style(|_, status| {
-            let lit = match status {
-                button::Status::Hovered => 0.04,
-                button::Status::Pressed => 0.08,
-                _ => 0.0,
-            };
-            button::Style {
-                background: Some(Background::Color(blend(theme::menu(), theme::text(), lit))),
-                border: Border::default().rounded(CARD_RADIUS),
-                text_color: theme::text(),
-                ..button::Style::default()
-            }
-        })
+        .width(width)
         .into()
 }
 
@@ -971,17 +999,15 @@ fn keep_cover<'a>(
 ) -> (Element<'a, Message>, Rectangle) {
     let around = turned(Rectangle::with_size(Size::new(size, size + lift)), tilt);
     let layer = |y: f32, side: f32, height: f32, content: &dyn Fn(Size) -> Element<'a, Message>| {
-        let at_left = Point::new((size - side) / 2.0, y);
-        let area = Rectangle::new(at_left, Size::new(side, height));
-        let area = turned(area, tilt);
-        at(
-            area - (around.position() - Point::ORIGIN),
-            content(area.size()),
-        )
+        let area = Rectangle::new(Point::new((size - side) / 2.0, y), Size::new(side, height));
+        turned_layer(around, area, tilt, content)
     };
     let turn = Rotation::Solid(Radians(tilt));
-    let round = matches!(item, YTItem::Artist(_));
-    let radius = if round { size / 2.0 } else { KEEP_RADIUS };
+    let radius = if matches!(item, YTItem::Artist(_)) {
+        size / 2.0
+    } else {
+        KEEP_RADIUS
+    };
     let picture = |inset: f32, handle: &image::Handle, filter| {
         let side = size - 2.0 * inset;
         layer(lift + inset, side, side, &|room| {
@@ -1000,12 +1026,8 @@ fn keep_cover<'a>(
     let ring = picture(0.0, card, FilterMethod::Nearest);
     // Liked Music wears the app's Liked Songs heart, not YouTube's picture.
     let liked = matches!(item, YTItem::Playlist(playlist) if ui::is_liked(&playlist.id));
-    let cover = item.thumbnail_url().and_then(|url| covers.get(url));
-    let art = match cover {
-        _ if liked => picture(KEEP_RING, liked_fill(), FilterMethod::Nearest),
-        Some(cover) => picture(KEEP_RING, cover, FilterMethod::Linear),
-        None => picture(KEEP_RING, empty, FilterMethod::Nearest),
-    };
+    let (handle, filter) = keep_art(covers, item, liked, empty);
+    let art = picture(KEEP_RING, handle, filter);
     let mut layers = stack![Space::new().width(around.width).height(around.height)];
     if matches!(item, YTItem::Playlist(_)) {
         let height = size + 2.0 * KEEP_EDGE_STEP;
@@ -1032,6 +1054,37 @@ fn keep_cover<'a>(
         }));
     }
     (layers.into(), around)
+}
+
+/// `area` of a cover turned by `tilt` radians, placed in the room `around`
+/// the whole cover needs, with `content` drawn as big as the turned area.
+fn turned_layer<'a>(
+    around: Rectangle,
+    area: Rectangle,
+    tilt: f32,
+    content: &dyn Fn(Size) -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let area = turned(area, tilt);
+    at(
+        area - (around.position() - Point::ORIGIN),
+        content(area.size()),
+    )
+}
+
+/// The picture on a Keep Listening cover and how it's scaled: Liked
+/// Music's pink, the item's cover, or `empty` while it hasn't loaded.
+fn keep_art<'a>(
+    covers: &'a Covers,
+    item: &YTItem,
+    liked: bool,
+    empty: &'a image::Handle,
+) -> (&'a image::Handle, FilterMethod) {
+    let cover = item.thumbnail_url().and_then(|url| covers.get(url));
+    match cover {
+        _ if liked => (liked_fill(), FilterMethod::Nearest),
+        Some(cover) => (cover, FilterMethod::Linear),
+        None => (empty, FilterMethod::Nearest),
+    }
 }
 
 /// Liked Songs' pink, as a picture that can be turned.
@@ -1099,8 +1152,38 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
             == Some(show)
     });
     let playing = current && app.player.state == PlayState::Playing;
-    // The playing tile follows the player; the others show the saved position.
-    let progress = if current {
+    let content = dial_content(app, podcast, playing, dial_progress(app, show, current));
+    let tint = releases::colors(app, podcast.thumbnail_url.as_deref());
+    let face = releases::backdrop(
+        tint,
+        Size::new(DIAL_WIDTH, DIAL_HEIGHT),
+        container(content).padding(DIAL_INSET),
+    );
+    let card = releases::opens(face, Route::Podcast(podcast.browse_id.clone()));
+    // Over the card rather than inside its button, so its clicks never open the page.
+    let play = releases::play_button(
+        playing,
+        None,
+        if current {
+            Message::TogglePlay
+        } else {
+            Message::Home(Msg::PlayShow(podcast.browse_id.clone()))
+        },
+    );
+    stack![
+        card,
+        container(play)
+            .padding(DIAL_INSET)
+            .align_right(DIAL_WIDTH)
+            .align_bottom(DIAL_HEIGHT),
+    ]
+    .into()
+}
+
+/// How far into `show` the listening is. The playing tile follows the
+/// player (`current`); the others show the saved position.
+fn dial_progress(app: &App, show: &str, current: bool) -> f32 {
+    if current {
         (app.player.position / app.player.duration.max(1.0)) as f32
     } else {
         app.home
@@ -1112,8 +1195,17 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
             .map_or(0.0, |saved| {
                 (saved.position / saved.duration.max(1.0)) as f32
             })
-    };
+    }
+}
 
+/// A dial tile's cover (ON AIR while `playing`), its show's title and
+/// author, and the tuning scale at `progress`.
+fn dial_content<'a>(
+    app: &'a App,
+    podcast: &'a PodcastItem,
+    playing: bool,
+    progress: f32,
+) -> Element<'a, Message> {
     let mut cover = stack![ui::cover(
         &app.covers,
         podcast.thumbnail_url.as_deref(),
@@ -1144,31 +1236,7 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
         Space::new().height(Length::Fill),
         tuning_scale(progress.clamp(0.0, 1.0), text_width - DIAL_PLAY - 10.0),
     ];
-    let tint = releases::colors(app, podcast.thumbnail_url.as_deref());
-    let face = releases::backdrop(
-        tint,
-        Size::new(DIAL_WIDTH, DIAL_HEIGHT),
-        container(content).padding(DIAL_INSET),
-    );
-    let card = releases::opens(face, Route::Podcast(podcast.browse_id.clone()));
-    // Over the card rather than inside its button, so its clicks never open the page.
-    let play = releases::play_button(
-        playing,
-        None,
-        if current {
-            Message::TogglePlay
-        } else {
-            Message::Home(Msg::PlayShow(podcast.browse_id.clone()))
-        },
-    );
-    stack![
-        card,
-        container(play)
-            .padding(DIAL_INSET)
-            .align_right(DIAL_WIDTH)
-            .align_bottom(DIAL_HEIGHT),
-    ]
-    .into()
+    content.into()
 }
 
 /// Swift `CurrentEpisodeCard`, over a show's episodes: the one the player
@@ -1179,7 +1247,6 @@ pub fn episode_card<'a>(
     songs: &Arc<Vec<SongItem>>,
 ) -> Option<Element<'a, Message>> {
     const WIDTH: f32 = 560.0;
-    const ART: f32 = 70.0;
     let player = &app.player;
     let held = player.song().and_then(|song| {
         let is_held = |episode: &EpisodeItem| episode.video_id == song.video_id;
@@ -1195,15 +1262,45 @@ pub fn episode_card<'a>(
     };
     let progress = (at / length.max(1.0)) as f32;
     let episode = &podcast.episodes[index];
-    let white = |alpha| Color::from_rgba(1.0, 1.0, 1.0, alpha);
     let status = if playing {
         Some(on_air())
     } else if length > 0.0 {
-        Some(capsule(collections::minutes_left(length - at), white(0.2)))
+        Some(capsule(
+            collections::minutes_left(length - at),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.2),
+        ))
     } else {
         None
     };
     let room = WIDTH - 2.0 * DIAL_INSET;
+    let (content, height) = episode_content(app, episode, status, progress, room);
+    let size = Size::new(WIDTH, height);
+    let tint = releases::colors(app, podcast.thumbnail_url.as_deref());
+    let face = releases::backdrop(tint, size, container(content).padding(DIAL_INSET));
+    let press = if held.is_some() {
+        Message::TogglePlay
+    } else {
+        Message::PlayQueue(songs.clone(), index)
+    };
+    let play = container(releases::play_button(playing, None, press))
+        .padding(DIAL_INSET)
+        .align_right(size.width)
+        .align_bottom(size.height);
+    Some(stack![face, play].into())
+}
+
+/// The current episode card's words, `room` wide: its cover, `status`
+/// and title, its description, date and length, and the tuning scale at
+/// `progress`. Then the card's height.
+fn episode_content<'a>(
+    app: &'a App,
+    episode: &'a EpisodeItem,
+    status: Option<Element<'a, Message>>,
+    progress: f32,
+    room: f32,
+) -> (Element<'a, Message>, f32) {
+    const ART: f32 = 70.0;
+    let white = |alpha| Color::from_rgba(1.0, 1.0, 1.0, alpha);
     // Two lines: the words of the first can leave some of it empty.
     let lines =
         |words: &str, width: f32, size: f32| text(ui::fit(words, width * 1.8, size)).size(size);
@@ -1243,19 +1340,7 @@ pub fn episode_card<'a>(
             room - DIAL_PLAY - 10.0,
         ))
         .spacing(8);
-    let size = Size::new(WIDTH, height);
-    let tint = releases::colors(app, podcast.thumbnail_url.as_deref());
-    let face = releases::backdrop(tint, size, container(content).padding(DIAL_INSET));
-    let press = if held.is_some() {
-        Message::TogglePlay
-    } else {
-        Message::PlayQueue(songs.clone(), index)
-    };
-    let play = container(releases::play_button(playing, None, press))
-        .padding(DIAL_INSET)
-        .align_right(size.width)
-        .align_bottom(size.height);
-    Some(stack![face, play].into())
+    (content.into(), height)
 }
 
 /// Red capsule that blinks slowly: one blink every 1.6 s.

@@ -584,35 +584,54 @@ impl canvas::Program<Message> for Sky {
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let t = self.t;
-        let (w, h) = (bounds.width, bounds.height);
-        let mut frame = Frame::new(renderer, bounds.size());
+        let size = bounds.size();
+        let mut frame = Frame::new(renderer, size);
         let out = 1.0 - ease(ramp(t, 12.5, 15.0));
         if self.under {
-            let pre = 0.4 * ease(ramp(t, -PRELUDE, 0.0));
-            let tint = (pre + (1.0 - pre) * ease(ramp(t, 0.0, 3.2))) * out;
-            let top = Color::from_rgba(40.0 / 255.0, 36.0 / 255.0, 120.0 / 255.0, 0.4 * tint);
-            let bottom = Color::from_rgba(24.0 / 255.0, 30.0 / 255.0, 90.0 / 255.0, 0.28 * tint);
-            // Swift's gradient runs 240 pt past the bottom.
-            frame.fill_rectangle(
-                Point::ORIGIN,
-                bounds.size(),
-                canvas::Fill::from(canvas::Gradient::Linear(
-                    canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, h + 240.0))
-                        .add_stop(0.0, top)
-                        .add_stop(1.0, bottom),
-                )),
-            );
+            self.draw_tint(&mut frame, size, out);
             return vec![frame.into_geometry()];
         }
-        let scale = w.min(h) / 300.0;
-        let landscape = w > h;
+        let (w, h) = (size.width, size.height);
         // The cover's column: centred on the cover, the whole height (Swift's
         // left half in landscape, the top 58% in portrait).
-        let area = if landscape {
+        let area = if w > h {
             Size::new(2.0 * self.cover.center_x(), h)
         } else {
             Size::new(w, h * 0.58)
         };
+        self.draw_sparkles(&mut frame, size, area, out);
+        draw_comets(&mut frame, t, area, w.min(h) / 300.0);
+        self.draw_title(&mut frame, size, area);
+        vec![frame.into_geometry()]
+    }
+}
+
+impl Sky {
+    /// The tint under the player, `out` of the way faded.
+    fn draw_tint(&self, frame: &mut Frame, size: Size, out: f32) {
+        let t = self.t;
+        let pre = 0.4 * ease(ramp(t, -PRELUDE, 0.0));
+        let tint = (pre + (1.0 - pre) * ease(ramp(t, 0.0, 3.2))) * out;
+        let top = Color::from_rgba(40.0 / 255.0, 36.0 / 255.0, 120.0 / 255.0, 0.4 * tint);
+        let bottom = Color::from_rgba(24.0 / 255.0, 30.0 / 255.0, 90.0 / 255.0, 0.28 * tint);
+        // Swift's gradient runs 240 pt past the bottom.
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            size,
+            canvas::Fill::from(canvas::Gradient::Linear(
+                canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, size.height + 240.0))
+                    .add_stop(0.0, top)
+                    .add_stop(1.0, bottom),
+            )),
+        );
+    }
+
+    /// The sparkles and stars that twinkle over the cover's `area`.
+    fn draw_sparkles(&self, frame: &mut Frame, size: Size, area: Size, out: f32) {
+        let t = self.t;
+        let (w, h) = (size.width, size.height);
+        let scale = w.min(h) / 300.0;
+        let landscape = w > h;
         let gate = ease(ramp(t, 2.0, 4.2)) * (1.0 - ease(ramp(t, 12.0, 14.5)));
         for sparkle in sparkles() {
             let progress = (t - sparkle.start) / sparkle.life;
@@ -628,82 +647,88 @@ impl canvas::Program<Message> for Sky {
                 glyph(frame, sparkle.star, sparkle.size * scale, bell * out * gate);
             });
         }
-        for (start, length, from, to) in COMETS {
-            let progress = (t - start) / length;
-            if progress <= 0.0 || progress >= 1.0 {
-                continue;
-            }
-            let travel = progress.powf(1.3);
-            let arrival = 1.0 - ease(((progress - 0.7) / 0.3).clamp(0.0, 1.0));
-            let from = Point::new(from.0 * area.width, from.1 * area.height);
-            let to = Point::new(to.0 * area.width, to.1 * area.height);
-            let angle = (to.y - from.y).atan2(to.x - from.x);
-            let tail = 110.0 * scale;
-            frame.with_save(|frame| {
-                frame.translate(iced::Vector::new(
-                    from.x + (to.x - from.x) * travel,
-                    from.y + (to.y - from.y) * travel,
-                ));
-                frame.rotate(angle);
-                frame.scale(0.5 + 0.5 * arrival);
-                let color = |a: f32| Color {
-                    a: a * arrival,
-                    ..GLYPH
-                };
-                frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(-tail, -1.5),
-                        Size::new(tail, 3.0),
-                        1.5.into(),
-                    ),
-                    canvas::Gradient::Linear(
-                        canvas::gradient::Linear::new(Point::new(-tail, 0.0), Point::ORIGIN)
-                            .add_stop(0.0, Color::TRANSPARENT)
-                            .add_stop(0.5, color(0.35))
-                            .add_stop(1.0, color(0.95)),
-                    ),
-                );
-                glyph(frame, false, 16.0 * scale, arrival);
-            });
-        }
+    }
+
+    /// The message in a soft glow, over the cover's column in landscape,
+    /// the middle in portrait.
+    fn draw_title(&self, frame: &mut Frame, size: Size, area: Size) {
+        let t = self.t;
+        let (w, h) = (size.width, size.height);
         let strength = ease(ramp(t, 3.0, 4.6)) * (1.0 - ease(ramp(t, 12.3, 14.5)));
-        if strength > 0.0 {
-            // Over the cover's column in landscape, the middle in portrait.
-            let centre = if landscape {
-                Point::new(area.width / 2.0, area.height / 2.0)
-            } else {
-                Point::new(w / 2.0, h / 2.0)
-            };
-            // ponytail: Swift centres the letters' ink and shrinks a title too
-            // wide for its column; the messages are short, the box centre is close.
-            let title = |color: Color| canvas::Text {
-                content: self.message.to_owned(),
-                position: centre,
-                color,
-                // One size the whole time: a new size each frame would draw
-                // every letter again (Swift also grows it from 94%).
-                size: Pixels(w.min(h) * 0.17),
-                font: SCRIPT,
-                align_x: iced::advanced::text::Alignment::Center,
-                align_y: Vertical::Center,
-                ..canvas::Text::default()
-            };
-            let blur = (1.0 - strength) * 12.0;
-            let dark = Color::from_rgba(0.04, 0.03, 0.24, 0.6 * strength);
-            let lavender = Color::from_rgba(0.67, 0.63, 1.0, 0.5 * strength);
-            soft_text(&mut frame, &title(lavender), 8.0 + blur, (0.0, 0.0));
-            soft_text(&mut frame, &title(dark), 0.0, (0.0, 2.0));
-            soft_text(
-                &mut frame,
-                &title(Color {
-                    a: strength,
-                    ..Color::WHITE
-                }),
-                blur,
-                (0.0, 0.0),
-            );
+        if strength <= 0.0 {
+            return;
         }
-        vec![frame.into_geometry()]
+        let centre = if w > h {
+            Point::new(area.width / 2.0, area.height / 2.0)
+        } else {
+            Point::new(w / 2.0, h / 2.0)
+        };
+        // ponytail: Swift centres the letters' ink and shrinks a title too
+        // wide for its column; the messages are short, the box centre is close.
+        let title = |color: Color| canvas::Text {
+            content: self.message.to_owned(),
+            position: centre,
+            color,
+            // One size the whole time: a new size each frame would draw
+            // every letter again (Swift also grows it from 94%).
+            size: Pixels(w.min(h) * 0.17),
+            font: SCRIPT,
+            align_x: iced::advanced::text::Alignment::Center,
+            align_y: Vertical::Center,
+            ..canvas::Text::default()
+        };
+        let blur = (1.0 - strength) * 12.0;
+        let dark = Color::from_rgba(0.04, 0.03, 0.24, 0.6 * strength);
+        let lavender = Color::from_rgba(0.67, 0.63, 1.0, 0.5 * strength);
+        soft_text(frame, &title(lavender), 8.0 + blur, (0.0, 0.0));
+        soft_text(frame, &title(dark), 0.0, (0.0, 2.0));
+        soft_text(
+            frame,
+            &title(Color {
+                a: strength,
+                ..Color::WHITE
+            }),
+            blur,
+            (0.0, 0.0),
+        );
+    }
+}
+
+/// The comets shooting across the cover's `area`, `scale` big, at `t` seconds.
+fn draw_comets(frame: &mut Frame, t: f32, area: Size, scale: f32) {
+    for (start, length, from, to) in COMETS {
+        let progress = (t - start) / length;
+        if progress <= 0.0 || progress >= 1.0 {
+            continue;
+        }
+        let travel = progress.powf(1.3);
+        let arrival = 1.0 - ease(((progress - 0.7) / 0.3).clamp(0.0, 1.0));
+        let from = Point::new(from.0 * area.width, from.1 * area.height);
+        let to = Point::new(to.0 * area.width, to.1 * area.height);
+        let angle = (to.y - from.y).atan2(to.x - from.x);
+        let tail = 110.0 * scale;
+        frame.with_save(|frame| {
+            frame.translate(iced::Vector::new(
+                from.x + (to.x - from.x) * travel,
+                from.y + (to.y - from.y) * travel,
+            ));
+            frame.rotate(angle);
+            frame.scale(0.5 + 0.5 * arrival);
+            let color = |a: f32| Color {
+                a: a * arrival,
+                ..GLYPH
+            };
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(-tail, -1.5), Size::new(tail, 3.0), 1.5.into()),
+                canvas::Gradient::Linear(
+                    canvas::gradient::Linear::new(Point::new(-tail, 0.0), Point::ORIGIN)
+                        .add_stop(0.0, Color::TRANSPARENT)
+                        .add_stop(0.5, color(0.35))
+                        .add_stop(1.0, color(0.95)),
+                ),
+            );
+            glyph(frame, false, 16.0 * scale, arrival);
+        });
     }
 }
 
@@ -833,19 +858,82 @@ pub fn fullscreen_cover<'a>(
     now: Instant,
     scene: CoverScene<'a>,
 ) -> Element<'a, Message> {
+    let CoverScene {
+        artwork,
+        song,
+        background,
+        covers,
+        playing,
+        window,
+        from,
+        video,
+    } = scene;
     let m = cover.motion(now);
-    let rect = lerp(scene.from, cover.target(now, scene.window), m.flight);
+    let rect = lerp(from, cover.target(now, window), m.flight);
     let side = rect.width * (1.0 + SWELL * m.breath);
     let corner = CORNER.0 + (CORNER.1 - CORNER.0) * m.flight;
-    // A video keeps the cover's height and is as wide as its shape.
-    let size = match &scene.video {
+    let (picture, size) = cover_picture(video, artwork, covers, song, side, corner, window);
+    let lift = m.flight.clamp(0.0, 1.0);
+    let card = container(picture).style(move |_| container::Style {
+        border: Border::default().rounded(corner),
+        shadow: Shadow {
+            color: Color {
+                a: 0.45 * lift,
+                ..Color::BLACK
+            },
+            offset: Vector::new(0.0, 28.0 * lift),
+            blur_radius: 70.0 * lift,
+        },
+        ..container::Style::default()
+    });
+    let shown = m.landed;
+    let middle = rect.center();
+    let layers = stack![
+        background,
+        container(card).padding(Padding {
+            top: (middle.y - size.height / 2.0).max(0.0),
+            left: (middle.x - size.width / 2.0).max(0.0),
+            ..Padding::ZERO
+        }),
+        container(bedside_clock(window, shown))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Left)
+            .align_y(Vertical::Bottom)
+            .padding(48),
+        container(cover_play(playing, shown))
+            .center_x(PLAY_SIDE)
+            .center_y(PLAY_SIDE)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Right)
+            .align_y(Vertical::Bottom)
+            .padding(24),
+    ];
+    mouse_area(layers)
+        .on_press(Message::FullscreenCover(false))
+        .into()
+}
+
+/// The full-screen cover's picture, `side` big with `corner`s, and its
+/// size. A video keeps the cover's height and is as wide as its shape.
+fn cover_picture<'a>(
+    video: Option<crate::bleed::Video>,
+    artwork: Option<&'a Artwork>,
+    covers: &'a ui::Covers,
+    song: &'a SongItem,
+    side: f32,
+    corner: f32,
+    window: Size,
+) -> (Element<'a, Message>, Size) {
+    let size = match &video {
         Some(_) => {
-            let width = (side * ui::VIDEO_SHAPE).min(scene.window.width * 0.9);
+            let width = (side * ui::VIDEO_SHAPE).min(window.width * 0.9);
             Size::new(width, width / ui::VIDEO_SHAPE)
         }
         None => Size::new(side, side),
     };
-    let picture: Element<'a, Message> = match (scene.video, scene.artwork) {
+    let picture: Element<'a, Message> = match (video, artwork) {
         (Some(video), artwork) => container(crate::bleed::cover(
             artwork.map(|artwork| &artwork.image),
             Some(video),
@@ -862,62 +950,55 @@ pub fn fullscreen_cover<'a>(
         .width(side)
         .height(side)
         .into(),
-        (None, None) => ui::cover(
-            scene.covers,
-            scene.song.thumbnail_url.as_deref(),
-            side,
-            corner,
-        ),
+        (None, None) => ui::cover(covers, song.thumbnail_url.as_deref(), side, corner),
     };
-    let lift = m.flight.clamp(0.0, 1.0);
-    let card = container(picture).style(move |_| container::Style {
-        border: Border::default().rounded(corner),
-        shadow: Shadow {
-            color: Color {
-                a: 0.45 * lift,
-                ..Color::BLACK
-            },
-            offset: Vector::new(0.0, 28.0 * lift),
-            blur_radius: 70.0 * lift,
-        },
-        ..container::Style::default()
-    });
-    let shown = m.landed;
-    let button_side = 56.0;
-    let glyph = if scene.playing {
+    (picture, size)
+}
+
+/// The full-screen cover's round Play button.
+const PLAY_SIDE: f32 = 56.0;
+
+/// Play or Pause in the corner, `shown` of the way in; it answers once
+/// it's more than half there.
+fn cover_play<'a>(playing: bool, shown: f32) -> Element<'a, Message> {
+    let glyph = if playing {
         crate::icons::PAUSE
     } else {
         crate::icons::PLAY
     };
-    let play =
-        button(
-            container(ui::icon(glyph, 22.0).opacity(shown).style(|_, _| {
-                iced::widget::svg::Style {
+    button(
+        container(
+            ui::icon(glyph, 22.0)
+                .opacity(shown)
+                .style(|_, _| iced::widget::svg::Style {
                     color: Some(Color::WHITE),
-                }
-            }))
-            .center(button_side),
+                }),
         )
-        .padding(0)
-        .on_press_maybe((shown > 0.5).then_some(Message::TogglePlay))
-        .style(move |_, status| button::Style {
-            background: Some(Background::Color(Color {
-                a: shown
-                    * if status == button::Status::Hovered {
-                        0.3
-                    } else {
-                        0.18
-                    },
-                ..Color::WHITE
-            })),
-            border: Border::default().rounded(button_side / 2.0),
-            ..button::Style::default()
-        });
-    let middle = rect.center();
-    // A bedside clock: the time big, the day under it.
-    let clock_size = scene.window.width.min(scene.window.height) * 0.11;
+        .center(PLAY_SIDE),
+    )
+    .padding(0)
+    .on_press_maybe((shown > 0.5).then_some(Message::TogglePlay))
+    .style(move |_, status| button::Style {
+        background: Some(Background::Color(Color {
+            a: shown
+                * if status == button::Status::Hovered {
+                    0.3
+                } else {
+                    0.18
+                },
+            ..Color::WHITE
+        })),
+        border: Border::default().rounded(PLAY_SIDE / 2.0),
+        ..button::Style::default()
+    })
+    .into()
+}
+
+/// A bedside clock: the time big, the day under it, `shown` of the way in.
+fn bedside_clock<'a>(window: Size, shown: f32) -> Element<'a, Message> {
+    let clock_size = window.width.min(window.height) * 0.11;
     let today = jiff::Zoned::now();
-    let clock = iced::widget::column![
+    iced::widget::column![
         text(today.strftime("%H:%M").to_string())
             .size(clock_size)
             .font(theme::weight(iced::font::Weight::Bold))
@@ -933,32 +1014,8 @@ pub fn fullscreen_cover<'a>(
                 ..Color::WHITE
             }),
     ]
-    .spacing(clock_size * 0.04);
-    let layers = stack![
-        scene.background,
-        container(card).padding(Padding {
-            top: (middle.y - size.height / 2.0).max(0.0),
-            left: (middle.x - size.width / 2.0).max(0.0),
-            ..Padding::ZERO
-        }),
-        container(clock)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Left)
-            .align_y(Vertical::Bottom)
-            .padding(48),
-        container(play)
-            .center_x(button_side)
-            .center_y(button_side)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Bottom)
-            .padding(24),
-    ];
-    mouse_area(layers)
-        .on_press(Message::FullscreenCover(false))
-        .into()
+    .spacing(clock_size * 0.04)
+    .into()
 }
 
 #[cfg(test)]

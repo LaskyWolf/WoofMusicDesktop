@@ -203,6 +203,11 @@ const PAD: f32 = 6.0;
 /// The mini player's cover, and its corners.
 const MINI_COVER: f32 = 46.0;
 const MINI_COVER_RADIUS: f32 = 12.0;
+/// Around the mini player's parts, and between the cover, the words and the buttons.
+const MINI_INSET: f32 = 12.0;
+/// The mini player's Play glyph, and Previous's and Next's.
+const MINI_PLAY: f32 = 24.0;
+const MINI_SKIP: f32 = 20.0;
 /// Between two tabs, so what's under one never reaches the next.
 const TAB_GAP: f32 = 4.0;
 /// Most and fewest covers recently played shows.
@@ -567,45 +572,7 @@ impl App {
         if !self.panels.visible() {
             return Vec::new();
         }
-        let shade = self.panels.shade.value();
-        let from = |y: f32, height: f32| {
-            Rectangle::new(Point::new(0.0, y), Size::new(self.window.width, height))
-        };
-        let rest = |y: f32| from(y, (self.window.height - y).max(0.0));
-        let whole = || {
-            container(Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-        };
-        let dark = Color {
-            a: shade,
-            ..Color::BLACK
-        };
-        // It comes in softly under the top bar.
-        let edge = Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color::TRANSPARENT)
-            .add_stop(1.0, dark);
-        let mut layers = vec![
-            at(
-                from(title_bar::HEIGHT - SHADE_EDGE, 2.0 * SHADE_EDGE),
-                whole().style(move |_| container::Style {
-                    background: Some(Background::Gradient(Gradient::Linear(edge))),
-                    ..container::Style::default()
-                }),
-            ),
-            at(
-                rest(title_bar::HEIGHT + SHADE_EDGE),
-                whole().style(move |_| fill(dark, 0.0)),
-            ),
-        ];
-        if self.panels.open.is_some() {
-            // The top bar stays in reach.
-            layers.push(at(
-                rest(title_bar::HEIGHT),
-                opaque(mouse_area(whole()).on_press(Message::ShowPanel(None))),
-            ));
-        }
-
+        let mut layers = self.shade_layers();
         let (rect, radius) = self.panel_shape();
         let (panel, slide, veil) = self.panels.contents();
         let place = self.contents_rect(panel);
@@ -615,18 +582,9 @@ impl App {
             Panel::Recent => self.recent_popup(place),
             Panel::Song => return self.player_layers(layers, veil, slide),
         };
-        let rise = self.panels.rise.value();
-        let (dock, solid) = (tint(), panel_fill());
-        let mix = |a: f32, b: f32| a + (b - a) * rise;
-        let tint = Color {
-            r: mix(dock.r, solid.r),
-            g: mix(dock.g, solid.g),
-            b: mix(dock.b, solid.b),
-            a: mix(dock.a, solid.a),
-        };
         layers.push(at(
             rect,
-            opaque(glass::frosted(PANEL_GLASS, radius, tint, BLUR)),
+            opaque(glass::frosted(PANEL_GLASS, radius, self.panel_tint(), BLUR)),
         ));
         let moved = Rectangle {
             x: place.x + slide,
@@ -643,16 +601,69 @@ impl App {
             // About to turn into the player: so does its surface.
             layers.push(at(rect, self.player_paint(radius, veil)));
         } else if veil > 0.0 {
+            let solid = panel_fill();
             layers.push(at(
                 Rectangle {
                     y: place.y.max(shown.y),
                     height: place.height.min(shown.height),
                     ..shown
                 },
-                whole().style(move |_| fill(Color { a: veil, ..solid }, 0.0)),
+                blank().style(move |_| fill(Color { a: veil, ..solid }, 0.0)),
             ));
         }
         layers
+    }
+
+    /// The shade over the page under an open panel, and while a panel is
+    /// open, the press on it that closes the panel.
+    fn shade_layers(&self) -> Vec<Element<'_, Message>> {
+        let shade = self.panels.shade.value();
+        let from = |y: f32, height: f32| {
+            Rectangle::new(Point::new(0.0, y), Size::new(self.window.width, height))
+        };
+        let rest = |y: f32| from(y, (self.window.height - y).max(0.0));
+        let dark = Color {
+            a: shade,
+            ..Color::BLACK
+        };
+        // It comes in softly under the top bar.
+        let edge = Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, Color::TRANSPARENT)
+            .add_stop(1.0, dark);
+        let mut layers = vec![
+            at(
+                from(title_bar::HEIGHT - SHADE_EDGE, 2.0 * SHADE_EDGE),
+                blank().style(move |_| container::Style {
+                    background: Some(Background::Gradient(Gradient::Linear(edge))),
+                    ..container::Style::default()
+                }),
+            ),
+            at(
+                rest(title_bar::HEIGHT + SHADE_EDGE),
+                blank().style(move |_| fill(dark, 0.0)),
+            ),
+        ];
+        if self.panels.open.is_some() {
+            // The top bar stays in reach.
+            layers.push(at(
+                rest(title_bar::HEIGHT),
+                opaque(mouse_area(blank()).on_press(Message::ShowPanel(None))),
+            ));
+        }
+        layers
+    }
+
+    /// The panel's glass tint, from the dock's toward a solid fill as it rises.
+    fn panel_tint(&self) -> Color {
+        let rise = self.panels.rise.value();
+        let (dock, solid) = (tint(), panel_fill());
+        let mix = |a: f32, b: f32| a + (b - a) * rise;
+        Color {
+            r: mix(dock.r, solid.r),
+            g: mix(dock.g, solid.g),
+            b: mix(dock.b, solid.b),
+            a: mix(dock.a, solid.a),
+        }
     }
 
     /// Whether the dock lies on the player's colours.
@@ -673,25 +684,6 @@ impl App {
             ..rect
         };
         let open = self.panels.open;
-        let rise = self.panels.rise.value();
-        let (panel, _) = self.panel_shape();
-        let covered = |rect: Rectangle| self.panels.visible() && rect.is_within(&panel);
-        let back = |id, rect: Rectangle, radius| -> Element<'_, Message> {
-            if covered(rect) {
-                // Glass on the panel's own fill would be glass on glass.
-                container(Space::new())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(move |_| {
-                        let mut tint = theme::hover();
-                        tint.a *= rise;
-                        fill(tint, radius)
-                    })
-                    .into()
-            } else {
-                surface(id, radius)
-            }
-        };
         let radius = dock.radius();
         let round = |rect, glyph, size, label: &str, message| {
             let face = button(container(ui::icon(glyph, size)).center(Length::Fill))
@@ -705,28 +697,17 @@ impl App {
                 opaque(crate::downloads::hint(face, label.to_owned())),
             )
         };
-        let (glyph, size, label, message) = if open == Some(Panel::Search) {
-            (
-                crate::downloads::icons::CLOSE,
-                20.0,
-                "Close Search",
-                Message::ShowPanel(None),
-            )
-        } else {
-            (
-                search::icons::SEARCH,
-                26.0,
-                "Search",
-                Message::ShowPanel(Some(Panel::Search)),
-            )
-        };
+        let (glyph, size, label, message) = search_round(open);
         let toggle = |panel| Message::ShowPanel((open != Some(panel)).then_some(panel));
         // The player is dark in the light theme too, and so is what's on it.
         let on_player = self.dock_on_player();
         let [platter, lens] = self.platter_layers(&dock, down);
         let bar = || {
             stack![
-                at(lower(dock.bar), opaque(back(BAR_GLASS, dock.bar, radius))),
+                at(
+                    lower(dock.bar),
+                    opaque(self.dock_back(BAR_GLASS, dock.bar, radius))
+                ),
                 platter,
                 self.dock_left(&dock, down, on_player),
                 at(lower(dock.mini), self.mini(&dock)),
@@ -735,8 +716,14 @@ impl App {
             .into()
         };
         stack![
-            at(lower(dock.board), back(BOARD_GLASS, dock.board, radius),),
-            at(lower(dock.search), back(SEARCH_GLASS, dock.search, radius),),
+            at(
+                lower(dock.board),
+                self.dock_back(BOARD_GLASS, dock.board, radius),
+            ),
+            at(
+                lower(dock.search),
+                self.dock_back(SEARCH_GLASS, dock.search, radius),
+            ),
             theme::dark_if(on_player, bar),
             round(
                 dock.board,
@@ -751,10 +738,120 @@ impl App {
         .into()
     }
 
+    /// A dock part's glass, or a plain tint where the open panel covers it.
+    fn dock_back(&self, id: u64, rect: Rectangle, radius: f32) -> Element<'_, Message> {
+        let rise = self.panels.rise.value();
+        let (panel, _) = self.panel_shape();
+        if self.panels.visible() && rect.is_within(&panel) {
+            // Glass on the panel's own fill would be glass on glass.
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| {
+                    let mut tint = theme::hover();
+                    tint.a *= rise;
+                    fill(tint, radius)
+                })
+                .into()
+        } else {
+            surface(id, radius)
+        }
+    }
+
     /// The tabs and recently played, or the search field growing over them
     /// from the left while the current tab slides beside it.
     fn dock_left(&self, dock: &Layout, down: f32, on_player: bool) -> Element<'_, Message> {
         let field = self.panels.field.value();
+        let top = dock.bar.y + PAD + down;
+        let left = dock.bar.x + PAD;
+        let mut layers = stack![];
+        // As on iOS, the part of a tab under the lens is the one tinted.
+        let lens = self
+            .platter_pose(dock)
+            .filter(|pose| pose.lift > 0.0 && field <= 0.0);
+        // Every layer is always there, empty when unused: one appearing in
+        // front would shift the tabs' place in the stack, and iced would
+        // forget the press on a tab partway through a click.
+        let width = dock.tab_x(TABS.len());
+        let place = Rectangle::new(Point::new(left, top), Size::new(width, dock.tab.height));
+        for part in 0..3 {
+            layers = layers.push(crate::frame::kept(
+                lens.map(|pose| lens_tint(dock, pose, place, part, on_player)),
+            ));
+        }
+        let tabs =
+            (field < 1.0).then(|| self.dock_tabs(dock, top, field, lens.is_some(), on_player));
+        layers = layers.push(crate::frame::kept(tabs));
+        // Drawn from the click on, even while still 0 px wide: the focus
+        // `show_panel` asks for only lands on a field that exists.
+        if field > 0.0 || self.panels.open == Some(Panel::Search) {
+            for layer in self.dock_field(dock, down, field, on_player) {
+                layers = layers.push(layer);
+            }
+        }
+        layers.into()
+    }
+
+    /// The tabs and the shelf, cut where the growing search field reaches.
+    fn dock_tabs(
+        &self,
+        dock: &Layout,
+        top: f32,
+        field: f32,
+        lensed: bool,
+        on_player: bool,
+    ) -> Element<'_, Message> {
+        let left = dock.bar.x + PAD;
+        let end = dock.mini.x;
+        let here = self.tab_at();
+        // What the growing field hasn't reached yet.
+        let edge = left + (end - left) * field;
+        let area = Rectangle::new(
+            Point::new(left, top),
+            Size::new(end - left, dock.bar.height - 2.0 * PAD),
+        );
+        let mut tabs = row![].spacing(TAB_GAP);
+        for (index, (route, label, glyph)) in TABS.into_iter().enumerate() {
+            // The selected tab is drawn by itself while it moves.
+            let gone = field > 0.0 && here.is_some_and(|at| at.round() as usize == index);
+            let selected = self.stack[0].route == route;
+            tabs = tabs.push(if gone {
+                Space::new().width(dock.tab.width).into()
+            } else {
+                let face = if lensed {
+                    Space::new().into()
+                } else {
+                    tab_face(dock, glyph, label, tab_tint(selected, on_player))
+                };
+                // Under the lens, a hover would be a second platter.
+                let hover = !selected && !lensed;
+                tab(dock, face, label, hover, Message::Tab(route))
+            });
+        }
+        frame(
+            Rectangle {
+                x: edge,
+                width: (end - edge).max(0.0),
+                ..area
+            },
+            area,
+            stack![
+                Space::new().width(Length::Fill).height(Length::Fill),
+                tabs,
+                container(self.shelf(dock)).padding(Padding::ZERO.left(dock.recent.x - left)),
+            ],
+        )
+    }
+
+    /// The search field growing from the left, and the current tab sliding
+    /// beside it, which closes Search.
+    fn dock_field(
+        &self,
+        dock: &Layout,
+        down: f32,
+        field: f32,
+        on_player: bool,
+    ) -> [Element<'_, Message>; 2] {
         let top = dock.bar.y + PAD + down;
         let left = dock.bar.x + PAD;
         let end = dock.mini.x;
@@ -767,93 +864,16 @@ impl App {
             ),
             Size::new((end - left - dock.tab.width - 26.0).max(0.0), inset),
         );
-        let here = self.tab_at();
-        let mut layers = stack![];
-        // As on iOS, the part of a tab under the lens is the one tinted.
-        let lens = self
-            .platter_pose(dock)
-            .filter(|pose| pose.lift > 0.0 && field <= 0.0);
-        // Every layer is always there, empty when unused: one appearing in
-        // front would shift the tabs' place in the stack, and iced would
-        // forget the press on a tab partway through a click.
-        let width = dock.tab_x(TABS.len());
-        let place = Rectangle::new(Point::new(left, top), Size::new(width, dock.tab.height));
-        let tabs_end = left + width;
-        for part in 0..3 {
-            layers = layers.push(crate::frame::kept(lens.map(|pose| {
-                let (from, to, selected) = [
-                    (left, pose.left, false),
-                    (pose.left, pose.right, true),
-                    (pose.right, tabs_end, false),
-                ][part];
-                let from = from.clamp(left, tabs_end);
-                let shown = Rectangle {
-                    x: from,
-                    width: (to.min(tabs_end) - from).max(0.0),
-                    ..place
-                };
-                let faces = TABS.iter().map(|(_, label, glyph)| {
-                    tab_face(dock, glyph, label, tab_tint(selected, on_player))
-                });
-                let faces = iced::widget::Row::with_children(faces).spacing(TAB_GAP);
-                frame(shown, place, faces)
-            })));
-        }
-        let tabs = (field < 1.0).then(|| {
-            // What the growing field hasn't reached yet.
-            let edge = left + (end - left) * field;
-            let area = Rectangle::new(
-                Point::new(left, top),
-                Size::new(end - left, dock.bar.height - 2.0 * PAD),
-            );
-            let mut tabs = row![].spacing(TAB_GAP);
-            for (index, (route, label, glyph)) in TABS.into_iter().enumerate() {
-                // The selected tab is drawn by itself while it moves.
-                let gone = field > 0.0 && here.is_some_and(|at| at.round() as usize == index);
-                let selected = self.stack[0].route == route;
-                tabs = tabs.push(if gone {
-                    Space::new().width(dock.tab.width).into()
-                } else {
-                    let face = match lens {
-                        Some(_) => Space::new().into(),
-                        None => tab_face(dock, glyph, label, tab_tint(selected, on_player)),
-                    };
-                    // Under the lens, a hover would be a second platter.
-                    let hover = !selected && lens.is_none();
-                    tab(dock, face, label, hover, Message::Tab(route))
-                });
-            }
-            frame(
-                Rectangle {
-                    x: edge,
-                    width: (end - edge).max(0.0),
-                    ..area
-                },
-                area,
-                stack![
-                    Space::new().width(Length::Fill).height(Length::Fill),
-                    tabs,
-                    container(self.shelf(dock)).padding(Padding::ZERO.left(dock.recent.x - left)),
-                ],
-            )
-        });
-        layers = layers.push(crate::frame::kept(tabs));
-        // Drawn from the click on, even while still 0 px wide: the focus
-        // `show_panel` asks for only lands on a field that exists.
-        if field > 0.0 || self.panels.open == Some(Panel::Search) {
-            let shown = Rectangle {
-                width: field_rect.width * field,
-                ..field_rect
-            };
-            layers = layers.push(frame(
-                shown,
-                field_rect,
-                self.search_field(field_rect.height),
-            ));
-            let index = here.map_or(0, |at| at.round() as usize);
-            let (_, label, glyph) = &TABS[index];
-            let x = left + dock.tab_x(index) * (1.0 - field);
-            layers = layers.push(at(
+        let shown = Rectangle {
+            width: field_rect.width * field,
+            ..field_rect
+        };
+        let index = self.tab_at().map_or(0, |at| at.round() as usize);
+        let (_, label, glyph) = &TABS[index];
+        let x = left + dock.tab_x(index) * (1.0 - field);
+        [
+            frame(shown, field_rect, self.search_field(field_rect.height)),
+            at(
                 Rectangle::new(Point::new(x, top), dock.tab),
                 tab(
                     dock,
@@ -862,9 +882,8 @@ impl App {
                     false,
                     Message::ShowPanel(None),
                 ),
-            ));
-        }
-        layers.into()
+            ),
+        ]
     }
 
     /// The search field in the dock, with the incognito switch at its end.
@@ -906,7 +925,6 @@ impl App {
     fn shelf<'a>(&'a self, dock: &Layout) -> Element<'a, Message> {
         let Layout {
             cover,
-            cover_gap: gap,
             aside,
             recent,
             ..
@@ -917,48 +935,7 @@ impl App {
                 (self.panels.open != Some(Panel::Recent)).then_some(Panel::Recent),
             ))
             .style(|_, status| round_style(status));
-        let songs = self.heard();
-        let covers: Element<'a, Message> = if songs.is_empty() {
-            container(
-                text("Nothing played yet")
-                    .size(13)
-                    .color(theme::secondary()),
-            )
-            .center_y(cover)
-            .into()
-        } else {
-            // One more than fits: it leaves on the left as a new one arrives.
-            let shown = songs.len().min(dock.covers + 1);
-            let step = cover + gap;
-            let width = dock.covers as f32 * step - gap;
-            let start = width + gap - shown as f32 * step;
-            let shift = self
-                .heard_moved
-                .map_or(0.0, |at| 1.0 - glide::since(at, SHIFT));
-            let list = Arc::new(
-                songs[..shown]
-                    .iter()
-                    .map(|song| (*song).clone())
-                    .collect::<Vec<SongItem>>(),
-            );
-            let mut layers = stack![Space::new().width(width).height(cover)];
-            for (index, song) in songs[..shown].iter().enumerate() {
-                let x = start + (shown - 1 - index) as f32 * step + shift * step;
-                if x > -cover && (index < dock.covers || shift > 0.0) {
-                    layers = layers.push(frame(
-                        Rectangle::new(Point::ORIGIN, Size::new(width, cover)),
-                        Rectangle::new(Point::new(x, 0.0), Size::new(cover, cover)),
-                        shelf_cover(
-                            &self.covers,
-                            song,
-                            cover,
-                            Message::PlayQueue(list.clone(), index),
-                        ),
-                    ));
-                }
-            }
-            container(layers).width(width).height(cover).into()
-        };
+        let covers = self.shelf_covers(dock);
         let line = || {
             container(Space::new().width(1).height(Length::Fill))
                 .style(|_| fill(theme::pressed(), 0.0))
@@ -986,91 +963,114 @@ impl App {
         .into()
     }
 
+    /// The shelf's covers, sliding left as a new one arrives, or a note
+    /// while nothing has played.
+    fn shelf_covers<'a>(&'a self, dock: &Layout) -> Element<'a, Message> {
+        let Layout {
+            cover,
+            cover_gap: gap,
+            ..
+        } = *dock;
+        let songs = self.heard();
+        if songs.is_empty() {
+            return container(
+                text("Nothing played yet")
+                    .size(13)
+                    .color(theme::secondary()),
+            )
+            .center_y(cover)
+            .into();
+        }
+        // One more than fits: it leaves on the left as a new one arrives.
+        let shown = songs.len().min(dock.covers + 1);
+        let step = cover + gap;
+        let width = dock.covers as f32 * step - gap;
+        let start = width + gap - shown as f32 * step;
+        let shift = self
+            .heard_moved
+            .map_or(0.0, |at| 1.0 - glide::since(at, SHIFT));
+        let list = Arc::new(
+            songs[..shown]
+                .iter()
+                .map(|song| (*song).clone())
+                .collect::<Vec<SongItem>>(),
+        );
+        let mut layers = stack![Space::new().width(width).height(cover)];
+        for (index, song) in songs[..shown].iter().enumerate() {
+            let x = start + (shown - 1 - index) as f32 * step + shift * step;
+            if x > -cover && (index < dock.covers || shift > 0.0) {
+                layers = layers.push(frame(
+                    Rectangle::new(Point::ORIGIN, Size::new(width, cover)),
+                    Rectangle::new(Point::new(x, 0.0), Size::new(cover, cover)),
+                    shelf_cover(
+                        &self.covers,
+                        song,
+                        cover,
+                        Message::PlayQueue(list.clone(), index),
+                    ),
+                ));
+            }
+        }
+        container(layers).width(width).height(cover).into()
+    }
+
     /// The song playing, with its controls. A click opens its panel, where
     /// what's left of the queue takes its place here.
     fn mini<'a>(&'a self, dock: &Layout) -> Element<'a, Message> {
-        const COVER: f32 = MINI_COVER;
-        /// Around everything, and between the cover, the words and the buttons.
-        const INSET: f32 = 12.0;
-        /// Play's glyph, and Previous's and Next's.
-        const PLAY: f32 = 24.0;
-        const SKIP: f32 = 20.0;
         let player = &self.player;
         let open = self.panels.open == Some(Panel::Song);
         let has_song = player.song().is_some();
-        let playing =
-            player.state == trop::audio::player_controller::player_controller::State::Playing;
         let wide = |glyph: f32| glyph + 2.0 * crate::TRANSPORT_PAD;
-        let play = wide(PLAY);
-        let skip = wide(crate::skip_glyph::width(SKIP));
+        let play = wide(MINI_PLAY);
+        let skip = wide(crate::skip_glyph::width(MINI_SKIP));
         let buttons = match (has_song, open, dock.small) {
             (false, ..) => 0.0,
             (_, true, _) => play,
             (_, _, true) => play + skip,
             _ => skip + play + skip,
         };
-        let corner = dock.song_corner();
-        // All of it is one button, with its own buttons on top. A press on a
-        // disabled one does nothing, rather than open the player.
-        let whole = |face: Element<'a, Message>, controls: Element<'a, Message>, panel| {
-            button(
-                row![face, opaque(controls)]
-                    .spacing(INSET)
-                    .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding::from([(dock.mini.height - COVER) / 2.0, INSET]))
-            .on_press_maybe(has_song.then_some(Message::ShowPanel(panel)))
-            .style(move |_, status| button::Style {
-                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                    .then(|| Background::Color(theme::hover())),
-                border: Border::default()
-                    .rounded(iced::border::Radius::new(theme::PILL).left(corner)),
-                text_color: theme::text(),
-                ..button::Style::default()
-            })
-        };
-        let lines = |title: String, detail: String, width: f32| {
-            column![
-                text(ui::fit(&title, width, 14.0))
-                    .size(14)
-                    .font(theme::weight(Weight::Semibold))
-                    .wrapping(text::Wrapping::None),
-                text(ui::fit(&detail, width, 12.0))
-                    .size(12)
-                    .color(theme::secondary())
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(2)
-            .width(width)
-        };
-        let room = dock.mini.width - COVER - buttons - 4.0 * INSET;
+        let room = dock.mini.width - MINI_COVER - buttons - 4.0 * MINI_INSET;
         if open && has_song {
             let left =
                 &player.queue.songs[(player.queue.index + 1).min(player.queue.songs.len())..];
             let face = row![
-                container(ui::icon(icons::QUEUE, 24.0)).center(COVER),
-                lines(songs_left(left.len()), minutes_left(left), room),
+                container(ui::icon(icons::QUEUE, 24.0)).center(MINI_COVER),
+                mini_lines(songs_left(left.len()), minutes_left(left), room),
             ]
-            .spacing(INSET)
+            .spacing(MINI_INSET)
             .align_y(Alignment::Center);
             let close = crate::downloads::hint(
                 crate::transport_button(
                     crate::shell::icons::DOWN,
-                    PLAY,
+                    MINI_PLAY,
                     Some(Message::ShowPanel(None)),
                 ),
                 "Close the player".to_owned(),
             );
-            return whole(face.into(), close, None).into();
+            return mini_whole(dock, has_song, face.into(), close, None);
         }
-        let (art, title, detail): (Element<'a, Message>, _, _) = match player.song() {
+        let (art, title, detail) = self.mini_face();
+        let face = row![art, mini_lines(title, detail, room)]
+            .spacing(MINI_INSET)
+            .align_y(Alignment::Center);
+        let controls = self.mini_controls(dock, has_song);
+        let mini = mini_whole(dock, has_song, face.into(), controls, Some(Panel::Song));
+        match player.song() {
+            Some(song) => crate::song_menu::on_right_click(mini, song, None),
+            None => mini,
+        }
+    }
+
+    /// The mini player's cover, title and second line, or what stands in
+    /// for them without a song.
+    fn mini_face(&self) -> (Element<'_, Message>, String, String) {
+        let player = &self.player;
+        match player.song() {
             Some(song) => (
                 ui::cover(
                     &self.covers,
                     song.thumbnail_url.as_deref(),
-                    COVER,
+                    MINI_COVER,
                     MINI_COVER_RADIUS,
                 ),
                 song.title.clone(),
@@ -1086,21 +1086,25 @@ impl App {
                         color: Some(theme::secondary()),
                     }),
                 )
-                .center(COVER)
+                .center(MINI_COVER)
                 .style(|_| fill(theme::hover(), 12.0))
                 .into(),
                 "The Den Is Quiet".to_owned(),
                 "Pick a song to play".to_owned(),
             ),
-        };
-        let face = row![art, lines(title, detail, room)]
-            .spacing(INSET)
-            .align_y(Alignment::Center);
-        // Without a song there's nothing to control, and its words need the room.
+        }
+    }
+
+    /// The mini player's Previous, Play and Next. Without a song there's
+    /// nothing to control, and its words need the room.
+    fn mini_controls(&self, dock: &Layout, has_song: bool) -> Element<'_, Message> {
+        let player = &self.player;
+        let playing =
+            player.state == trop::audio::player_controller::player_controller::State::Playing;
         let mut controls = row![].align_y(Alignment::Center);
         if has_song && !dock.small {
             controls = controls.push(crate::transport_content(
-                self.skip.glyph(true, SKIP, true),
+                self.skip.glyph(true, MINI_SKIP, true),
                 Some(Message::Previous),
             ));
         }
@@ -1109,19 +1113,15 @@ impl App {
             controls = controls
                 .push(crate::transport_button(
                     glyph,
-                    PLAY,
+                    MINI_PLAY,
                     Some(Message::TogglePlay),
                 ))
                 .push(crate::transport_content(
-                    self.skip.glyph(false, SKIP, player.has_next()),
+                    self.skip.glyph(false, MINI_SKIP, player.has_next()),
                     player.has_next().then_some(Message::Next),
                 ));
         }
-        let mini = whole(face.into(), controls.into(), Some(Panel::Song));
-        match player.song() {
-            Some(song) => crate::song_menu::on_right_click(mini, song, None),
-            None => mini.into(),
-        }
+        controls.into()
     }
 
     /// How far the song is, along the bar's bottom edge under it and round
@@ -1256,19 +1256,6 @@ impl App {
     /// the week's numbers and the days, then the plays as a timeline, newest
     /// first. The search field stays on top while the plays scroll.
     pub(crate) fn history_page(&self) -> Element<'_, Message> {
-        use crate::collections::{self, Caps, Ctx, Msg};
-
-        const RAIL: f32 = 270.0;
-        const RAIL_GAP: f32 = 24.0;
-        const FIELD: f32 = 420.0;
-        const TIME: f32 = 52.0;
-        const BADGE: f32 = 40.0;
-        const LENGTH: f32 = 48.0;
-        const REMOVE: f32 = 30.0;
-        /// Below this list width, the album column goes.
-        const ALBUMS_FROM: f32 = 700.0;
-        /// Below this page width, the side card goes.
-        const RAIL_FROM: f32 = 760.0;
         let feeds = &self.feeds;
         let selecting = self.collections.in_history();
         // ponytail: filtered and cloned on every redraw; cache it in `Feeds` if a long history stutters.
@@ -1280,11 +1267,40 @@ impl App {
                 .flat_map(|day| day.rows.iter().map(|row| row.song.clone()))
                 .collect(),
         );
-        let field = text_input("Search your history", &feeds.query)
+        let head = self.history_head(&songs, selecting);
+        let bar = selecting.then(|| self.history_bulk_bar(&songs));
+
+        let has_rail = self.page_width() >= HISTORY_RAIL_FROM;
+        let width = if has_rail {
+            self.page_width() - HISTORY_RAIL - HISTORY_RAIL_GAP
+        } else {
+            self.page_width()
+        };
+        let days = history_folds(&found, selecting);
+        let rail = has_rail.then(|| self.history_rail(&found, &days, HISTORY_RAIL));
+        let list = self.history_list(&found, &days, &songs, width, selecting);
+        let pad = ui::content_padding();
+        let list =
+            iced::widget::scrollable(container(list).padding(Padding::ZERO.bottom(pad.bottom)))
+                .id(ui::PAGE_SCROLL)
+                .on_scroll(|viewport| Message::PageScrolled(viewport.absolute_offset().y))
+                .direction(theme::scrollbar())
+                .style(theme::page_scroll_style)
+                .height(Length::Fill);
+        let main = column![head].push(bar).push(list).spacing(16);
+        container(row![].push(rail).push(main).spacing(HISTORY_RAIL_GAP))
+            .padding(Padding { bottom: 0.0, ..pad })
+            .into()
+    }
+
+    /// History's top row: the search field, and the button that starts picking.
+    fn history_head(&self, songs: &[SongItem], selecting: bool) -> Element<'_, Message> {
+        use crate::collections::{self, Msg};
+        let field = text_input("Search your history", &self.feeds.query)
             .on_input(|query| Message::Feeds(crate::feeds::Msg::Query(query)))
             .size(14)
             .padding([9, 16])
-            .width(FIELD)
+            .width(HISTORY_FIELD)
             .style(|theme, status| {
                 let mut style = ui::field_style(theme, status);
                 style.border = style.border.rounded(theme::PILL);
@@ -1297,56 +1313,40 @@ impl App {
                 selecting,
             )
         });
-        let head = row![field, Space::new().width(Length::Fill)]
+        row![field, Space::new().width(Length::Fill)]
             .push(select)
             .spacing(10)
-            .align_y(Alignment::Center);
-        let bar = selecting.then(|| {
-            let cx = Ctx {
-                state: &self.collections,
-                saved: None,
-                account: matches!(self.session, crate::Session::SignedIn(_)),
-                likes: self.likes(),
-            };
-            let caps = Caps {
-                remove: false,
-                delete: true,
-            };
-            collections::bulk_bar(cx, &songs, caps)
-        });
+            .align_y(Alignment::Center)
+            .into()
+    }
 
-        let has_rail = self.page_width() >= RAIL_FROM;
-        let width = if has_rail {
-            self.page_width() - RAIL - RAIL_GAP
-        } else {
-            self.page_width()
+    /// The bar of actions on the plays picked in History.
+    fn history_bulk_bar(&self, songs: &[SongItem]) -> Element<'_, Message> {
+        use crate::collections::{self, Caps, Ctx};
+        let cx = Ctx {
+            state: &self.collections,
+            saved: None,
+            account: matches!(self.session, crate::Session::SignedIn(_)),
+            likes: self.likes(),
         };
-        // Each day's rows: back-to-back plays of a song fold into one, except
-        // while picking, where each play is its own.
-        let days: Vec<Vec<Fold<'_>>> = {
-            let mut index = 0;
-            found
-                .iter()
-                .map(|day| {
-                    let folds = if selecting {
-                        day.rows.iter().map(|row| vec![row]).collect()
-                    } else {
-                        fold_repeats(&day.rows)
-                    };
-                    folds
-                        .into_iter()
-                        .map(|rows| {
-                            let first = index;
-                            index += rows.len();
-                            Fold { first, rows }
-                        })
-                        .collect()
-                })
-                .collect()
+        let caps = Caps {
+            remove: false,
+            delete: true,
         };
-        let rail = has_rail.then(|| self.history_rail(&found, &days, RAIL));
+        collections::bulk_bar(cx, songs, caps)
+    }
 
-        let list: Element<'_, Message> = if found.is_empty() {
+    /// History's plays day by day, or a note when there are none.
+    fn history_list(
+        &self,
+        found: &[trop::history::history_view_model::HistoryDay],
+        days: &[Vec<Fold<'_>>],
+        songs: &Arc<Vec<SongItem>>,
+        width: f32,
+        selecting: bool,
+    ) -> Element<'_, Message> {
+        let feeds = &self.feeds;
+        if found.is_empty() {
             let note = if feeds.history.is_loading {
                 "Loading…"
             } else if feeds.query.trim().is_empty() {
@@ -1354,131 +1354,141 @@ impl App {
             } else {
                 "No plays match. Check the spelling or try another search."
             };
-            tiles::note(note)
-        } else {
-            let playing = self.player.song().map(|song| song.video_id.as_str());
-            let album = if width >= ALBUMS_FROM {
-                width * 0.28
-            } else {
-                0.0
-            };
-            let name = width - TIME - album - BADGE - LENGTH - REMOVE;
-            let line = |fold: &Fold<'_>| -> Element<'_, Message> {
-                let row = fold.rows[0];
-                let when = row
-                    .event
-                    .as_ref()
-                    .map_or_else(String::new, |event| played_at(event.timestamp, false));
-                let time = text(when).size(13).color(theme::secondary()).width(TIME);
-                if selecting {
-                    let picked = self.collections.picked.contains(&fold.first);
-                    let pick = collections::pick_row(&self.covers, &row.song, fold.first, picked);
-                    return container(row![time, pick].align_y(Alignment::Center))
-                        .height(ui::TRACK_ROW)
-                        .into();
-                }
-                let song = &row.song;
-                let line = ui::song_line(
-                    &self.covers,
-                    &songs,
-                    fold.first,
-                    playing == Some(song.video_id.as_str()),
-                    String::new(),
-                    name,
-                    false,
-                );
-                let small = |words: String, width: f32| {
-                    text(words).size(13).color(theme::secondary()).width(width)
-                };
-                let times = fold.rows.len();
-                let badge = (times > 1).then(|| {
-                    container(text(format!("×{times}")).size(12).color(theme::secondary()))
-                        .padding([2, 8])
-                        .style(|_| fill(theme::hover(), theme::PILL))
-                });
-                let length = if song.duration > 0 {
-                    ui::clock(song.duration as f64)
-                } else {
-                    String::new()
-                };
-                let mut cells = row![time, line].align_y(Alignment::Center);
-                if album > 0.0 {
-                    let name = ui::fit(
-                        song.album.as_deref().unwrap_or_default(),
-                        album - 16.0,
-                        13.0,
-                    );
-                    cells = cells.push(small(name, album));
-                }
-                let cells = cells
-                    .push(container(badge).width(BADGE))
-                    .push(small(length, LENGTH).align_x(Alignment::End))
-                    .push(Space::new().width(REMOVE));
-                let cells = container(cells)
-                    .height(ui::TRACK_ROW)
-                    .center_y(ui::TRACK_ROW);
-                let ids: Vec<i64> = fold
-                    .rows
-                    .iter()
-                    .filter_map(|row| row.event.as_ref()?.id)
-                    .collect();
-                if ids.is_empty() {
-                    return cells.into();
-                }
-                let remove = crate::downloads::hint(
-                    crate::transport_button(
-                        title_bar::icons::CLOSE,
-                        14.0,
-                        Some(Message::Feeds(crate::feeds::Msg::Delete(ids))),
-                    ),
-                    "Remove from history".to_owned(),
-                );
-                iced::widget::hover(
-                    cells,
-                    container(remove)
-                        .align_right(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-            };
-            let mut list = column![].spacing(DAY_GAP);
-            for (day, folds) in found.iter().zip(&days) {
-                let title = row![
-                    ui::section_title(day.title.clone()),
-                    text(plays(day.rows.len()))
-                        .size(14)
-                        .color(theme::secondary()),
+            return tiles::note(note);
+        }
+        let mut list = column![].spacing(DAY_GAP);
+        for (day, folds) in found.iter().zip(days) {
+            let title = row![
+                ui::section_title(day.title.clone()),
+                text(plays(day.rows.len()))
+                    .size(14)
+                    .color(theme::secondary()),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            let lines: Vec<Element<'_, Message>> = (folds.iter())
+                .map(|fold| self.history_line(fold, songs, width, selecting))
+                .collect();
+            list = list.push(
+                column![
+                    container(title).height(DAY_HEAD).center_y(DAY_HEAD),
+                    column(lines)
                 ]
-                .spacing(10)
-                .align_y(Alignment::Center);
-                let lines: Vec<Element<'_, Message>> = folds.iter().map(&line).collect();
-                list = list.push(
-                    column![
-                        container(title).height(DAY_HEAD).center_y(DAY_HEAD),
-                        column(lines)
-                    ]
-                    .spacing(DAY_INNER),
-                );
-            }
-            // YouTube Music's own history has no next page: only this app's
-            // plays load more. A search reads all of them.
-            if feeds.history.has_more_local {
-                let more =
-                    ui::pill_button("Show older plays", Message::Feeds(crate::feeds::Msg::More));
-                list = list.push(container(more).center_x(Length::Fill));
-            }
-            list.into()
+                .spacing(DAY_INNER),
+            );
+        }
+        // YouTube Music's own history has no next page: only this app's
+        // plays load more. A search reads all of them.
+        if feeds.history.has_more_local {
+            let more = ui::pill_button("Show older plays", Message::Feeds(crate::feeds::Msg::More));
+            list = list.push(container(more).center_x(Length::Fill));
+        }
+        list.into()
+    }
+
+    /// One History line: the time, then the song, or its pick box while picking.
+    fn history_line(
+        &self,
+        fold: &Fold<'_>,
+        songs: &Arc<Vec<SongItem>>,
+        width: f32,
+        selecting: bool,
+    ) -> Element<'_, Message> {
+        let row = fold.rows[0];
+        let when = row
+            .event
+            .as_ref()
+            .map_or_else(String::new, |event| played_at(event.timestamp, false));
+        let time = text(when)
+            .size(13)
+            .color(theme::secondary())
+            .width(HISTORY_TIME);
+        if selecting {
+            let picked = self.collections.picked.contains(&fold.first);
+            let pick = crate::collections::pick_row(&self.covers, &row.song, fold.first, picked);
+            return container(row![time, pick].align_y(Alignment::Center))
+                .height(ui::TRACK_ROW)
+                .into();
+        }
+        let cells = self.history_cells(fold, songs, width, time.into());
+        let ids: Vec<i64> = fold
+            .rows
+            .iter()
+            .filter_map(|row| row.event.as_ref()?.id)
+            .collect();
+        if ids.is_empty() {
+            return cells;
+        }
+        let remove = crate::downloads::hint(
+            crate::transport_button(
+                title_bar::icons::CLOSE,
+                14.0,
+                Some(Message::Feeds(crate::feeds::Msg::Delete(ids))),
+            ),
+            "Remove from history".to_owned(),
+        );
+        iced::widget::hover(
+            cells,
+            container(remove)
+                .align_right(Length::Fill)
+                .center_y(Length::Fill),
+        )
+    }
+
+    /// A History line's cells: time, song, album, repeat badge and length.
+    fn history_cells<'a>(
+        &'a self,
+        fold: &Fold<'_>,
+        songs: &Arc<Vec<SongItem>>,
+        width: f32,
+        time: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let song = &fold.rows[0].song;
+        let playing = self.player.song().map(|song| song.video_id.as_str());
+        let album = if width >= HISTORY_ALBUMS_FROM {
+            width * 0.28
+        } else {
+            0.0
         };
-        let pad = ui::content_padding();
-        let list =
-            iced::widget::scrollable(container(list).padding(Padding::ZERO.bottom(pad.bottom)))
-                .id(ui::PAGE_SCROLL)
-                .on_scroll(|viewport| Message::PageScrolled(viewport.absolute_offset().y))
-                .direction(theme::scrollbar())
-                .style(theme::page_scroll_style)
-                .height(Length::Fill);
-        let main = column![head].push(bar).push(list).spacing(16);
-        container(row![].push(rail).push(main).spacing(RAIL_GAP))
-            .padding(Padding { bottom: 0.0, ..pad })
+        let name = width - HISTORY_TIME - album - HISTORY_BADGE - HISTORY_LENGTH - HISTORY_REMOVE;
+        let line = ui::song_line(
+            &self.covers,
+            songs,
+            fold.first,
+            playing == Some(song.video_id.as_str()),
+            String::new(),
+            name,
+            false,
+        );
+        let small =
+            |words: String, width: f32| text(words).size(13).color(theme::secondary()).width(width);
+        let times = fold.rows.len();
+        let badge = (times > 1).then(|| {
+            container(text(format!("×{times}")).size(12).color(theme::secondary()))
+                .padding([2, 8])
+                .style(|_| fill(theme::hover(), theme::PILL))
+        });
+        let length = if song.duration > 0 {
+            ui::clock(song.duration as f64)
+        } else {
+            String::new()
+        };
+        let mut cells = row![time, line].align_y(Alignment::Center);
+        if album > 0.0 {
+            let name = ui::fit(
+                song.album.as_deref().unwrap_or_default(),
+                album - 16.0,
+                13.0,
+            );
+            cells = cells.push(small(name, album));
+        }
+        let cells = cells
+            .push(container(badge).width(HISTORY_BADGE))
+            .push(small(length, HISTORY_LENGTH).align_x(Alignment::End))
+            .push(Space::new().width(HISTORY_REMOVE));
+        container(cells)
+            .height(ui::TRACK_ROW)
+            .center_y(ui::TRACK_ROW)
             .into()
     }
 
@@ -1490,7 +1500,41 @@ impl App {
         days: &[Vec<Fold<'_>>],
         width: f32,
     ) -> Element<'a, Message> {
-        const INSET: f32 = 14.0;
+        let numbers = self.history_numbers(width);
+        let most = found
+            .iter()
+            .map(|day| day.rows.len())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut offset = 0.0;
+        let rows: Vec<Element<'a, Message>> = found
+            .iter()
+            .zip(days)
+            .map(|(day, folds)| {
+                let at = offset;
+                offset += DAY_HEAD + DAY_INNER + folds.len() as f32 * ui::TRACK_ROW + DAY_GAP;
+                history_day_jump(&day.title, day.rows.len(), most, at)
+            })
+            .collect();
+        let days = iced::widget::scrollable(column(rows).spacing(2)).direction(
+            iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::hidden(),
+            ),
+        );
+        container(column![numbers, days].spacing(12))
+            .padding(HISTORY_INSET)
+            .width(width)
+            .max_height({
+                let pad = ui::content_padding();
+                self.window.height - pad.top - pad.bottom
+            })
+            .style(|_| fill(theme::hover(), tiles::RADIUS))
+            .into()
+    }
+
+    /// The side card's numbers: this week's plays, time and top artist.
+    fn history_numbers<'a>(&self, width: f32) -> Element<'a, Message> {
         let week = week_numbers(&self.feeds.history.days, std::time::SystemTime::now());
         let number = |big: String, small: &'static str| -> Element<'a, Message> {
             container(
@@ -1517,77 +1561,66 @@ impl App {
         ]
         .spacing(8);
         if let Some(artist) = week.top_artist {
-            let artist = ui::fit(&artist, width - 2.0 * INSET - 24.0, 16.0);
+            let artist = ui::fit(&artist, width - 2.0 * HISTORY_INSET - 24.0, 16.0);
             numbers = numbers.push(number(artist, "most played artist"));
         }
-        let most = found
-            .iter()
-            .map(|day| day.rows.len())
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let mut offset = 0.0;
-        let rows: Vec<Element<'a, Message>> = found
-            .iter()
-            .zip(days)
-            .map(|(day, folds)| {
-                let at = offset;
-                offset += DAY_HEAD + DAY_INNER + folds.len() as f32 * ui::TRACK_ROW + DAY_GAP;
-                let count = day.rows.len();
-                let done = container(Space::new())
-                    .width(Length::FillPortion(count as u16))
-                    .height(4)
-                    .style(|_| fill(theme::accent(), 2.0));
-                let mut meter = row![done];
-                if count < most {
-                    meter =
-                        meter.push(Space::new().width(Length::FillPortion((most - count) as u16)));
-                }
-                let meter = container(meter)
-                    .width(Length::Fill)
-                    .style(|_| fill(theme::hover(), 2.0));
-                let name = ui::fit(&day.title, 100.0, 14.0);
-                button(
-                    row![
-                        text(name).size(14).width(104),
-                        meter,
-                        text(count.to_string())
-                            .size(12)
-                            .color(theme::secondary())
-                            .width(24)
-                            .align_x(Alignment::End),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 10])
-                .width(Length::Fill)
-                .on_press(Message::ScrollPage(at))
-                .style(|_, status| button::Style {
-                    background: (status == button::Status::Hovered)
-                        .then_some(Background::Color(theme::hover())),
-                    border: Border::default().rounded(12),
-                    text_color: theme::text(),
-                    ..button::Style::default()
-                })
-                .into()
-            })
-            .collect();
-        let days = iced::widget::scrollable(column(rows).spacing(2)).direction(
-            iced::widget::scrollable::Direction::Vertical(
-                iced::widget::scrollable::Scrollbar::hidden(),
-            ),
-        );
-        container(column![numbers, days].spacing(12))
-            .padding(INSET)
-            .width(width)
-            .max_height({
-                let pad = ui::content_padding();
-                self.window.height - pad.top - pad.bottom
-            })
-            .style(|_| fill(theme::hover(), tiles::RADIUS))
-            .into()
+        numbers.into()
     }
+}
+
+/// History's side card and columns.
+const HISTORY_RAIL: f32 = 270.0;
+const HISTORY_RAIL_GAP: f32 = 24.0;
+const HISTORY_FIELD: f32 = 420.0;
+const HISTORY_TIME: f32 = 52.0;
+const HISTORY_BADGE: f32 = 40.0;
+const HISTORY_LENGTH: f32 = 48.0;
+const HISTORY_REMOVE: f32 = 30.0;
+/// Below this list width, the album column goes.
+const HISTORY_ALBUMS_FROM: f32 = 700.0;
+/// Below this page width, the side card goes.
+const HISTORY_RAIL_FROM: f32 = 760.0;
+const HISTORY_INSET: f32 = 14.0;
+
+/// A day on History's side card: its name, a bar for its `count` plays out
+/// of the busiest day's `most`, and the count. It scrolls the page to `at`.
+fn history_day_jump<'a>(title: &str, count: usize, most: usize, at: f32) -> Element<'a, Message> {
+    let done = container(Space::new())
+        .width(Length::FillPortion(count as u16))
+        .height(4)
+        .style(|_| fill(theme::accent(), 2.0));
+    let mut meter = row![done];
+    if count < most {
+        meter = meter.push(Space::new().width(Length::FillPortion((most - count) as u16)));
+    }
+    let meter = container(meter)
+        .width(Length::Fill)
+        .style(|_| fill(theme::hover(), 2.0));
+    let name = ui::fit(title, 100.0, 14.0);
+    button(
+        row![
+            text(name).size(14).width(104),
+            meter,
+            text(count.to_string())
+                .size(12)
+                .color(theme::secondary())
+                .width(24)
+                .align_x(Alignment::End),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10])
+    .width(Length::Fill)
+    .on_press(Message::ScrollPage(at))
+    .style(|_, status| button::Style {
+        background: (status == button::Status::Hovered)
+            .then_some(Background::Color(theme::hover())),
+        border: Border::default().rounded(12),
+        text_color: theme::text(),
+        ..button::Style::default()
+    })
+    .into()
 }
 
 /// History's layout, which the side card's jumps add up.
@@ -1607,6 +1640,33 @@ fn plays(count: usize) -> String {
 struct Fold<'a> {
     first: usize,
     rows: Vec<&'a HistoryRow>,
+}
+
+/// Each day's lines: back-to-back plays of a song fold into one, except
+/// while picking, where each play is its own.
+fn history_folds(
+    found: &[trop::history::history_view_model::HistoryDay],
+    selecting: bool,
+) -> Vec<Vec<Fold<'_>>> {
+    let mut index = 0;
+    found
+        .iter()
+        .map(|day| {
+            let folds = if selecting {
+                day.rows.iter().map(|row| vec![row]).collect()
+            } else {
+                fold_repeats(&day.rows)
+            };
+            folds
+                .into_iter()
+                .map(|rows| {
+                    let first = index;
+                    index += rows.len();
+                    Fold { first, rows }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// `rows` with back-to-back plays of one song together.
@@ -1783,6 +1843,110 @@ fn round_style(status: button::Status) -> button::Style {
         text_color: theme::text(),
         ..button::Style::default()
     }
+}
+
+/// A layer that fills its place, to be styled.
+fn blank<'a>() -> container::Container<'a, Message> {
+    container(Space::new())
+        .width(Length::Fill)
+        .height(Length::Fill)
+}
+
+/// The dock's round Search button: its glyph, glyph size, label and press.
+fn search_round(open: Option<Panel>) -> (&'static [u8], f32, &'static str, Message) {
+    if open == Some(Panel::Search) {
+        (
+            crate::downloads::icons::CLOSE,
+            20.0,
+            "Close Search",
+            Message::ShowPanel(None),
+        )
+    } else {
+        (
+            search::icons::SEARCH,
+            26.0,
+            "Search",
+            Message::ShowPanel(Some(Panel::Search)),
+        )
+    }
+}
+
+/// One of the three runs of tab faces under the lens: before it (`part`
+/// 0), under it, tinted (1), and after it (2).
+fn lens_tint<'a>(
+    dock: &Layout,
+    pose: Pose,
+    place: Rectangle,
+    part: usize,
+    on_player: bool,
+) -> Element<'a, Message> {
+    let left = place.x;
+    let tabs_end = left + place.width;
+    let (from, to, selected) = [
+        (left, pose.left, false),
+        (pose.left, pose.right, true),
+        (pose.right, tabs_end, false),
+    ][part];
+    let from = from.clamp(left, tabs_end);
+    let shown = Rectangle {
+        x: from,
+        width: (to.min(tabs_end) - from).max(0.0),
+        ..place
+    };
+    let faces = TABS
+        .iter()
+        .map(|(_, label, glyph)| tab_face(dock, glyph, label, tab_tint(selected, on_player)));
+    let faces = iced::widget::Row::with_children(faces).spacing(TAB_GAP);
+    frame(shown, place, faces)
+}
+
+/// The mini player as one button, with its own buttons on top. A press on a
+/// disabled one does nothing, rather than open the player.
+fn mini_whole<'a>(
+    dock: &Layout,
+    has_song: bool,
+    face: Element<'a, Message>,
+    controls: Element<'a, Message>,
+    panel: Option<Panel>,
+) -> Element<'a, Message> {
+    let corner = dock.song_corner();
+    button(
+        row![face, opaque(controls)]
+            .spacing(MINI_INSET)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(Padding::from([
+        (dock.mini.height - MINI_COVER) / 2.0,
+        MINI_INSET,
+    ]))
+    .on_press_maybe(has_song.then_some(Message::ShowPanel(panel)))
+    .style(move |_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then(|| Background::Color(theme::hover())),
+        border: Border::default().rounded(iced::border::Radius::new(theme::PILL).left(corner)),
+        text_color: theme::text(),
+        ..button::Style::default()
+    })
+    .into()
+}
+
+/// The mini player's title and second line, cut to `width`.
+fn mini_lines<'a>(title: String, detail: String, width: f32) -> Element<'a, Message> {
+    column![
+        text(ui::fit(&title, width, 14.0))
+            .size(14)
+            .font(theme::weight(Weight::Semibold))
+            .wrapping(text::Wrapping::None),
+        text(ui::fit(&detail, width, 12.0))
+            .size(12)
+            .color(theme::secondary())
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(2)
+    .width(width)
+    .into()
 }
 
 /// A tab's glyph and label: in the accent when selected, as iOS tints them.
