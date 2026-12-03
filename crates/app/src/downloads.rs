@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use iced::font::Weight;
 use iced::widget::{
-    Space, button, column, container, progress_bar, row, stack, svg, text, tooltip,
+    Row, Space, button, column, container, progress_bar, row, stack, svg, text, tooltip,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::database::entities::downloaded_track_entity::DownloadedTrackEntity;
@@ -543,15 +543,7 @@ pub fn page<'a>(
         let empty = container(nothing_yet()).center_x(Length::Fill).into();
         return ui::scroll_page(failed_files().into_iter().chain([empty]).collect());
     }
-    let length: i64 = songs.iter().map(|song| song.duration).sum();
-    let line = [
-        crate::pages::count(songs.len() as i64, "song"),
-        ui::total_length(length),
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" • ");
+    let line = count_line(songs);
     let mut page = vec![ui::header(
         covers,
         songs.first().and_then(|song| song.thumbnail_url.as_deref()),
@@ -582,22 +574,7 @@ pub fn page<'a>(
     if songs.is_empty() {
         return ui::scroll_page(page);
     }
-    let rows = (0..songs.len()).map(|index| {
-        let song = &songs[index];
-        let is_playing = playing == Some(song.video_id.as_str());
-        let track = ui::saved_row(covers, songs, index, is_playing);
-        let delete = icon_button(
-            icons::TRASH,
-            Message::Download(Msg::Delete(song.video_id.clone())),
-        );
-        row![
-            container(track).width(Length::Fill),
-            hint(delete, "Remove download".to_owned())
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .into()
-    });
+    let rows = (0..songs.len()).map(|index| saved_row(covers, songs, index, playing));
     let list = column(rows).spacing(2);
     page.push(if downloads.active.is_empty() {
         list.into()
@@ -605,6 +582,42 @@ pub fn page<'a>(
         column![ui::section_title("Songs"), list].spacing(14).into()
     });
     ui::scroll_page(page)
+}
+
+/// "12 songs • 45 min", the line under the Downloads title.
+fn count_line(songs: &[SongItem]) -> String {
+    let length: i64 = songs.iter().map(|song| song.duration).sum();
+    [
+        crate::pages::count(songs.len() as i64, "song"),
+        ui::total_length(length),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" • ")
+}
+
+/// A saved song with its Remove download button.
+fn saved_row<'a>(
+    covers: &'a Covers,
+    songs: &Arc<Vec<SongItem>>,
+    index: usize,
+    playing: Option<&str>,
+) -> Element<'a, Message> {
+    let song = &songs[index];
+    let is_playing = playing == Some(song.video_id.as_str());
+    let track = ui::saved_row(covers, songs, index, is_playing);
+    let delete = icon_button(
+        icons::TRASH,
+        Message::Download(Msg::Delete(song.video_id.clone())),
+    );
+    row![
+        container(track).width(Length::Fill),
+        hint(delete, "Remove download".to_owned())
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn nothing_yet<'a>() -> Element<'a, Message> {
@@ -713,25 +726,46 @@ pub fn library_card() -> Option<Element<'static, Message>> {
     } else {
         theme::accent_text()
     };
-    let (title, detail) = if !done {
-        (
-            format!("Downloading {} songs", batch.total),
-            format!("{} of {} done", batch.completed + batch.failed, batch.total),
-        )
-    } else if failed_done {
-        (
-            format!("{} of {} songs downloaded", batch.completed, batch.total),
-            match &batch.failure_reason {
-                Some(reason) => format!("{} failed. {reason}", batch.failed),
-                None => format!("{} failed.", batch.failed),
-            },
-        )
+    let content = batch_content(&batch, done, failed_done, tint);
+    let growth = (batch.fraction * 1000.0) as u16;
+    let fill: Element<'static, Message> = if done {
+        Space::new().into()
     } else {
-        (
-            format!("{} songs downloaded", batch.total),
-            "Ready to play offline".to_owned(),
-        )
+        batch_fill(growth, tint)
     };
+    let card = container(stack![
+        fill,
+        container(content).padding([12, 14]).width(Length::Fill)
+    ])
+    .clip(true)
+    .style(|_| container::Style {
+        background: Some(Background::Color(theme::hover())),
+        border: Border::default().rounded(14),
+        ..container::Style::default()
+    });
+    let open = button(card)
+        .padding(0)
+        .width(Length::Fill)
+        .on_press(Message::Download(Msg::OpenDownloads))
+        .style(|_, _| button::Style::default());
+    let mut line = row![open].align_y(Alignment::Center);
+    if done {
+        line = line.push(hint(
+            icon_button(icons::CLOSE, Message::Download(Msg::CloseBatch)),
+            "Close".to_owned(),
+        ));
+    }
+    Some(container(line).max_width(744).into())
+}
+
+/// The library card's icon, title and line, and the percent while it downloads.
+fn batch_content(
+    batch: &BatchProgress,
+    done: bool,
+    failed_done: bool,
+    tint: Color,
+) -> Row<'static, Message> {
+    let (title, detail) = batch_words(batch, done, failed_done);
     let mut content = row![
         tinted(
             if failed_done {
@@ -761,56 +795,55 @@ pub fn library_card() -> Option<Element<'static, Message>> {
                 .color(tint),
         );
     }
-    // The song rows' download look: a tinted fill growing with a solid bar under it.
-    let growth = (batch.fraction * 1000.0) as u16;
-    let fill: Element<'static, Message> = if done {
-        Space::new().into()
+    content
+}
+
+/// The library card's title and the line under it.
+fn batch_words(batch: &BatchProgress, done: bool, failed_done: bool) -> (String, String) {
+    if !done {
+        (
+            format!("Downloading {} songs", batch.total),
+            format!("{} of {} done", batch.completed + batch.failed, batch.total),
+        )
+    } else if failed_done {
+        (
+            format!("{} of {} songs downloaded", batch.completed, batch.total),
+            match &batch.failure_reason {
+                Some(reason) => format!("{} failed. {reason}", batch.failed),
+                None => format!("{} failed.", batch.failed),
+            },
+        )
     } else {
-        row![
-            column![
-                container(Space::new())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(Color { a: 0.18, ..tint })),
-                        ..container::Style::default()
-                    }),
-                container(Space::new())
-                    .width(Length::Fill)
-                    .height(3)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(tint)),
-                        ..container::Style::default()
-                    }),
-            ]
-            .width(Length::FillPortion(growth.max(1))),
-            Space::new().width(Length::FillPortion(1000 - growth.min(999))),
-        ]
-        .into()
-    };
-    let card = container(stack![
-        fill,
-        container(content).padding([12, 14]).width(Length::Fill)
-    ])
-    .clip(true)
-    .style(|_| container::Style {
-        background: Some(Background::Color(theme::hover())),
-        border: Border::default().rounded(14),
-        ..container::Style::default()
-    });
-    let open = button(card)
-        .padding(0)
-        .width(Length::Fill)
-        .on_press(Message::Download(Msg::OpenDownloads))
-        .style(|_, _| button::Style::default());
-    let mut line = row![open].align_y(Alignment::Center);
-    if done {
-        line = line.push(hint(
-            icon_button(icons::CLOSE, Message::Download(Msg::CloseBatch)),
-            "Close".to_owned(),
-        ));
+        (
+            format!("{} songs downloaded", batch.total),
+            "Ready to play offline".to_owned(),
+        )
     }
-    Some(container(line).max_width(744).into())
+}
+
+/// The song rows' download look: a tinted fill growing with a solid bar under it.
+fn batch_fill(growth: u16, tint: Color) -> Element<'static, Message> {
+    row![
+        column![
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color { a: 0.18, ..tint })),
+                    ..container::Style::default()
+                }),
+            container(Space::new())
+                .width(Length::Fill)
+                .height(3)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(tint)),
+                    ..container::Style::default()
+                }),
+        ]
+        .width(Length::FillPortion(growth.max(1))),
+        Space::new().width(Length::FillPortion(1000 - growth.min(999))),
+    ]
+    .into()
 }
 
 fn more_actions(songs: &Arc<Vec<SongItem>>, confirming: bool) -> Element<'static, Message> {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use iced::font::Weight;
 use iced::widget::scrollable::Viewport;
 use iced::widget::{
-    Column, button, column, container, rich_text, row, scrollable, svg, text, text_input,
+    Column, Row, button, column, container, rich_text, row, scrollable, svg, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task};
 use swiftytube::youtube::comment_models::{
@@ -592,18 +592,67 @@ fn comment_row<'a>(
 ) -> Element<'a, Message> {
     let mut body = Column::new().spacing(5).width(Length::Fill);
     if item.is_pinned {
-        body = body.push(
-            row![
-                small_icon(icons::PIN, 12.0, theme::secondary()),
-                text(item.pinned_text.as_deref().unwrap_or("Pinned"))
-                    .size(11)
-                    .font(theme::weight(Weight::Semibold))
-                    .color(theme::secondary()),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        );
+        body = body.push(pinned_label(item));
     }
+    let byline = byline(item);
+    let whole = item
+        .runs
+        .iter()
+        .map(|run| match run {
+            CommentTextRun::Text(text)
+            | CommentTextRun::Link { text, .. }
+            | CommentTextRun::Timestamp { text, .. } => text.as_str(),
+        })
+        .collect();
+    let menu = Message::Pages(crate::collections::Msg::Line(None, whole));
+    body = body
+        .push(byline)
+        .push(iced::widget::mouse_area(words(item)).on_right_press(menu));
+
+    let mut actions = row![like_button(item)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    if item.reply_continuation.is_some() {
+        actions = actions.push(replies_button(item, replies));
+    }
+    if item.is_hearted {
+        actions = actions.push(small_icon(
+            crate::song_menu::icons::HEART_FILL,
+            14.0,
+            // Red like Swift's heart.
+            theme::CLOSE,
+        ));
+    }
+    body = body.push(actions);
+
+    row![
+        ui::cover(
+            covers,
+            item.author.avatar_url.as_deref(),
+            AVATAR,
+            AVATAR / 2.0
+        ),
+        body,
+    ]
+    .spacing(12)
+    .into()
+}
+
+/// "Pinned", with a pin.
+fn pinned_label(item: &CommentItem) -> Row<'_, Message> {
+    row![
+        small_icon(icons::PIN, 12.0, theme::secondary()),
+        text(item.pinned_text.as_deref().unwrap_or("Pinned"))
+            .size(11)
+            .font(theme::weight(Weight::Semibold))
+            .color(theme::secondary()),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+}
+
+/// The author's name, a check for the creator or artist, and when it was posted.
+fn byline(item: &CommentItem) -> Row<'_, Message> {
     let mut byline = row![
         text(item.author.name.as_str())
             .size(12)
@@ -626,108 +675,76 @@ fn comment_row<'a>(
                 .color(theme::secondary()),
         );
     }
-    let whole = item
-        .runs
-        .iter()
-        .map(|run| match run {
-            CommentTextRun::Text(text)
-            | CommentTextRun::Link { text, .. }
-            | CommentTextRun::Timestamp { text, .. } => text.as_str(),
-        })
-        .collect();
-    let menu = Message::Pages(crate::collections::Msg::Line(None, whole));
-    body = body
-        .push(byline)
-        .push(iced::widget::mouse_area(words(item)).on_right_press(menu));
+    byline
+}
 
+/// The thumb and like count; a click likes it or takes the like back.
+fn like_button(item: &CommentItem) -> Element<'_, Message> {
     let liked = item.vote_state == CommentVoteState::Liked;
-    let mut actions = row![
-        button(
-            row![
-                small_icon(
-                    if liked {
-                        icons::THUMB_FILL
-                    } else {
-                        icons::THUMB
-                    },
-                    15.0,
-                    if liked {
-                        theme::accent_text()
-                    } else {
-                        theme::secondary()
-                    },
-                ),
-                text(item.like_count_text.as_str())
-                    .size(12)
-                    .color(if liked {
-                        theme::accent_text()
-                    } else {
-                        theme::secondary()
-                    }),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([4, 6])
-        .on_press(msg(Msg::Like(item.id.clone())))
-        .style(ghost),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-    if item.reply_continuation.is_some() {
-        let open = replies.is_some_and(|r| r.is_open);
-        let label = if item.reply_count_text.is_empty() {
-            "Replies".to_owned()
-        } else if item.reply_count == 1 {
-            "1 reply".to_owned()
-        } else {
-            format!("{} replies", item.reply_count_text)
-        };
-        actions = actions.push(
-            button(
-                row![
-                    text(label)
-                        .size(12)
-                        .font(theme::weight(Weight::Medium))
-                        .color(theme::accent_text()),
-                    small_icon(
-                        if open {
-                            icons::CHEVRON_UP
-                        } else {
-                            icons::CHEVRON_DOWN
-                        },
-                        12.0,
-                        theme::accent_text(),
-                    ),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 6])
-            .on_press(msg(Msg::ToggleReplies(item.id.clone())))
-            .style(ghost),
-        );
-    }
-    if item.is_hearted {
-        actions = actions.push(small_icon(
-            crate::song_menu::icons::HEART_FILL,
-            14.0,
-            // Red like Swift's heart.
-            theme::CLOSE,
-        ));
-    }
-    body = body.push(actions);
+    button(
+        row![
+            small_icon(
+                if liked {
+                    icons::THUMB_FILL
+                } else {
+                    icons::THUMB
+                },
+                15.0,
+                if liked {
+                    theme::accent_text()
+                } else {
+                    theme::secondary()
+                },
+            ),
+            text(item.like_count_text.as_str())
+                .size(12)
+                .color(if liked {
+                    theme::accent_text()
+                } else {
+                    theme::secondary()
+                }),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 6])
+    .on_press(msg(Msg::Like(item.id.clone())))
+    .style(ghost)
+    .into()
+}
 
-    row![
-        ui::cover(
-            covers,
-            item.author.avatar_url.as_deref(),
-            AVATAR,
-            AVATAR / 2.0
-        ),
-        body,
-    ]
-    .spacing(12)
+/// Opens or closes the replies, with how many there are.
+fn replies_button<'a>(item: &'a CommentItem, replies: Option<&Replies>) -> Element<'a, Message> {
+    let open = replies.is_some_and(|r| r.is_open);
+    let label = if item.reply_count_text.is_empty() {
+        "Replies".to_owned()
+    } else if item.reply_count == 1 {
+        "1 reply".to_owned()
+    } else {
+        format!("{} replies", item.reply_count_text)
+    };
+    button(
+        row![
+            text(label)
+                .size(12)
+                .font(theme::weight(Weight::Medium))
+                .color(theme::accent_text()),
+            small_icon(
+                if open {
+                    icons::CHEVRON_UP
+                } else {
+                    icons::CHEVRON_DOWN
+                },
+                12.0,
+                theme::accent_text(),
+            ),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 6])
+    .on_press(msg(Msg::ToggleReplies(item.id.clone())))
+    .style(ghost)
     .into()
 }
 

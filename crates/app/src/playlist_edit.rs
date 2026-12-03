@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock};
 
 use iced::font::Weight;
 use iced::widget::image::Handle;
-use iced::widget::{Space, button, column, container, mouse_area, row, text, text_input};
+use iced::widget::{Row, Space, button, column, container, mouse_area, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::database::entities::song_entity::SongEntity;
 use trop::detail::detail_models::PlaylistDetailInfo;
@@ -232,7 +232,28 @@ impl App {
     }
 
     pub(crate) fn update_playlist_edit(&mut self, message: Msg) -> Task<Message> {
-        let services = self.services.clone();
+        match message {
+            message @ (Msg::NewPlaylist(..)
+            | Msg::NewName(..)
+            | Msg::PickNewCover
+            | Msg::RemoveNewCover) => self.update_new_playlist(message),
+            Msg::Create => self.create_playlist(),
+            Msg::Created(result) => self.created_playlist(result),
+            message @ (Msg::CoverPicked(_, Picked::Unreadable) | Msg::Cropped(..)) => {
+                self.update_cropped(message)
+            }
+            message @ (Msg::CoverPicked(..) | Msg::Crop(..)) => self.update_crop(message),
+            message @ (Msg::Cancel | Msg::Deleted(..)) => self.update_deleted(message),
+            message @ (Msg::PeopleLoaded(..)
+            | Msg::Done(..)
+            | Msg::Reloaded(..)
+            | Msg::LibrarySongs(..)) => self.update_loaded(message),
+            message => self.update_shown_playlist(message),
+        }
+    }
+
+    /// The New Playlist dialog opens, or its name or cover changes.
+    fn update_new_playlist(&mut self, message: Msg) -> Task<Message> {
         let edit = &mut self.playlist_edit;
         match message {
             Msg::NewPlaylist(songs) => {
@@ -247,66 +268,76 @@ impl App {
             Msg::NewName(name) => edit.new.name = name,
             Msg::PickNewCover => return pick_cover(None),
             Msg::RemoveNewCover => edit.new.cover = None,
-            Msg::Create => {
-                let new = &mut edit.new;
-                let name = new.name.trim().to_owned();
-                if name.is_empty() || new.creating {
-                    return Task::none();
-                }
-                new.creating = true;
-                new.error = None;
-                let (songs, made) = (new.songs.clone(), new.made.clone());
-                let cover = new.cover.as_ref().map(|(jpeg, _)| jpeg.clone());
-                let create = async move {
-                    let (id, songs) = match made {
-                        Some(id) => (id, Ok(())),
-                        None => services.clone().create_playlist_with(name, songs).await?,
-                    };
-                    let cover = match cover {
-                        Some(jpeg) => set_cover(&services, jpeg, &id).await,
-                        None => Ok(()),
-                    };
-                    Ok(Made { id, songs, cover })
-                };
-                return Task::perform(create, |result| msg(Msg::Created(result)));
+            _ => unreachable!("`update_playlist_edit` sends only these here"),
+        }
+        Task::none()
+    }
+
+    /// Create: makes the playlist, adds its songs, then sets its cover.
+    fn create_playlist(&mut self) -> Task<Message> {
+        let services = self.services.clone();
+        let edit = &mut self.playlist_edit;
+        let new = &mut edit.new;
+        let name = new.name.trim().to_owned();
+        if name.is_empty() || new.creating {
+            return Task::none();
+        }
+        new.creating = true;
+        new.error = None;
+        let (songs, made) = (new.songs.clone(), new.made.clone());
+        let cover = new.cover.as_ref().map(|(jpeg, _)| jpeg.clone());
+        let create = async move {
+            let (id, songs) = match made {
+                Some(id) => (id, Ok(())),
+                None => services.clone().create_playlist_with(name, songs).await?,
+            };
+            let cover = match cover {
+                Some(jpeg) => set_cover(&services, jpeg, &id).await,
+                None => Ok(()),
+            };
+            Ok(Made { id, songs, cover })
+        };
+        Task::perform(create, |result| msg(Msg::Created(result)))
+    }
+
+    /// The new playlist is made, or failed.
+    fn created_playlist(&mut self, result: Result<Made, String>) -> Task<Message> {
+        let edit = &mut self.playlist_edit;
+        edit.new.creating = false;
+        let made = match result {
+            Ok(made) => made,
+            Err(error) if self.popovers.open == Some(Popover::NewPlaylist) => {
+                edit.new.error = Some(error);
+                return Task::none();
             }
-            Msg::Created(result) => {
-                edit.new.creating = false;
-                let made = match result {
-                    Ok(made) => made,
-                    Err(error) if self.popovers.open == Some(Popover::NewPlaylist) => {
-                        edit.new.error = Some(error);
-                        return Task::none();
-                    }
-                    Err(error) => return self.notify(&error),
-                };
-                let done = match &made.cover {
-                    Ok(()) => self.show_popover(None),
-                    Err(error) => {
-                        edit.new.error = Some(error.clone());
-                        edit.new.made = Some(made.id);
-                        Task::none()
-                    }
-                };
-                let notice = match (made.songs, made.cover) {
-                    (Err(error), _) => {
-                        log::warn!("Could not fill the new playlist: {error}");
-                        self.notify("Playlist created, but some songs weren't added.")
-                    }
-                    (_, Err(error)) => {
-                        log::warn!("Could not set the new playlist's cover: {error}");
-                        self.notify("Playlist created, but its cover wasn't added.")
-                    }
-                    _ => self.notify("Playlist created"),
-                };
-                return Task::batch([self.reload_library(), notice, done]);
+            Err(error) => return self.notify(&error),
+        };
+        let done = match &made.cover {
+            Ok(()) => self.show_popover(None),
+            Err(error) => {
+                edit.new.error = Some(error.clone());
+                edit.new.made = Some(made.id);
+                Task::none()
             }
-            Msg::Cancel => {
-                let page = &mut edit.page;
-                page.rename = None;
-                page.confirm_delete = false;
-                page.error = None;
+        };
+        let notice = match (made.songs, made.cover) {
+            (Err(error), _) => {
+                log::warn!("Could not fill the new playlist: {error}");
+                self.notify("Playlist created, but some songs weren't added.")
             }
+            (_, Err(error)) => {
+                log::warn!("Could not set the new playlist's cover: {error}");
+                self.notify("Playlist created, but its cover wasn't added.")
+            }
+            _ => self.notify("Playlist created"),
+        };
+        Task::batch([self.reload_library(), notice, done])
+    }
+
+    /// A cover was picked, and the crop dialog fits it.
+    fn update_crop(&mut self, message: Msg) -> Task<Message> {
+        let edit = &mut self.playlist_edit;
+        match message {
             Msg::CoverPicked(_, Picked::Nothing) => {}
             Msg::CoverPicked(playlist, Picked::Photo(photo)) => {
                 edit.crop = Some(Crop::new(playlist, Arc::unwrap_or_clone(photo)));
@@ -327,6 +358,16 @@ impl App {
                     crop.update(message);
                 }
             }
+            _ => unreachable!("`update_playlist_edit` sends only these here"),
+        }
+        Task::none()
+    }
+
+    /// The cropped cover goes to the new playlist, or to the playlist it was picked for.
+    fn update_cropped(&mut self, message: Msg) -> Task<Message> {
+        let services = self.services.clone();
+        let edit = &mut self.playlist_edit;
+        match message {
             Msg::CoverPicked(_, Picked::Unreadable) | Msg::Cropped(_, None) => {
                 return self.notify(UNREADABLE);
             }
@@ -348,6 +389,21 @@ impl App {
                     },
                     |(id, result)| msg(Msg::Done(id, result)),
                 );
+            }
+            _ => unreachable!("`update_playlist_edit` sends only these here"),
+        }
+        Task::none()
+    }
+
+    /// Cancel closes the page's questions; a deleted playlist leaves the page.
+    fn update_deleted(&mut self, message: Msg) -> Task<Message> {
+        let edit = &mut self.playlist_edit;
+        match message {
+            Msg::Cancel => {
+                let page = &mut edit.page;
+                page.rename = None;
+                page.confirm_delete = false;
+                page.error = None;
             }
             Msg::Deleted(id, result) => {
                 // A reply for a playlist that is no longer open leaves the open one alone.
@@ -371,6 +427,16 @@ impl App {
                     },
                 }
             }
+            _ => unreachable!("`update_playlist_edit` sends only these here"),
+        }
+        Task::none()
+    }
+
+    /// Answers for the page: collaborators, an edit done, the reloaded playlist, library songs.
+    fn update_loaded(&mut self, message: Msg) -> Task<Message> {
+        let services = self.services.clone();
+        let edit = &mut self.playlist_edit;
+        match message {
             Msg::PeopleLoaded(id, people) => {
                 let urls: Vec<_> = people.iter().filter_map(|p| p.avatar_url.clone()).collect();
                 if let Some(page) = edit.reply_page(&id) {
@@ -379,7 +445,7 @@ impl App {
                         page.people = Some(people);
                     }
                 }
-                return self.fetch_covers(urls);
+                self.fetch_covers(urls)
             }
             Msg::Done(id, result) => {
                 if let (Err(error), Some(page)) = (result, edit.reply_page(&id)) {
@@ -389,9 +455,9 @@ impl App {
                 }
                 // Reloaded even after a failure: part of a change may have landed.
                 let route = Route::Playlist(id.clone());
-                return Task::perform(services.load_detail(route), move |result| {
+                Task::perform(services.load_detail(route), move |result| {
                     msg(Msg::Reloaded(id.clone(), result.map(Arc::new)))
-                });
+                })
             }
             Msg::Reloaded(id, result) => {
                 if let Some(page) = edit.reply_page(&id) {
@@ -399,7 +465,7 @@ impl App {
                     page.drag = None;
                 }
                 let key = format!("playlist:{id}");
-                return self.update(Message::DetailLoaded(self.sessions, key, result));
+                self.update(Message::DetailLoaded(self.sessions, key, result))
             }
             Msg::LibrarySongs(songs) => {
                 let urls: Vec<_> = songs
@@ -408,39 +474,36 @@ impl App {
                     .filter_map(|s| s.thumbnail_url.clone())
                     .collect();
                 edit.page.library_songs = songs;
-                return self.fetch_covers(urls);
+                self.fetch_covers(urls)
             }
-            message => return self.update_shown_playlist(message),
+            _ => unreachable!("`update_playlist_edit` sends only these here"),
         }
-        Task::none()
     }
 
     /// Messages from the playlist page on screen.
     fn update_shown_playlist(&mut self, message: Msg) -> Task<Message> {
+        match message {
+            message @ (Msg::Rename
+            | Msg::Name(..)
+            | Msg::SaveName
+            | Msg::Delete
+            | Msg::ConfirmDelete) => self.update_playlist_name(message),
+            message @ (Msg::EditSongs | Msg::Grab(..) | Msg::Drag(..)) => {
+                self.update_playlist_drag(message)
+            }
+            message @ (Msg::Drop | Msg::Move(..)) => self.update_playlist_move(message),
+            message @ Msg::Remove(..) => self.update_playlist_remove(message),
+            message => self.update_playlist_adding(message),
+        }
+    }
+
+    /// Rename and Delete, and their answers.
+    fn update_playlist_name(&mut self, message: Msg) -> Task<Message> {
         let Some((id, info)) = self.shown_playlist() else {
             return Task::none();
         };
-        let (title, panel) = (info.title.clone(), info.collaborators_panel_params.clone());
-        let row = |index: usize| {
-            let song = info.songs.get(index)?.video_id.clone();
-            Some((song, info.set_video_ids.get(index).cloned().flatten()))
-        };
-        let row = match message {
-            Msg::Remove(index) => row(index),
-            _ => None,
-        };
-        let rows = |info: &PlaylistDetailInfo| -> Vec<(String, Option<String>)> {
-            let set_ids = info
-                .set_video_ids
-                .iter()
-                .cloned()
-                .chain(std::iter::repeat(None));
-            let ids = info.songs.iter().map(|song| song.video_id.clone());
-            ids.zip(set_ids).collect()
-        };
-        let rows = matches!(message, Msg::Move(..) | Msg::Drop).then(|| rows(info));
+        let title = info.title.clone();
         let owned = self.owns(info);
-        let len = info.songs.len();
         let services = self.services.clone();
         let page = self.playlist_edit.page_mut(&id);
         let done = {
@@ -483,6 +546,19 @@ impl App {
                 page.error = None;
                 return remove(services, id, owned);
             }
+            _ => unreachable!("`update_shown_playlist` sends only these here"),
+        }
+        Task::none()
+    }
+
+    /// Edit Songs, and a row dragged to a new place.
+    fn update_playlist_drag(&mut self, message: Msg) -> Task<Message> {
+        let Some((id, info)) = self.shown_playlist() else {
+            return Task::none();
+        };
+        let len = info.songs.len();
+        let page = self.playlist_edit.page_mut(&id);
+        match message {
             Msg::EditSongs => {
                 page.editing = !page.editing;
                 page.drag = page.drag.filter(|_| page.busy);
@@ -501,6 +577,24 @@ impl App {
                     drag.to = row.min(len.saturating_sub(1));
                 }
             }
+            _ => unreachable!("`update_shown_playlist` sends only these here"),
+        }
+        Task::none()
+    }
+
+    /// A dragged row is dropped, or a row moves: the playlist saves its new order.
+    fn update_playlist_move(&mut self, message: Msg) -> Task<Message> {
+        let Some((id, info)) = self.shown_playlist() else {
+            return Task::none();
+        };
+        let rows = Some(playlist_rows(info));
+        let services = self.services.clone();
+        let page = self.playlist_edit.page_mut(&id);
+        let done = {
+            let id = id.clone();
+            move |result| msg(Msg::Done(id.clone(), result))
+        };
+        match message {
             Msg::Drop | Msg::Move(..) => {
                 if page.busy {
                     return Task::none();
@@ -518,7 +612,7 @@ impl App {
                 page.busy = true;
                 page.error = None;
                 let keep_order = !std::mem::replace(&mut page.order_kept, true);
-                return Task::perform(
+                Task::perform(
                     async move {
                         PlaylistSongEdits::move_song(
                             &services.sync,
@@ -532,8 +626,28 @@ impl App {
                         .map_err(|error| error.to_string())
                     },
                     done,
-                );
+                )
             }
+            _ => unreachable!("`update_shown_playlist` sends only these here"),
+        }
+    }
+
+    /// A row is removed from the playlist.
+    fn update_playlist_remove(&mut self, message: Msg) -> Task<Message> {
+        let Some((id, info)) = self.shown_playlist() else {
+            return Task::none();
+        };
+        let row = match message {
+            Msg::Remove(index) => playlist_row(info, index),
+            _ => None,
+        };
+        let services = self.services.clone();
+        let page = self.playlist_edit.page_mut(&id);
+        let done = {
+            let id = id.clone();
+            move |result| msg(Msg::Done(id.clone(), result))
+        };
+        match message {
             Msg::Remove(_) => {
                 let Some((song, set_id)) = row.filter(|_| !page.busy) else {
                     return Task::none();
@@ -546,15 +660,32 @@ impl App {
                 };
                 page.busy = true;
                 page.error = None;
-                return Task::perform(
+                Task::perform(
                     async move {
                         PlaylistSongEdits::remove(&services.sync, &song, &set_id, &id)
                             .await
                             .map_err(|error| error.to_string())
                     },
                     done,
-                );
+                )
             }
+            _ => unreachable!("`update_shown_playlist` sends only these here"),
+        }
+    }
+
+    /// Add Songs, a picked cover and the collaborators.
+    fn update_playlist_adding(&mut self, message: Msg) -> Task<Message> {
+        let Some((id, info)) = self.shown_playlist() else {
+            return Task::none();
+        };
+        let panel = info.collaborators_panel_params.clone();
+        let services = self.services.clone();
+        let page = self.playlist_edit.page_mut(&id);
+        let done = {
+            let id = id.clone();
+            move |result| msg(Msg::Done(id.clone(), result))
+        };
+        match message {
             Msg::AddSongs => {
                 if page.adding.take().is_some() {
                     return Task::none();
@@ -611,6 +742,23 @@ impl App {
         }
         Task::none()
     }
+}
+
+/// The song at `index`, and its set id if YouTube Music sent one.
+fn playlist_row(info: &PlaylistDetailInfo, index: usize) -> Option<(String, Option<String>)> {
+    let song = info.songs.get(index)?.video_id.clone();
+    Some((song, info.set_video_ids.get(index).cloned().flatten()))
+}
+
+/// Each song with its set id, if YouTube Music sent one.
+fn playlist_rows(info: &PlaylistDetailInfo) -> Vec<(String, Option<String>)> {
+    let set_ids = info
+        .set_video_ids
+        .iter()
+        .cloned()
+        .chain(std::iter::repeat(None));
+    let ids = info.songs.iter().map(|song| song.video_id.clone());
+    ids.zip(set_ids).collect()
 }
 
 /// Deletes the playlist if it's yours, or takes it out of the library.
@@ -691,37 +839,10 @@ async fn set_cover(services: &Services, jpeg: Vec<u8>, id: &str) -> Result<(), S
 
 /// The New Playlist form: its cover, its name and what can be done.
 pub fn new_playlist(state: &State) -> Element<'_, Message> {
-    /// The cover's side.
-    const COVER: f32 = 112.0;
     let new = &state.new;
     let ready = !new.name.trim().is_empty() && !new.creating;
     let idle = |message| (!new.creating).then(|| msg(message));
-    let art: Element<'_, Message> = match &new.cover {
-        Some((_, shown)) => iced::widget::image(shown.clone())
-            .width(COVER)
-            .height(COVER)
-            .border_radius(14)
-            .into(),
-        None => container(
-            ui::icon(icons::IMAGE, 32.0).style(|_, _| iced::widget::svg::Style {
-                color: Some(theme::secondary()),
-            }),
-        )
-        .center(COVER)
-        .into(),
-    };
-    let art = button(art)
-        .padding(0)
-        .on_press_maybe(idle(Msg::PickNewCover))
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(if status == button::Status::Hovered {
-                theme::pressed()
-            } else {
-                theme::hover()
-            })),
-            border: Border::default().rounded(14),
-            ..button::Style::default()
-        });
+    let art = new_cover(new, idle(Msg::PickNewCover));
     let label = if new.cover.is_some() {
         "Change Cover"
     } else {
@@ -761,26 +882,61 @@ pub fn new_playlist(state: &State) -> Element<'_, Message> {
     if let Some(error) = &new.error {
         body = body.push(error_text(error));
     }
+    body.push(new_buttons(new, ready)).into()
+}
+
+/// The new playlist's cover, or a picture icon; a click picks one.
+fn new_cover(new: &New, pick: Option<Message>) -> Element<'_, Message> {
+    /// The cover's side.
+    const COVER: f32 = 112.0;
+    let art: Element<'_, Message> = match &new.cover {
+        Some((_, shown)) => iced::widget::image(shown.clone())
+            .width(COVER)
+            .height(COVER)
+            .border_radius(14)
+            .into(),
+        None => container(
+            ui::icon(icons::IMAGE, 32.0).style(|_, _| iced::widget::svg::Style {
+                color: Some(theme::secondary()),
+            }),
+        )
+        .center(COVER)
+        .into(),
+    };
+    button(art)
+        .padding(0)
+        .on_press_maybe(pick)
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered {
+                theme::pressed()
+            } else {
+                theme::hover()
+            })),
+            border: Border::default().rounded(14),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// Cancel and Create (Creating…, or Retry once the playlist is made).
+fn new_buttons(new: &New, ready: bool) -> Row<'_, Message> {
     let create = match (new.creating, &new.made) {
         (true, _) => "Creating…",
         (false, Some(_)) => "Retry",
         _ => "Create",
     };
-    body.push(
-        row![
-            Space::new().width(Length::Fill),
-            pill(
-                "Cancel",
-                None,
-                (!new.creating).then_some(Message::Popover(None)),
-                false
-            ),
-            ui::accent_button(create, None, ready.then(|| msg(Msg::Create))),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .into()
+    row![
+        Space::new().width(Length::Fill),
+        pill(
+            "Cancel",
+            None,
+            (!new.creating).then_some(Message::Popover(None)),
+            false
+        ),
+        ui::accent_button(create, None, ready.then(|| msg(Msg::Create))),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
 }
 
 /// The pills under the playlist header and whatever they opened. `removal` is
@@ -796,7 +952,6 @@ pub fn menu_entries(
     use crate::collections::Entry;
     let page = state.page(&info.playlist_id);
     let owned = removal == Some(true) || dev_editable();
-    let can_edit_songs = owned || info.is_editable || info.is_collaborative;
     if page.busy {
         return;
     }
@@ -806,7 +961,26 @@ pub fn menu_entries(
             Entry::new(crate::settings::icons::SYNC, "Sync", Message::Refresh),
         );
     }
-    let edits = &mut menu[2];
+    edit_entries(&mut menu[2], page, info, owned);
+    if owned || removal.is_some() {
+        let label = if owned {
+            "Delete Playlist"
+        } else {
+            "Remove from Library"
+        };
+        menu[3].push(Entry::red(icons::TRASH, label, msg(Msg::Delete)));
+    }
+}
+
+/// Add Songs, Edit Songs, Rename, Change Cover and People, as each applies.
+fn edit_entries(
+    edits: &mut Vec<crate::collections::Entry>,
+    page: &Page,
+    info: &PlaylistDetailInfo,
+    owned: bool,
+) {
+    use crate::collections::Entry;
+    let can_edit_songs = owned || info.is_editable || info.is_collaborative;
     if can_edit_songs {
         edits.push(Entry::new(icons::PLUS, "Add Songs", msg(Msg::AddSongs)));
         if !info.songs.is_empty() {
@@ -834,14 +1008,6 @@ pub fn menu_entries(
             msg(Msg::People),
         ));
     }
-    if owned || removal.is_some() {
-        let label = if owned {
-            "Delete Playlist"
-        } else {
-            "Remove from Library"
-        };
-        menu[3].push(Entry::red(icons::TRASH, label, msg(Msg::Delete)));
-    }
 }
 
 /// What the More menu opened under the header: the rename field, the delete
@@ -861,51 +1027,10 @@ pub fn actions<'a>(
         ));
     }
     if let Some(name) = &page.rename {
-        parts.push(Element::from(
-            row![
-                text_input("Playlist name", name)
-                    .id(RENAME_INPUT)
-                    .on_input(|name| msg(Msg::Name(name)))
-                    .on_submit(msg(Msg::SaveName))
-                    .size(14)
-                    .padding([9, 14])
-                    .width(320)
-                    .style(ui::field_style),
-                ui::accent_button(
-                    "Save",
-                    None,
-                    (!name.trim().is_empty()).then(|| msg(Msg::SaveName))
-                ),
-                pill("Cancel", None, Some(msg(Msg::Cancel)), false),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ));
+        parts.push(rename_row(name));
     }
     if page.confirm_delete {
-        let question = if owned {
-            format!(
-                "Delete \u{201C}{}\u{201D}? This can't be undone.",
-                info.title
-            )
-        } else {
-            format!(
-                "Remove \u{201C}{}\u{201D} from your library? The playlist itself stays on YouTube Music.",
-                info.title
-            )
-        };
-        parts.push(Element::from(
-            row![
-                text(question).size(14),
-                danger_button(
-                    if owned { "Delete" } else { "Remove" },
-                    msg(Msg::ConfirmDelete)
-                ),
-                pill("Cancel", None, Some(msg(Msg::Cancel)), false),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        ));
+        parts.push(delete_row(info, owned));
     }
     if let Some(error) = &page.error {
         parts.push(Element::from(
@@ -928,6 +1053,55 @@ pub fn actions<'a>(
         parts.push(Element::from(add_panel(covers, page, info, filter)));
     }
     (!parts.is_empty()).then(|| column(parts).spacing(14).into())
+}
+
+/// The rename field with Save and Cancel.
+fn rename_row(name: &str) -> Element<'_, Message> {
+    row![
+        text_input("Playlist name", name)
+            .id(RENAME_INPUT)
+            .on_input(|name| msg(Msg::Name(name)))
+            .on_submit(msg(Msg::SaveName))
+            .size(14)
+            .padding([9, 14])
+            .width(320)
+            .style(ui::field_style),
+        ui::accent_button(
+            "Save",
+            None,
+            (!name.trim().is_empty()).then(|| msg(Msg::SaveName))
+        ),
+        pill("Cancel", None, Some(msg(Msg::Cancel)), false),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Asks before the playlist is deleted, or taken out of the library.
+fn delete_row(info: &PlaylistDetailInfo, owned: bool) -> Element<'_, Message> {
+    let question = if owned {
+        format!(
+            "Delete \u{201C}{}\u{201D}? This can't be undone.",
+            info.title
+        )
+    } else {
+        format!(
+            "Remove \u{201C}{}\u{201D} from your library? The playlist itself stays on YouTube Music.",
+            info.title
+        )
+    };
+    row![
+        text(question).size(14),
+        danger_button(
+            if owned { "Delete" } else { "Remove" },
+            msg(Msg::ConfirmDelete)
+        ),
+        pill("Cancel", None, Some(msg(Msg::Cancel)), false),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn people_list<'a>(
@@ -984,34 +1158,7 @@ fn add_panel<'a>(
         })
         .take(ADD_LIMIT);
     let rows: Vec<Element<'a, Message>> = matches
-        .map(|song| {
-            row![
-                ui::cover(covers, song.thumbnail_url.as_deref(), 40.0, 6.0),
-                column![
-                    text(ui::fit(&song.title, 360.0, 14.0))
-                        .size(14)
-                        .font(theme::weight(Weight::Medium))
-                        .wrapping(text::Wrapping::None),
-                    text(ui::fit(&ui::artists(&song.artists), 360.0, 13.0))
-                        .size(13)
-                        .color(theme::secondary())
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                pill(
-                    "Add",
-                    Some(icons::PLUS),
-                    (!page.busy).then(|| msg(Msg::Add(song.video_id.clone()))),
-                    false
-                ),
-            ]
-            .spacing(14)
-            .align_y(Alignment::Center)
-            .height(ui::TRACK_ROW)
-            .padding([0, 8])
-            .into()
-        })
+        .map(|song| add_row(covers, song, page.busy))
         .collect();
     let list: Element<'a, Message> = if rows.is_empty() {
         text(if page.library_songs.is_empty() {
@@ -1044,6 +1191,36 @@ fn add_panel<'a>(
         border: Border::default().rounded(16),
         ..container::Style::default()
     })
+    .into()
+}
+
+/// A library song with Add, in the add-songs panel.
+fn add_row<'a>(covers: &'a Covers, song: &SongItem, busy: bool) -> Element<'a, Message> {
+    row![
+        ui::cover(covers, song.thumbnail_url.as_deref(), 40.0, 6.0),
+        column![
+            text(ui::fit(&song.title, 360.0, 14.0))
+                .size(14)
+                .font(theme::weight(Weight::Medium))
+                .wrapping(text::Wrapping::None),
+            text(ui::fit(&ui::artists(&song.artists), 360.0, 13.0))
+                .size(13)
+                .color(theme::secondary())
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        pill(
+            "Add",
+            Some(icons::PLUS),
+            (!busy).then(|| msg(Msg::Add(song.video_id.clone()))),
+            false
+        ),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center)
+    .height(ui::TRACK_ROW)
+    .padding([0, 8])
     .into()
 }
 

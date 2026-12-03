@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use iced::font::Weight;
 use iced::futures::StreamExt;
-use iced::widget::{Space, button, column, container, row, svg, text};
+use iced::widget::{Column, Space, button, column, container, row, svg, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding, Subscription, Task, window};
 use tokio::sync::Notify;
 use trop::audio::player_controller::player_controller::State as PlayState;
@@ -21,7 +21,7 @@ use trop::settings::woof_cloud::{SyncCode, SyncError};
 
 use crate::popover::Popover;
 use crate::settings::Tab;
-use crate::{App, Message, Route, downloads, settings, song_menu, theme, ui};
+use crate::{App, Message, Player, Route, downloads, settings, song_menu, theme, ui};
 
 /// Wakes the connection up (see `trop::devices::listen`).
 static CONNECT_NOW: Notify = Notify::const_new();
@@ -186,6 +186,98 @@ pub struct Devices {
     sessions: Sessions,
     /// From when the saved one can be offered.
     offers_from: Instant,
+}
+
+impl Sessions {
+    /// Whether `song` really played here; the first time, it's kept.
+    fn has_played(&mut self, player: &Player, song: &str) -> bool {
+        if self.played.as_deref() != Some(song) {
+            let plays = !player.starting && player.state == PlayState::Playing;
+            if !plays || player.duration <= 0.0 {
+                return false;
+            }
+            self.played = Some(song.to_owned());
+        }
+        true
+    }
+
+    /// It's time to record the playing song again.
+    fn is_due(&self, now: Instant) -> bool {
+        let recorded = self.recorded.as_ref();
+        recorded.is_none_or(|(_, at)| now.duration_since(*at) >= SAVE_EVERY)
+    }
+
+    /// Keeps the song and whether it plays; true if it's new or played again
+    /// after a pause.
+    fn note(&mut self, song: &str, playing: bool) -> bool {
+        let before = self.before.as_ref();
+        let is_new = before.is_none_or(|(id, played)| id != song || *played && !playing);
+        if is_new || before.is_some_and(|(_, played)| *played != playing) {
+            self.before = Some((song.to_owned(), playing));
+        }
+        is_new
+    }
+}
+
+/// The same queue, at about the same place in its song.
+fn same_place(recorded: &Songs, queue: &Songs) -> bool {
+    let place = queue.position;
+    (recorded.position - place).abs() < SAME_PLACE
+        && *recorded
+            == Songs {
+                position: recorded.position,
+                ..queue.clone()
+            }
+}
+
+/// The song is still loading, paused or not really playing yet.
+fn is_settling(player: &Player, is_idle: bool) -> bool {
+    player.starting || player.state != PlayState::Playing || player.duration <= 0.0 || is_idle
+}
+
+/// The others already show this state.
+fn is_told(
+    told: &(State, Instant),
+    now: Instant,
+    now_state: (Option<&SongItem>, bool, f64, f64),
+) -> bool {
+    let (song, playing, position, duration) = now_state;
+    let (told, at) = told;
+    let since = now.duration_since(*at);
+    // Where the others show it by now.
+    let shown = told.position
+        + if told.playing {
+            since.as_secs_f64()
+        } else {
+            0.0
+        };
+    since < TELL
+        && told.song.as_ref().map(|song| &song.id) == song.map(|song| &song.video_id)
+        && told.playing == playing
+        && (shown - position).abs() < SEEKED
+        && (told.duration - duration).abs() < 1.0
+}
+
+/// Without a sync code: what it's for, and Set Up Sync.
+fn set_up_sync(card: Column<'_, Message>) -> Element<'_, Message> {
+    card.push(note(
+        "Your devices need the same sync code to show what each other plays, \
+         and to move the music between them.",
+    ))
+    .push(
+        container(ui::pill_button(
+            "Set Up Sync",
+            Message::Navigate(Route::SettingsTab(Tab::Sync)),
+        ))
+        .padding(Padding::from([0, 8]).bottom(10)),
+    )
+    .into()
+}
+
+/// A line of grey words in the Devices card.
+fn note<'a>(words: &'a str) -> iced::widget::Container<'a, Message> {
+    container(text(words).size(14).color(theme::secondary()))
+        .padding(Padding::from([4, 8]).bottom(10))
 }
 
 impl Devices {
@@ -412,43 +504,48 @@ impl App {
                 if self.sync.live().is_none_or(|(_, live)| *live != code) {
                     return Task::none();
                 }
-                let devices = &mut self.devices;
-                match event {
-                    Event::Connected(outbox) => {
-                        let device = devices.me.clone();
-                        outbox.send(None, Body::Hello { device });
-                        devices.connection = Some(outbox);
-                        devices.told = None;
-                        for moved in &mut devices.moved {
-                            moved.told = None;
-                        }
-                        devices.drop_gone(now);
-                        devices.offers_from = now + OFFER_WAIT;
-                        self.read_session()
-                    }
-                    Event::Lost => {
-                        // There's nothing to wait for if it can't connect.
-                        if devices.connection.take().is_none() {
-                            devices.offers_from = devices.offers_from.min(now);
-                        }
-                        Task::none()
-                    }
-                    // For example after a backup was restored.
-                    Event::SameId => {
-                        devices.connection = None;
-                        devices.me.id = Device::new_id(devices.id_file.as_deref());
-                        Task::none()
-                    }
-                    Event::UnknownCode => {
-                        self.sync.stop();
-                        self.sync.save()
-                    }
-                    Event::Received(message) => self.hear(*message, now),
-                }
+                self.on_event(event, now)
             }
             Msg::Check if self.devices.drop_gone(now) => self.read_session(),
             Msg::Check => Task::none(),
             _ => unreachable!("`update_devices` sends only these here"),
+        }
+    }
+
+    /// What the connection to the other devices says.
+    fn on_event(&mut self, event: Event, now: Instant) -> Task<Message> {
+        let devices = &mut self.devices;
+        match event {
+            Event::Connected(outbox) => {
+                let device = devices.me.clone();
+                outbox.send(None, Body::Hello { device });
+                devices.connection = Some(outbox);
+                devices.told = None;
+                for moved in &mut devices.moved {
+                    moved.told = None;
+                }
+                devices.drop_gone(now);
+                devices.offers_from = now + OFFER_WAIT;
+                self.read_session()
+            }
+            Event::Lost => {
+                // There's nothing to wait for if it can't connect.
+                if devices.connection.take().is_none() {
+                    devices.offers_from = devices.offers_from.min(now);
+                }
+                Task::none()
+            }
+            // For example after a backup was restored.
+            Event::SameId => {
+                devices.connection = None;
+                devices.me.id = Device::new_id(devices.id_file.as_deref());
+                Task::none()
+            }
+            Event::UnknownCode => {
+                self.sync.stop();
+                self.sync.save()
+            }
+            Event::Received(message) => self.hear(*message, now),
         }
     }
 
@@ -578,11 +675,6 @@ impl App {
         if let Some(other) = known {
             other.heard = now;
         }
-        let refuse = |app: &mut Self, reason| {
-            let re = id.clone();
-            app.devices.send(&from, Body::Failed { re, reason });
-            Task::none()
-        };
         match body {
             // A device speaks only for itself.
             Body::Hello { device } if device.id == from => {
@@ -603,64 +695,89 @@ impl App {
                 self.read_session()
             }
             Body::Command { action, .. } if self.together.is_guest() && action != Action::Pause => {
-                refuse(self, Reason::Busy)
+                self.refuse(&from, id, Reason::Busy)
             }
             Body::Command { action, position } => self.obey(action, position),
-            Body::Take {} => match self.queue_here() {
-                Ok(songs) => {
-                    let re = Some(id);
-                    self.devices.send(&from, Body::Queue { re, songs });
-                    Task::none()
-                }
-                Err(reason) => refuse(self, reason),
-            },
-            Body::Queue { re, songs } => {
-                // A late answer can't start music that nobody waits for.
-                let is_answer = |asked: &Asked| {
-                    asked.here && asked.device == from && Some(&asked.id) == re.as_ref()
-                };
-                let is_answer = self.devices.asked.as_ref().is_some_and(is_answer);
-                if songs.song().is_none() || re.is_some() && !is_answer {
-                    return Task::none();
-                }
-                if is_answer {
-                    self.devices.asked = None;
-                }
-                if self.together.is_guest() {
-                    return refuse(self, Reason::Busy);
-                }
-                self.play_moved(id, from, songs)
-            }
-            Body::Got { queue } => {
-                let asked = self.devices.asked.as_mut();
-                let is_mine = |asked: &&mut Asked| asked.id == queue && asked.device == from;
-                let Some(asked) = asked.filter(is_mine) else {
-                    return Task::none();
-                };
-                asked.accepted = true;
-                no_answer(queue, MOVING.saturating_sub(now.duration_since(asked.when)))
-            }
-            Body::Playing { queue } => {
-                let devices = &mut self.devices;
-                let is_mine = |asked: &mut Asked| asked.id == queue && asked.device == from;
-                devices.asked.take_if(is_mine);
-                // Only the first time: someone may have pressed play since.
-                let moved = match devices.sent(&queue, &from, now) {
-                    Some(SentKind::Queue(songs)) => std::mem::take(songs),
-                    _ => Vec::new(),
-                };
-                devices.send(&from, Body::Paused { queue });
-                match self.player.song() {
-                    Some(song) if moved.contains(&song.video_id) => self.set_playing(false),
-                    _ => Task::none(),
-                }
-            }
+            Body::Take {} => self.hear_take(id, from),
+            Body::Queue { re, songs } => self.hear_queue(id, from, re, songs),
+            Body::Got { queue } => self.hear_got(&from, queue, now),
+            Body::Playing { queue } => self.hear_playing(&from, queue, now),
             Body::Paused { queue } => {
                 let moved = &mut self.devices.moved;
                 moved.retain(|moved| moved.id != queue || moved.device != from);
                 Task::none()
             }
             Body::Failed { re, reason } => self.say_failure(&from, &re, reason, now),
+        }
+    }
+
+    /// Says no to the message `id` from `device`.
+    fn refuse(&mut self, device: &str, id: String, reason: Reason) -> Task<Message> {
+        self.devices.send(device, Body::Failed { re: id, reason });
+        Task::none()
+    }
+
+    /// Another device asks for the queue here.
+    fn hear_take(&mut self, id: String, from: String) -> Task<Message> {
+        match self.queue_here() {
+            Ok(songs) => {
+                let re = Some(id);
+                self.devices.send(&from, Body::Queue { re, songs });
+                Task::none()
+            }
+            Err(reason) => self.refuse(&from, id, reason),
+        }
+    }
+
+    /// A queue came, asked for or sent from the other device.
+    fn hear_queue(
+        &mut self,
+        id: String,
+        from: String,
+        re: Option<String>,
+        songs: Songs,
+    ) -> Task<Message> {
+        // A late answer can't start music that nobody waits for.
+        let is_answer =
+            |asked: &Asked| asked.here && asked.device == from && Some(&asked.id) == re.as_ref();
+        let is_answer = self.devices.asked.as_ref().is_some_and(is_answer);
+        if songs.song().is_none() || re.is_some() && !is_answer {
+            return Task::none();
+        }
+        if is_answer {
+            self.devices.asked = None;
+        }
+        if self.together.is_guest() {
+            return self.refuse(&from, id, Reason::Busy);
+        }
+        self.play_moved(id, from, songs)
+    }
+
+    /// The queue sent there loads.
+    fn hear_got(&mut self, from: &str, queue: String, now: Instant) -> Task<Message> {
+        let asked = self.devices.asked.as_mut();
+        let is_mine = |asked: &&mut Asked| asked.id == queue && asked.device == from;
+        let Some(asked) = asked.filter(is_mine) else {
+            return Task::none();
+        };
+        asked.accepted = true;
+        no_answer(queue, MOVING.saturating_sub(now.duration_since(asked.when)))
+    }
+
+    /// The queue sent there started: this one pauses if it plays one of its songs.
+    fn hear_playing(&mut self, from: &str, queue: String, now: Instant) -> Task<Message> {
+        let devices = &mut self.devices;
+        let is_mine = |asked: &mut Asked| asked.id == queue && asked.device == from;
+        devices.asked.take_if(is_mine);
+        // Only the first time: someone may have pressed play since.
+        let moved = match devices.sent(&queue, from, now) {
+            Some(SentKind::Queue(songs)) => std::mem::take(songs),
+            _ => Vec::new(),
+        };
+        devices.send(from, Body::Paused { queue });
+        match self.player.song() {
+            Some(song) if moved.contains(&song.video_id) => self.set_playing(false),
+            _ => Task::none(),
         }
     }
 
@@ -823,11 +940,7 @@ impl App {
         } else if now.duration_since(incoming.when) >= START {
             let late = self.end_move("It couldn't start here in time.");
             return Task::batch([self.set_playing(false), late]);
-        } else if player.starting
-            || player.state != PlayState::Playing
-            || player.duration <= 0.0
-            || is_idle
-        {
+        } else if is_settling(player, is_idle) {
             incoming.since = None;
         } else if now.duration_since(*incoming.since.get_or_insert(now)) >= STARTED
             // A lost connection may be back in time.
@@ -873,7 +986,7 @@ impl App {
     /// times while it plays. A song that's still paused isn't recorded again.
     /// `leaving` records it anyway if it plays, or if anything changed.
     fn record(&mut self, now: Instant, leaving: bool) -> Task<Message> {
-        if self.devices.code.is_none() || self.devices.is_arriving() || self.refusal().is_some() {
+        if !self.can_record() {
             return Task::none();
         }
         let playing = self.is_playing_here();
@@ -883,36 +996,29 @@ impl App {
         };
         let sessions = &mut self.devices.sessions;
         // A restored song that hasn't played doesn't count.
-        if sessions.played.as_deref() != Some(song) {
-            let plays = !player.starting && player.state == PlayState::Playing;
-            if !plays || player.duration <= 0.0 {
-                return Task::none();
-            }
-            sessions.played = Some(song.to_owned());
+        if !sessions.has_played(player, song) {
+            return Task::none();
         }
-        let before = sessions.before.as_ref();
-        let is_new = before.is_none_or(|(id, played)| id != song || *played && !playing);
-        if is_new || before.is_some_and(|(_, played)| *played != playing) {
-            sessions.before = Some((song.to_owned(), playing));
-        }
-        let recorded = sessions.recorded.as_ref();
-        let is_due = recorded.is_none_or(|(_, at)| now.duration_since(*at) >= SAVE_EVERY);
-        if !is_new && !leaving && !(playing && is_due) {
+        let is_new = sessions.note(song, playing);
+        if !is_new && !leaving && !(playing && sessions.is_due(now)) {
             return Task::none();
         }
         let Ok(queue) = self.queue_here() else {
             return Task::none();
         };
+        self.save_queue(queue, playing, now)
+    }
+
+    /// Synced, not taking music from another device, and nothing refuses it.
+    fn can_record(&self) -> bool {
+        self.devices.code.is_some() && !self.devices.is_arriving() && self.refusal().is_none()
+    }
+
+    /// Keeps `queue` as what plays here, unless it's paused and already kept.
+    fn save_queue(&mut self, queue: Songs, playing: bool, now: Instant) -> Task<Message> {
         let sessions = &mut self.devices.sessions;
-        let is_recorded = sessions.recorded.as_ref().is_some_and(|(recorded, _)| {
-            let place = queue.position;
-            (recorded.position - place).abs() < SAME_PLACE
-                && *recorded
-                    == Songs {
-                        position: recorded.position,
-                        ..queue.clone()
-                    }
-        });
+        let is_recorded =
+            (sessions.recorded.as_ref()).is_some_and(|(recorded, _)| same_place(recorded, &queue));
         if !playing && is_recorded {
             return Task::none();
         }
@@ -1025,22 +1131,8 @@ impl App {
             duration if duration > 0.0 && !player.starting => duration,
             _ => song.duration as f64,
         });
-        let is_told = self.devices.told.as_ref().is_some_and(|(told, at)| {
-            let since = now.duration_since(*at);
-            // Where the others show it by now.
-            let shown = told.position
-                + if told.playing {
-                    since.as_secs_f64()
-                } else {
-                    0.0
-                };
-            since < TELL
-                && told.song.as_ref().map(|song| &song.id) == song.map(|song| &song.video_id)
-                && told.playing == playing
-                && (shown - position).abs() < SEEKED
-                && (told.duration - duration).abs() < 1.0
-        });
-        if is_told {
+        let state = (song, playing, position, duration);
+        if (self.devices.told.as_ref()).is_some_and(|told| is_told(told, now, state)) {
             return;
         }
         let state = State {
@@ -1087,25 +1179,9 @@ impl App {
         let devices = &self.devices;
         let heading = container(text("Devices").size(18).font(theme::weight(Weight::Bold)))
             .padding(Padding::from([8, 8]).top(10));
-        let note = |words| {
-            container(text(words).size(14).color(theme::secondary()))
-                .padding(Padding::from([4, 8]).bottom(10))
-        };
         let card = column![heading].padding(song_menu::PAD);
         if self.sync.live().is_none() {
-            return card
-                .push(note(
-                    "Your devices need the same sync code to show what each other plays, \
-                     and to move the music between them.",
-                ))
-                .push(
-                    container(ui::pill_button(
-                        "Set Up Sync",
-                        Message::Navigate(Route::SettingsTab(Tab::Sync)),
-                    ))
-                    .padding(Padding::from([0, 8]).bottom(10)),
-                )
-                .into();
+            return set_up_sync(card);
         }
         if devices.connection.is_none() {
             return card.push(note("Connecting to your other devices…")).into();
@@ -1126,17 +1202,7 @@ impl App {
             active.map(|state| Msg::PlayHere(state.device.id.clone())),
         ));
         for other in &devices.others {
-            let state = &other.state;
-            let is_active = active.is_some_and(|active| active.device.id == state.device.id);
-            let song = state.song.as_ref();
-            list = list.push(self.device_row(
-                &state.device,
-                "Nothing playing",
-                song.map(|song| (song.title.as_str(), state.playing)),
-                is_active,
-                asked.is_some_and(|asked| !asked.here && asked.device == state.device.id),
-                (here.is_some() && !is_active).then(|| Msg::PlayOn(state.device.id.clone())),
-            ));
+            list = list.push(self.other_row(other, active, asked, here.is_some()));
         }
         if devices.others.is_empty() {
             list = list.push(note(
@@ -1145,27 +1211,56 @@ impl App {
         }
         // The last music of a device that isn't connected, which can go on here.
         if let Some(offer) = self.offer(Instant::now()) {
-            let line = (offer.queue.song()).map(|song| format!("Last played: {}", song.title));
-            list = list
-                .push(self.device_row(
-                    &offer.device,
-                    line.unwrap_or_else(|| "Nothing playing".to_owned()),
-                    None,
-                    false,
-                    false,
-                    Some(Msg::PlaySession),
-                ))
-                .push(
-                    row![
-                        note("Not connected now. Choose it to go on with its music here.")
-                            .width(Length::Fill),
-                        ui::pill_button("Hide", Message::Devices(Msg::HideSession)),
-                    ]
-                    .align_y(Alignment::Center)
-                    .padding(Padding::ZERO.right(8)),
-                );
+            list = self.offer_rows(list, offer);
         }
         list.into()
+    }
+
+    /// Another connected device: what it plays, and Play On to move the music there.
+    fn other_row<'a>(
+        &self,
+        other: &'a Other,
+        active: Option<&State>,
+        asked: Option<&Asked>,
+        has_song: bool,
+    ) -> Element<'a, Message> {
+        let state = &other.state;
+        let is_active = active.is_some_and(|active| active.device.id == state.device.id);
+        let song = state.song.as_ref();
+        self.device_row(
+            &state.device,
+            "Nothing playing",
+            song.map(|song| (song.title.as_str(), state.playing)),
+            is_active,
+            asked.is_some_and(|asked| !asked.here && asked.device == state.device.id),
+            (has_song && !is_active).then(|| Msg::PlayOn(state.device.id.clone())),
+        )
+    }
+
+    /// The saved music of a device that isn't connected, with Hide.
+    fn offer_rows<'a>(
+        &self,
+        list: Column<'a, Message>,
+        offer: &SavedSession,
+    ) -> Column<'a, Message> {
+        let line = (offer.queue.song()).map(|song| format!("Last played: {}", song.title));
+        list.push(self.device_row(
+            &offer.device,
+            line.unwrap_or_else(|| "Nothing playing".to_owned()),
+            None,
+            false,
+            false,
+            Some(Msg::PlaySession),
+        ))
+        .push(
+            row![
+                note("Not connected now. Choose it to go on with its music here.")
+                    .width(Length::Fill),
+                ui::pill_button("Hide", Message::Devices(Msg::HideSession)),
+            ]
+            .align_y(Alignment::Center)
+            .padding(Padding::ZERO.right(8)),
+        )
     }
 
     /// `choose` moves the music to the device. `song` has its title, and

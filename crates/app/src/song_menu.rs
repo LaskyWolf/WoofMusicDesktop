@@ -13,7 +13,8 @@ use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay, renderer};
 use iced::font::Weight;
 use iced::widget::{
-    Space, button, column, container, mouse_area, row, scrollable, svg, text, text_input,
+    Container, Space, Stack, button, column, container, mouse_area, row, scrollable, svg, text,
+    text_input,
 };
 use iced::{
     Alignment, Background, Border, Element, Event, Length, Padding, Point, Rectangle, Size, Vector,
@@ -239,65 +240,96 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'a>) -> Element<'a, Message> {
     } else {
         menu.at.y
     };
-    let place = |panel: Element<'a, Message>, x: f32, y: f32| {
-        container(panel).padding(Padding {
-            top: y,
-            left: x,
-            ..Padding::ZERO
-        })
-    };
-    // Grows out of the click `from`, as the popovers do.
-    let grow =
-        |(list, glass): (Element<'a, Message>, u64), from, x, y, width, height, grown: f32| {
-            Element::from(Grow {
-                from: Rectangle::new(from, Size::ZERO),
-                at: Point::new(x, y),
-                upward: false,
-                room: Size::new(width, height),
-                grown,
-                surface: crate::dock::surface(glass, RADIUS * grown),
-                content: list,
-            })
-        };
     let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
         .on_press(Message::CloseMenu)
         .on_right_press(Message::CloseMenu);
     let mut layers = iced::widget::stack![
         backdrop,
-        grow(actions, menu.at, x, y, width, height, menu.grown.value())
+        grow(
+            actions,
+            menu.at,
+            Point::new(x, y),
+            Size::new(width, height),
+            menu.grown.value()
+        )
     ];
     if !matches!(menu.page, Page::Actions) {
-        let back = Message::MenuAction(Action::Open(Page::Actions));
-        let dim = mouse_area(
-            container(Space::new().width(width).height(height)).style(|_| container::Style {
-                background: Some(Background::Color(iced::Color::from_rgba(
-                    0.0, 0.0, 0.0, 0.3,
-                ))),
-                border: Border::default().rounded(RADIUS),
-                ..container::Style::default()
-            }),
-        )
-        .on_press(back.clone())
-        .on_right_press(back);
-        let (sub, sub_width, sub_height) = panel(menu, &menu.page, &context, SUB_GLASS);
-        // Its first row over the row clicked, nudged right so both edges show.
-        let sub_x = (x + SUB_NUDGE)
-            .min(window.width - sub_width - theme::INSET)
-            .max(theme::INSET);
-        let sub_y = (menu.opened_at.y - PAD - ITEM / 2.0)
-            .min(window.height - sub_height - theme::INSET)
-            .max(theme::INSET);
-        layers = layers.push(place(dim.into(), x, y)).push(grow(
-            sub,
-            menu.opened_at,
-            sub_x,
-            sub_y,
-            sub_width,
-            sub_height,
-            menu.sub_grown.value(),
-        ));
+        layers = submenu(
+            menu,
+            &context,
+            layers,
+            Point::new(x, y),
+            Size::new(width, height),
+        );
     }
     layers.into()
+}
+
+/// The submenu over the dimmed actions, its first row over the row clicked.
+fn submenu<'a>(
+    menu: &'a Menu,
+    context: &Context<'a>,
+    layers: Stack<'a, Message>,
+    at: Point,
+    room: Size,
+) -> Stack<'a, Message> {
+    let (x, y, width, height) = (at.x, at.y, room.width, room.height);
+    let window = context.window;
+    let back = Message::MenuAction(Action::Open(Page::Actions));
+    let dim = mouse_area(
+        container(Space::new().width(width).height(height)).style(|_| container::Style {
+            background: Some(Background::Color(iced::Color::from_rgba(
+                0.0, 0.0, 0.0, 0.3,
+            ))),
+            border: Border::default().rounded(RADIUS),
+            ..container::Style::default()
+        }),
+    )
+    .on_press(back.clone())
+    .on_right_press(back);
+    let (sub, sub_width, sub_height) = panel(menu, &menu.page, context, SUB_GLASS);
+    // Its first row over the row clicked, nudged right so both edges show.
+    let sub_x = (x + SUB_NUDGE)
+        .min(window.width - sub_width - theme::INSET)
+        .max(theme::INSET);
+    let sub_y = (menu.opened_at.y - PAD - ITEM / 2.0)
+        .min(window.height - sub_height - theme::INSET)
+        .max(theme::INSET);
+    layers.push(place(dim.into(), x, y)).push(grow(
+        sub,
+        menu.opened_at,
+        Point::new(sub_x, sub_y),
+        Size::new(sub_width, sub_height),
+        menu.sub_grown.value(),
+    ))
+}
+
+/// `panel` placed at `x`, `y` in the window.
+fn place(panel: Element<'_, Message>, x: f32, y: f32) -> Container<'_, Message> {
+    container(panel).padding(Padding {
+        top: y,
+        left: x,
+        ..Padding::ZERO
+    })
+}
+
+/// Grows out of the click `from`, as the popovers do.
+fn grow(
+    (list, glass): (Element<'_, Message>, u64),
+    from: Point,
+    at: Point,
+    room: Size,
+    grown: f32,
+) -> Element<'_, Message> {
+    Element::from(Grow {
+        from: Rectangle::new(from, Size::ZERO),
+        at,
+        upward: false,
+        room,
+        grown,
+        surface: crate::dock::surface(glass, RADIUS * grown),
+        content: list,
+    })
 }
 
 /// The submenu panel's glass id, apart from the actions' under it.
@@ -442,64 +474,10 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
         };
         sections.push(vec![item_note(crate::shell::icons::PERSON, &line)]);
     }
-    let mut queue = vec![
-        item(icons::PLAY_NEXT, "Play Next", Action::PlayNext),
-        item(icons::ADD_QUEUE, "Add to Queue", Action::AddToQueue),
-    ];
     let is_local = LocalSong::is_local(&song.video_id);
-    if context.together.is_guest() && !is_local {
-        queue.push(item(
-            crate::together::PEOPLE,
-            "Suggest to Room",
-            Action::Suggest,
-        ));
-    }
+    let queue = queue_items(context, is_local);
     sections.push(queue);
-    let mut rest = Vec::new();
-    // Swift `DownloadMenuButton`: nothing once saved.
-    if context.downloading {
-        rest.push(item_note(icons::DOWNLOAD, "Downloading…"));
-    } else if !context.downloaded && !is_local {
-        rest.push(item(icons::DOWNLOAD, "Download", Action::Download));
-    }
-    if context.playing {
-        rest.extend(context.video.map(|is_shown| {
-            let (icon, label) = if is_shown {
-                (icons::PICTURE, "Hide Video")
-            } else {
-                (icons::VIDEO, "Show Video")
-            };
-            item(icon, label, Action::Video)
-        }));
-        let sleep = match context.sleep.summary(Instant::now()) {
-            Some(summary) => format!("Sleep Timer · {summary}"),
-            None => "Sleep Timer…".to_owned(),
-        };
-        let moon = if context.sleep.is_active() {
-            icons::MOON_FILL
-        } else {
-            icons::MOON
-        };
-        let left = context.sleep.left(Instant::now());
-        let minutes = left.map_or(context.sleep_minutes, |left| left.as_secs().div_ceil(60));
-        rest.push(item(
-            moon,
-            &sleep,
-            Action::Open(Page::Sleep(minutes.to_string())),
-        ));
-        let together = (context.together.room_code())
-            .map_or("Listen Together".to_owned(), |code| {
-                format!("Together · {code}")
-            });
-        rest.push(opens(
-            crate::together::PEOPLE,
-            &together,
-            Page::Together(crate::together::MenuPage::Main),
-            theme::text(),
-        ));
-    }
-    rest.push(opens(icons::MORE_CIRCLE, "More", Page::More, theme::text()));
-    sections.push(rest);
+    sections.push(rest_items(context, is_local));
     let is_removable = menu.row.is_some_and(|row| row.is_removable);
     if context.downloaded || menu.queue_index.is_some() || is_removable || context.playing {
         sections.push(vec![opens(
@@ -516,6 +494,80 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
         theme::text(),
     )]);
     sections
+}
+
+/// Download, the playing song's rows, and More.
+fn rest_items<'a>(context: &Context<'_>, is_local: bool) -> Vec<Element<'a, Message>> {
+    let mut rest = Vec::new();
+    // Swift `DownloadMenuButton`: nothing once saved.
+    if context.downloading {
+        rest.push(item_note(icons::DOWNLOAD, "Downloading…"));
+    } else if !context.downloaded && !is_local {
+        rest.push(item(icons::DOWNLOAD, "Download", Action::Download));
+    }
+    if context.playing {
+        rest.extend(playing_items(context));
+    }
+    rest.push(opens(icons::MORE_CIRCLE, "More", Page::More, theme::text()));
+    rest
+}
+
+/// Play Next, Add to Queue, and Suggest to Room for a guest.
+fn queue_items<'a>(context: &Context<'_>, is_local: bool) -> Vec<Element<'a, Message>> {
+    let mut queue = vec![
+        item(icons::PLAY_NEXT, "Play Next", Action::PlayNext),
+        item(icons::ADD_QUEUE, "Add to Queue", Action::AddToQueue),
+    ];
+    if context.together.is_guest() && !is_local {
+        queue.push(item(
+            crate::together::PEOPLE,
+            "Suggest to Room",
+            Action::Suggest,
+        ));
+    }
+    queue
+}
+
+/// For the playing song: Show or Hide Video, Sleep Timer and Listen Together.
+fn playing_items<'a>(context: &Context<'_>) -> Vec<Element<'a, Message>> {
+    let mut items: Vec<Element<'a, Message>> = context
+        .video
+        .map(|is_shown| {
+            let (icon, label) = if is_shown {
+                (icons::PICTURE, "Hide Video")
+            } else {
+                (icons::VIDEO, "Show Video")
+            };
+            item(icon, label, Action::Video)
+        })
+        .into_iter()
+        .collect();
+    let sleep = match context.sleep.summary(Instant::now()) {
+        Some(summary) => format!("Sleep Timer · {summary}"),
+        None => "Sleep Timer…".to_owned(),
+    };
+    let moon = if context.sleep.is_active() {
+        icons::MOON_FILL
+    } else {
+        icons::MOON
+    };
+    let left = context.sleep.left(Instant::now());
+    let minutes = left.map_or(context.sleep_minutes, |left| left.as_secs().div_ceil(60));
+    items.push(item(
+        moon,
+        &sleep,
+        Action::Open(Page::Sleep(minutes.to_string())),
+    ));
+    let together = (context.together.room_code()).map_or("Listen Together".to_owned(), |code| {
+        format!("Together · {code}")
+    });
+    items.push(opens(
+        crate::together::PEOPLE,
+        &together,
+        Page::Together(crate::together::MenuPage::Main),
+        theme::text(),
+    ));
+    items
 }
 
 /// A row's capsule, under the pointer.
@@ -845,42 +897,7 @@ fn detail_items<'a>(song: &SongItem, details: Option<&SongDetails>) -> Vec<Eleme
     rows.push(heading("Stream"));
     match details {
         None => rows.push(detail("Status", "Loading…")),
-        Some(details) => {
-            if let Some(stream) = &details.stream {
-                rows.push(detail("Client", &stream.client_name));
-                rows.push(detail("ITAG", &stream.itag.to_string()));
-                rows.push(detail(
-                    "Bitrate",
-                    &format!("{} kbps", stream.bitrate / 1000),
-                ));
-                rows.push(detail(
-                    "Audio quality",
-                    &stream.audio_quality.replace("AUDIO_QUALITY_", ""),
-                ));
-                if let Some(loudness) = stream.loudness_db {
-                    rows.push(detail("Loudness", &format!("{loudness:.1} dB")));
-                }
-                rows.push(detail(
-                    "Expires in",
-                    &format!("{}s", stream.expires_in_seconds),
-                ));
-            } else if let Some(format) = &details.format {
-                rows.push(detail("Source", "Cached format"));
-                rows.push(detail("ITAG", &format.itag.to_string()));
-                rows.push(detail(
-                    "Bitrate",
-                    &format!("{} kbps", format.bitrate / 1000),
-                ));
-                if format.content_length > 0 {
-                    rows.push(detail(
-                        "Size",
-                        &ui::format_bytes(format.content_length as u64),
-                    ));
-                }
-            } else {
-                rows.push(detail("Status", "Not resolved yet"));
-            }
-        }
+        Some(details) => stream_items(&mut rows, details),
     }
     rows.push(heading("Stats"));
     rows.push(detail(
@@ -893,6 +910,44 @@ fn detail_items<'a>(song: &SongItem, details: Option<&SongDetails>) -> Vec<Eleme
         },
     ));
     rows
+}
+
+/// The Stream rows: the resolved stream, or else the cached format.
+fn stream_items(rows: &mut Vec<Element<'_, Message>>, details: &SongDetails) {
+    if let Some(stream) = &details.stream {
+        rows.push(detail("Client", &stream.client_name));
+        rows.push(detail("ITAG", &stream.itag.to_string()));
+        rows.push(detail(
+            "Bitrate",
+            &format!("{} kbps", stream.bitrate / 1000),
+        ));
+        rows.push(detail(
+            "Audio quality",
+            &stream.audio_quality.replace("AUDIO_QUALITY_", ""),
+        ));
+        if let Some(loudness) = stream.loudness_db {
+            rows.push(detail("Loudness", &format!("{loudness:.1} dB")));
+        }
+        rows.push(detail(
+            "Expires in",
+            &format!("{}s", stream.expires_in_seconds),
+        ));
+    } else if let Some(format) = &details.format {
+        rows.push(detail("Source", "Cached format"));
+        rows.push(detail("ITAG", &format.itag.to_string()));
+        rows.push(detail(
+            "Bitrate",
+            &format!("{} kbps", format.bitrate / 1000),
+        ));
+        if format.content_length > 0 {
+            rows.push(detail(
+                "Size",
+                &ui::format_bytes(format.content_length as u64),
+            ));
+        }
+    } else {
+        rows.push(detail("Status", "Not resolved yet"));
+    }
 }
 
 fn heading<'a>(label: &'a str) -> Element<'a, Message> {

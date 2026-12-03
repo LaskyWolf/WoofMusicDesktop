@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use iced::font::Weight;
 use iced::widget::{
-    Space, button, column, container, mouse_area, opaque, pin, progress_bar, row, stack, svg, text,
+    Column, Row, Space, Stack, button, column, container, mouse_area, opaque, pin, progress_bar,
+    row, stack, svg, text,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size,
@@ -31,7 +32,8 @@ use crate::woof_look::{
     turned,
 };
 use crate::{Message, Session, frame, settings, share_card, theme, ui};
-use swiftytube::auth::profile_storage::Registry;
+use swiftytube::auth::account_info::AccountInfo;
+use swiftytube::auth::profile_storage::{Registry, SavedProfile};
 use trop::audio::player_controller::player_controller::MpvDeck;
 
 /// How big the account's photo is on its page.
@@ -61,6 +63,13 @@ const BEST: Color = hex(0x1f4fd8);
 const PAPER: Color = hex(0xfdfdfb);
 const PAPER_INK: Color = hex(0x1a1b20);
 const PAPER_SOFT: Color = hex(0x4a4c55);
+/// How far the recap paper leans, in degrees.
+const TURN: f32 = -1.5;
+/// The recap paper's label and value sizes, and the step between its rows.
+const TEXT: f32 = 17.0;
+const VALUE: f32 = 20.0;
+const STEP: f32 = 54.0;
+const PADDING: Size = Size::new(22.0, 32.0);
 
 /// When a slide's last part has come in, in seconds.
 const ENTRANCE: f32 = 4.0;
@@ -237,28 +246,8 @@ impl Profile {
             text_color: ink,
             ..button::Style::default()
         });
-        // Only its top part fits, so it looks out over the card's edge.
-        let place = Rectangle::new(
-            Point::new(6.0, 6.0),
-            Size::new(HOME_PUP_WIDTH, HOME_PUP_WIDTH / PUP_ASPECT),
-        );
-        let shown = Rectangle::new(
-            Point::ORIGIN,
-            Size::new(HOME_PUP_WIDTH + 12.0, HOME_CARD_HEIGHT),
-        );
-        let pup = frame::frame(shown, place, standing_pup(HOME_PUP_WIDTH, 1.0));
-        let close = button(
-            container(ui::icon(CLOSE, 14.0).style(move |_, _| svg::Style { color: Some(ink) }))
-                .center(44),
-        )
-        .padding(0)
-        .on_press(Message::Settings(settings::Message::Change(hidden)))
-        .style(move |_, status| button::Style {
-            background: (status == button::Status::Hovered)
-                .then_some(Background::Color(Color { a: 0.12, ..ink })),
-            border: Border::default().rounded(theme::PILL),
-            ..button::Style::default()
-        });
+        let pup = home_pup();
+        let close = home_close(ink, hidden);
         Some(
             stack![
                 card,
@@ -589,41 +578,7 @@ impl Profile {
             Session::SignedIn(Some(Ok(info))) => Some(info),
             _ => None,
         };
-        let avatar = ui::cover(covers, photo, PHOTO, PHOTO / 2.0);
-        let avatar: Element<'a, Message> = if signed_in {
-            let pencil = container(ui::icon(PENCIL, 14.0))
-                .center(32)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(theme::menu())),
-                    border: Border::default().rounded(theme::PILL),
-                    ..container::Style::default()
-                });
-            let picture = stack![
-                avatar,
-                container(pencil)
-                    .align_x(Alignment::End)
-                    .align_y(Alignment::End)
-                    .width(PHOTO)
-                    .height(PHOTO)
-            ];
-            let change = button(picture)
-                .padding(0)
-                .on_press(Message::ChangePicture)
-                .style(|_, status| button::Style {
-                    border: Border::default()
-                        .rounded(theme::PILL)
-                        .width(if status == button::Status::Hovered {
-                            2
-                        } else {
-                            0
-                        })
-                        .color(theme::accent_text()),
-                    ..button::Style::default()
-                });
-            crate::downloads::hint(change, "Change Profile Picture".to_owned())
-        } else {
-            avatar
-        };
+        let avatar = avatar(covers, photo, signed_in);
         let handle = match details {
             Some(info) => info.channel_handle.as_deref(),
             None if signed_in => None,
@@ -638,71 +593,71 @@ impl Profile {
         .align_x(Alignment::Center)
         .width(Length::Fill);
 
-        let account: Element<'a, Message> = if signed_in {
-            match details.and_then(|info| info.email.as_deref()) {
-                Some(email) => column![
-                    Space::new().height(28),
-                    settings::group(vec![
-                        container(
-                            row![
-                                text("Email").size(15).width(Length::Fill),
-                                text(email).size(15).color(theme::secondary()),
-                            ]
-                            .spacing(12)
-                        )
-                        .padding([14, 18])
-                        .into()
-                    ]),
-                ]
-                .into(),
-                None => Space::new().into(),
-            }
-        } else {
-            column![
-                Space::new().height(28),
-                settings::group(vec![row_button(
-                    text("Sign In to YouTube Music")
-                        .size(15)
-                        .color(theme::accent_text())
-                        .into(),
-                    Some(Message::SignIn),
-                )]),
-                container(settings::caption("Sign in to sync your library.")).padding([8, 18]),
-            ]
-            .into()
-        };
-        let sign_out: Option<Element<'a, Message>> = signed_in.then(|| {
-            let row: Element<'a, Message> = if self.asks_sign_out {
-                // The sentence wraps beside the buttons in a narrow window.
-                row![
-                    column![
-                        text("Sign out of this account?").size(15),
-                        text("Its library and downloads stay on this computer for when you sign back in.")
-                            .size(13)
-                            .color(theme::secondary()),
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    crate::playlist_edit::danger_button("Sign Out", Message::SignOut),
-                    ui::pill_button("Cancel", Message::Profile(Msg::AskSignOut(false))),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .padding([14, 18])
-                .into()
-            } else {
-                row_button(
-                    text("Sign Out").size(15).color(theme::readable(theme::CLOSE)).into(),
-                    Some(Message::Profile(Msg::AskSignOut(true))),
-                )
-            };
-            column![Space::new().height(24), settings::group(vec![row])].into()
-        });
+        let account = account(details, signed_in);
+        let sign_out = signed_in.then(|| self.sign_out());
+        let accounts = accounts(covers, profiles, signed_in, changing);
+        let recap_section = self.recap_section(track_history);
+        let badges = self.badges_section();
 
+        let synced = column![
+            Space::new().height(32),
+            ui::section_title("Sync"),
+            Space::new().height(12),
+            sync.card(),
+        ];
+        let diagnostics = column![
+            Space::new().height(24),
+            settings::group(vec![settings::diagnostics_row()]),
+        ];
+
+        column![header, account, Space::new().height(32), recap_section]
+            .push(badges)
+            .push(synced)
+            .push(accounts)
+            .push(sign_out)
+            .push(diagnostics)
+            .into()
+    }
+
+    /// The Sign Out row, or its confirmation.
+    fn sign_out<'a>(&self) -> Element<'a, Message> {
+        let row: Element<'a, Message> = if self.asks_sign_out {
+            // The sentence wraps beside the buttons in a narrow window.
+            row![
+                column![
+                    text("Sign out of this account?").size(15),
+                    text(
+                        "Its library and downloads stay on this computer for when you sign back in."
+                    )
+                    .size(13)
+                    .color(theme::secondary()),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                crate::playlist_edit::danger_button("Sign Out", Message::SignOut),
+                ui::pill_button("Cancel", Message::Profile(Msg::AskSignOut(false))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding([14, 18])
+            .into()
+        } else {
+            row_button(
+                text("Sign Out")
+                    .size(15)
+                    .color(theme::readable(theme::CLOSE))
+                    .into(),
+                Some(Message::Profile(Msg::AskSignOut(true))),
+            )
+        };
+        column![Space::new().height(24), settings::group(vec![row])].into()
+    }
+
+    /// Woof Recap: this month's and last month's recap rows.
+    fn recap_section<'a>(&self, track_history: bool) -> Column<'a, Message> {
         let tz = TimeZone::system();
         let now = Timestamp::now();
         let open = |interval| track_history.then_some(Message::Profile(Msg::Open(interval)));
-        let accounts = accounts(covers, profiles, signed_in, changing);
         let mut recaps = vec![recap_row(
             CALENDAR,
             "This Month's Recap".to_owned(),
@@ -728,7 +683,11 @@ impl Profile {
                 .padding([8, 18]),
             );
         }
+        recap_section
+    }
 
+    /// The badge grid with its Show All button.
+    fn badges_section(&self) -> Option<Column<'_, Message>> {
         let shown = if self.shows_all {
             &self.badges[..]
         } else {
@@ -751,7 +710,7 @@ impl Profile {
             row(tiles).spacing(BADGE_SPACING).into()
         });
         let unlocked = self.badges.iter().filter(|b| b.is_unlocked).count();
-        let badges = (!self.badges.is_empty()).then(|| {
+        (!self.badges.is_empty()).then(|| {
             let more = if self.shows_all {
                 "Show Fewer Badges".to_owned()
             } else {
@@ -779,26 +738,7 @@ impl Profile {
                 Space::new().height(12),
                 settings::caption("Badges come from what this account played on this computer."),
             ]
-        });
-
-        let synced = column![
-            Space::new().height(32),
-            ui::section_title("Sync"),
-            Space::new().height(12),
-            sync.card(),
-        ];
-        let diagnostics = column![
-            Space::new().height(24),
-            settings::group(vec![settings::diagnostics_row()]),
-        ];
-
-        column![header, account, Space::new().height(32), recap_section]
-            .push(badges)
-            .push(synced)
-            .push(accounts)
-            .push(sign_out)
-            .push(diagnostics)
-            .into()
+        })
     }
 
     /// The badge sheet or the story, over everything.
@@ -986,71 +926,14 @@ impl Story {
         let mut layers = stack![Space::new().width(Length::Fill).height(Length::Fill)];
         match (stats, slides.get(self.slide)) {
             (Some(stats), Some(&slide)) => {
-                let cover = self.artwork.as_ref();
-                let content = match slide {
-                    Slide::Intro => intro(page, &self.month),
-                    Slide::Time => time_slide(page, stats, self.partial),
-                    Slide::Artist => artist(page, stats, covers),
-                    Slide::Song => song(page, stats, cover),
-                    Slide::Badges => badges_slide(page, stats, &self.month),
-                    Slide::Summary => summary(page, stats, &self.month),
-                };
-                layers = layers
-                    .push(
-                        container(content)
-                            .padding(Padding {
-                                top: page.s(96.0),
-                                left: page.s(SIDE_PADDING),
-                                right: page.s(SIDE_PADDING),
-                                bottom: page.s(16.0),
-                            })
-                            .width(Length::Fill)
-                            .height(Length::Fill),
-                    )
-                    .push(
-                        mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-                            .on_move(|point| Message::Profile(Msg::Cursor(point)))
-                            .on_press(Message::Profile(Msg::Press)),
-                    );
-                if slide == Slide::Summary {
-                    layers = layers.push(
-                        container(self.summary_buttons(look))
-                            .padding([16.0, page.s(SIDE_PADDING)])
-                            .height(Length::Fill)
-                            .align_y(Alignment::End),
-                    );
-                }
+                layers = self.slide_layers(layers, page, stats, slide, covers);
             }
             _ if self.stats.is_none() => {
                 layers = layers.push(
                     container(text("Loading…").size(17).color(look.ink)).center(Length::Fill),
                 );
             }
-            _ => {
-                let (title, line) = if matches!(self.stats, Some(None)) {
-                    ("The recap didn’t open", "Close it and try again.")
-                } else if self.partial {
-                    ("Your history didn’t load", "Close it and try again.")
-                } else {
-                    ("Nothing to sniff yet", "Play some music and come back.")
-                };
-                let still = Page {
-                    time: ENTRANCE,
-                    ..page
-                };
-                layers = layers.push(
-                    container(
-                        column![
-                            standing_pup(page.s(220.0 * PUP_ASPECT), 1.0),
-                            still.title(title, 27.0, 1, 0.0),
-                            still.body(line.to_owned(), 0.0),
-                        ]
-                        .spacing(12)
-                        .align_x(Alignment::Center),
-                    )
-                    .center(Length::Fill),
-                );
-            }
+            _ => layers = layers.push(self.empty(page)),
         }
         layers = layers.push(self.chrome(slides.len(), look));
         let faded = (page.time / FADE).min(1.0);
@@ -1066,6 +949,78 @@ impl Story {
                 ..container::Style::default()
             })
             .into()
+    }
+
+    /// One slide of the story, with the tap area and, last, the summary buttons.
+    fn slide_layers<'a>(
+        &'a self,
+        mut layers: Stack<'a, Message>,
+        page: Page,
+        stats: &'a RecapStats,
+        slide: Slide,
+        covers: &'a ui::Covers,
+    ) -> Stack<'a, Message> {
+        let cover = self.artwork.as_ref();
+        let content = match slide {
+            Slide::Intro => intro(page, &self.month),
+            Slide::Time => time_slide(page, stats, self.partial),
+            Slide::Artist => artist(page, stats, covers),
+            Slide::Song => song(page, stats, cover),
+            Slide::Badges => badges_slide(page, stats, &self.month),
+            Slide::Summary => summary(page, stats, &self.month),
+        };
+        layers = layers
+            .push(
+                container(content)
+                    .padding(Padding {
+                        top: page.s(96.0),
+                        left: page.s(SIDE_PADDING),
+                        right: page.s(SIDE_PADDING),
+                        bottom: page.s(16.0),
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .push(
+                mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                    .on_move(|point| Message::Profile(Msg::Cursor(point)))
+                    .on_press(Message::Profile(Msg::Press)),
+            );
+        if slide == Slide::Summary {
+            layers = layers.push(
+                container(self.summary_buttons(page.look))
+                    .padding([16.0, page.s(SIDE_PADDING)])
+                    .height(Length::Fill)
+                    .align_y(Alignment::End),
+            );
+        }
+        layers
+    }
+
+    /// Loading failed or there is nothing to show yet.
+    fn empty<'a>(&self, page: Page) -> Element<'a, Message> {
+        let (title, line) = if matches!(self.stats, Some(None)) {
+            ("The recap didn’t open", "Close it and try again.")
+        } else if self.partial {
+            ("Your history didn’t load", "Close it and try again.")
+        } else {
+            ("Nothing to sniff yet", "Play some music and come back.")
+        };
+        let still = Page {
+            time: ENTRANCE,
+            ..page
+        };
+        container(
+            column![
+                standing_pup(page.s(220.0 * PUP_ASPECT), 1.0),
+                still.title(title, 27.0, 1, 0.0),
+                still.body(line.to_owned(), 0.0),
+            ]
+            .spacing(12)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into()
     }
 
     /// The slide bars, the title and the close button.
@@ -1766,11 +1721,6 @@ fn paper(
     rows: Vec<(&'static str, String)>,
     stats: &RecapStats,
 ) -> Element<'static, Message> {
-    const TURN: f32 = -1.5;
-    const TEXT: f32 = 17.0;
-    const VALUE: f32 = 20.0;
-    const STEP: f32 = 54.0;
-    const PADDING: Size = Size::new(22.0, 32.0);
     const BADGE: f32 = 40.0;
     const LIMIT: usize = 3;
     let room = woof_look::ROOM;
@@ -1783,36 +1733,7 @@ fn paper(
     let middle = Point::new(full.width / 2.0, full.height / 2.0);
     let alpha = page.rise(0.3);
 
-    let mut out = String::new();
-    let mut brush = stickers::Brush {
-        out: &mut out,
-        edge: None,
-    };
-    let place = format!(
-        "transform=\"translate({} {}) rotate({TURN}) scale({})\"",
-        middle.x, middle.y, page.scale
-    );
-    let [r, g, b, _] = PAPER.into_rgba8();
-    brush.group(&place, |brush| {
-        brush.bar(
-            [
-                -size.width / 2.0,
-                -size.height / 2.0,
-                size.width,
-                size.height,
-                26.0,
-            ],
-            u32::from_be_bytes([0, r, g, b]),
-        );
-    });
-    let sheet = svg(stickers::document(
-        [0.0, 0.0, full.width, full.height],
-        Some(1.0),
-        &out,
-    ))
-    .width(full.width)
-    .height(full.height)
-    .opacity(alpha);
+    let sheet = paper_sheet(page.scale, size, full, middle, alpha);
 
     let unlocked: Vec<_> = stats.badges.iter().filter(|b| b.is_unlocked).collect();
     let more = match unlocked.len() {
@@ -1841,8 +1762,61 @@ fn paper(
     });
     let stickers: Vec<Element<'static, Message>> = stickers.collect();
 
-    let words = share_card::paint(full.width, full.height, move |frame, _| {
-        turned(frame, middle, TURN, page.scale, |frame| {
+    let words = paper_words(page.scale, size, full, middle, alpha, rows, more, badges_y);
+    let layers = stickers
+        .into_iter()
+        .fold(stack![sheet, words], |layers, sticker| layers.push(sticker));
+    woof_look::overhang(layers, room)
+}
+
+/// The recap paper's sheet, leaning by `TURN`.
+fn paper_sheet(scale: f32, size: Size, full: Size, middle: Point, alpha: f32) -> svg::Svg<'static> {
+    let mut out = String::new();
+    let mut brush = stickers::Brush {
+        out: &mut out,
+        edge: None,
+    };
+    let place = format!(
+        "transform=\"translate({} {}) rotate({TURN}) scale({})\"",
+        middle.x, middle.y, scale
+    );
+    let [r, g, b, _] = PAPER.into_rgba8();
+    brush.group(&place, |brush| {
+        brush.bar(
+            [
+                -size.width / 2.0,
+                -size.height / 2.0,
+                size.width,
+                size.height,
+                26.0,
+            ],
+            u32::from_be_bytes([0, r, g, b]),
+        );
+    });
+    svg(stickers::document(
+        [0.0, 0.0, full.width, full.height],
+        Some(1.0),
+        &out,
+    ))
+    .width(full.width)
+    .height(full.height)
+    .opacity(alpha)
+}
+
+/// The recap paper's rows: a label on the left, its value on the right.
+#[allow(clippy::too_many_arguments)]
+fn paper_words(
+    scale: f32,
+    size: Size,
+    full: Size,
+    middle: Point,
+    alpha: f32,
+    rows: Vec<(&'static str, String)>,
+    more: String,
+    badges_y: f32,
+) -> Element<'static, Message> {
+    share_card::paint(full.width, full.height, move |frame, _| {
+        turned(frame, middle, TURN, scale, |frame| {
             let (left, right) = (
                 -size.width / 2.0 + PADDING.width,
                 size.width / 2.0 - PADDING.width,
@@ -1882,11 +1856,7 @@ fn paper(
             write("Badges".to_owned(), left, badges_y, false);
             write(more.clone(), right, badges_y, true);
         });
-    });
-    let layers = stickers
-        .into_iter()
-        .fold(stack![sheet, words], |layers, sticker| layers.push(sticker));
-    woof_look::overhang(layers, room)
+    })
 }
 
 // MARK: - Share
@@ -1900,9 +1870,7 @@ fn share_card<'a>(
 ) -> Element<'a, Message> {
     const PADDING: f32 = 30.0;
     const PUP: f32 = 124.0;
-    const PUP_ROOM: f32 = 110.0;
     const BADGE: f32 = 56.0;
-    const LIMIT: usize = 3;
     let woof_look::Look { ground, ink, .. } = woof_look::LIGHT;
     let page = Page {
         scale: 1.0,
@@ -1934,6 +1902,38 @@ fn share_card<'a>(
             0.0
         ),
     ];
+    card = share_tops(card, page, stats, cover, width);
+    let shelf = share_shelf(page, stats, BADGE);
+    let pup_height = PUP / PUP_ASPECT;
+    container(stack![
+        container(card)
+            .padding(PADDING)
+            .width(SHARE_SIZE.width)
+            .height(SHARE_SIZE.height),
+        pin(standing_pup(PUP, 1.0))
+            .x(SHARE_SIZE.width - PUP - 8.0)
+            .y(SHARE_SIZE.height - pup_height - 8.0),
+        pin(shelf).x(20.0).y(SHARE_SIZE.height - BADGE - 20.0),
+    ])
+    .width(SHARE_SIZE.width)
+    .height(SHARE_SIZE.height)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(ground)),
+        text_color: Some(ink),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// The share card's top song with its cover, and its top artist.
+fn share_tops<'a>(
+    mut card: Column<'a, Message>,
+    page: Page,
+    stats: &'a RecapStats,
+    cover: Option<&'a Artwork>,
+    width: f32,
+) -> Column<'a, Message> {
+    const PUP_ROOM: f32 = 110.0;
     if let Some(song) = &stats.top_song {
         const COVER: f32 = 104.0;
         const GAP: f32 = 14.0;
@@ -1959,6 +1959,12 @@ fn share_card<'a>(
             .push(page.title_in(&artist.name, 22.0, 1, width - PUP_ROOM, 0.0))
             .push(text("My top artist").size(16));
     }
+    card
+}
+
+/// The share card's badges: the new ones, or else all unlocked, and how many more.
+fn share_shelf<'a>(page: Page, stats: &'a RecapStats, size: f32) -> Row<'a, Message> {
+    const LIMIT: usize = 3;
     let unlocked: Vec<_> = stats.badges.iter().filter(|b| b.is_unlocked).collect();
     let badges = match &stats.new_badges[..] {
         [] => unlocked,
@@ -1967,32 +1973,14 @@ fn share_card<'a>(
     let mut shelf = row(badges
         .iter()
         .take(LIMIT)
-        .map(|badge| page.sticker(art(badge.kind), BADGE, 0.0, 0.0)))
+        .map(|badge| page.sticker(art(badge.kind), size, 0.0, 0.0)))
     .spacing(2)
     .align_y(Alignment::Center);
     if badges.len() > LIMIT {
         let more = format!("+{}", badges.len() - LIMIT);
         shelf = shelf.push(text(more).size(20).font(theme::BRICOLAGE));
     }
-    let pup_height = PUP / PUP_ASPECT;
-    container(stack![
-        container(card)
-            .padding(PADDING)
-            .width(SHARE_SIZE.width)
-            .height(SHARE_SIZE.height),
-        pin(standing_pup(PUP, 1.0))
-            .x(SHARE_SIZE.width - PUP - 8.0)
-            .y(SHARE_SIZE.height - pup_height - 8.0),
-        pin(shelf).x(20.0).y(SHARE_SIZE.height - BADGE - 20.0),
-    ])
-    .width(SHARE_SIZE.width)
-    .height(SHARE_SIZE.height)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(ground)),
-        text_color: Some(ink),
-        ..container::Style::default()
-    })
-    .into()
+    shelf
 }
 
 // MARK: - Badges
@@ -2096,30 +2084,56 @@ fn accounts<'a>(
     let mut rows: Vec<Element<'a, Message>> = profiles
         .profiles
         .iter()
-        .map(|profile| {
-            let is_current = Some(profile.id.as_str()) == current;
-            let mark: Element<'a, Message> = if is_current {
-                ui::icon(crate::song_menu::icons::CHECK, 16.0).into()
-            } else {
-                Space::new().into()
-            };
-            row_button(
-                row![
-                    ui::cover(covers, profile.thumbnail_url.as_deref(), 32.0, 16.0),
-                    text(profile.name.as_str()).size(15).width(Length::Fill),
-                    mark,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .into(),
-                (!is_current && !changing).then(|| Message::SwitchProfile(profile.id.clone())),
-            )
-        })
+        .map(|profile| account_row(covers, profile, current, changing))
         .collect();
     // Another account's session can't be saved over this one until this one is saved.
     let can_add =
         !changing && current.is_some_and(|id| profiles.profiles.iter().any(|p| p.id == id));
-    rows.push(row_button(
+    rows.push(add_account_row(can_add));
+    column![
+        Space::new().height(32),
+        ui::section_title("Accounts"),
+        Space::new().height(12),
+        settings::group(rows),
+        container(settings::caption(if changing {
+            "Accounts can't change while songs are downloading."
+        } else {
+            "Each account keeps its own library and downloads on this computer."
+        }))
+        .padding([8, 18]),
+    ]
+    .into()
+}
+
+/// A saved account, with a check on the one signed in now.
+fn account_row<'a>(
+    covers: &'a ui::Covers,
+    profile: &'a SavedProfile,
+    current: Option<&str>,
+    changing: bool,
+) -> Element<'a, Message> {
+    let is_current = Some(profile.id.as_str()) == current;
+    let mark: Element<'a, Message> = if is_current {
+        ui::icon(crate::song_menu::icons::CHECK, 16.0).into()
+    } else {
+        Space::new().into()
+    };
+    row_button(
+        row![
+            ui::cover(covers, profile.thumbnail_url.as_deref(), 32.0, 16.0),
+            text(profile.name.as_str()).size(15).width(Length::Fill),
+            mark,
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into(),
+        (!is_current && !changing).then(|| Message::SwitchProfile(profile.id.clone())),
+    )
+}
+
+/// Add Account, dimmed while it can't add one.
+fn add_account_row<'a>(can_add: bool) -> Element<'a, Message> {
+    row_button(
         row![
             ui::icon(crate::song_menu::icons::PERSON_PLUS, 16.0).opacity(if can_add {
                 1.0_f32
@@ -2136,20 +2150,7 @@ fn accounts<'a>(
         .align_y(Alignment::Center)
         .into(),
         can_add.then_some(Message::AddAccount),
-    ));
-    column![
-        Space::new().height(32),
-        ui::section_title("Accounts"),
-        Space::new().height(12),
-        settings::group(rows),
-        container(settings::caption(if changing {
-            "Accounts can't change while songs are downloading."
-        } else {
-            "Each account keeps its own library and downloads on this computer."
-        }))
-        .padding([8, 18]),
-    ]
-    .into()
+    )
 }
 
 fn row_button<'a>(label: Element<'a, Message>, message: Option<Message>) -> Element<'a, Message> {
@@ -2280,6 +2281,115 @@ fn tick_wav() -> Vec<u8> {
         wav.extend(sample.to_le_bytes());
     }
     wav
+}
+
+/// The profile photo; signed in, a button with a pencil that changes it.
+fn avatar<'a>(
+    covers: &'a ui::Covers,
+    photo: Option<&'a str>,
+    signed_in: bool,
+) -> Element<'a, Message> {
+    let avatar = ui::cover(covers, photo, PHOTO, PHOTO / 2.0);
+    if signed_in {
+        let pencil = container(ui::icon(PENCIL, 14.0))
+            .center(32)
+            .style(|_| container::Style {
+                background: Some(Background::Color(theme::menu())),
+                border: Border::default().rounded(theme::PILL),
+                ..container::Style::default()
+            });
+        let picture = stack![
+            avatar,
+            container(pencil)
+                .align_x(Alignment::End)
+                .align_y(Alignment::End)
+                .width(PHOTO)
+                .height(PHOTO)
+        ];
+        let change = button(picture)
+            .padding(0)
+            .on_press(Message::ChangePicture)
+            .style(|_, status| button::Style {
+                border: Border::default()
+                    .rounded(theme::PILL)
+                    .width(if status == button::Status::Hovered {
+                        2
+                    } else {
+                        0
+                    })
+                    .color(theme::accent_text()),
+                ..button::Style::default()
+            });
+        crate::downloads::hint(change, "Change Profile Picture".to_owned())
+    } else {
+        avatar
+    }
+}
+
+/// The account's email, or the Sign In row when signed out.
+fn account<'a>(details: Option<&'a AccountInfo>, signed_in: bool) -> Element<'a, Message> {
+    if signed_in {
+        match details.and_then(|info| info.email.as_deref()) {
+            Some(email) => column![
+                Space::new().height(28),
+                settings::group(vec![
+                    container(
+                        row![
+                            text("Email").size(15).width(Length::Fill),
+                            text(email).size(15).color(theme::secondary()),
+                        ]
+                        .spacing(12)
+                    )
+                    .padding([14, 18])
+                    .into()
+                ]),
+            ]
+            .into(),
+            None => Space::new().into(),
+        }
+    } else {
+        column![
+            Space::new().height(28),
+            settings::group(vec![row_button(
+                text("Sign In to YouTube Music")
+                    .size(15)
+                    .color(theme::accent_text())
+                    .into(),
+                Some(Message::SignIn),
+            )]),
+            container(settings::caption("Sign in to sync your library.")).padding([8, 18]),
+        ]
+        .into()
+    }
+}
+
+/// The pup on the Home recap card; only its top part fits, so it looks out over the card's edge.
+fn home_pup<'a>() -> Element<'a, Message> {
+    let place = Rectangle::new(
+        Point::new(6.0, 6.0),
+        Size::new(HOME_PUP_WIDTH, HOME_PUP_WIDTH / PUP_ASPECT),
+    );
+    let shown = Rectangle::new(
+        Point::ORIGIN,
+        Size::new(HOME_PUP_WIDTH + 12.0, HOME_CARD_HEIGHT),
+    );
+    frame::frame(shown, place, standing_pup(HOME_PUP_WIDTH, 1.0))
+}
+
+/// The ✕ that hides the Home recap card for this month.
+fn home_close<'a>(ink: Color, hidden: SettingsStore) -> button::Button<'a, Message> {
+    button(
+        container(ui::icon(CLOSE, 14.0).style(move |_, _| svg::Style { color: Some(ink) }))
+            .center(44),
+    )
+    .padding(0)
+    .on_press(Message::Settings(settings::Message::Change(hidden)))
+    .style(move |_, status| button::Style {
+        background: (status == button::Status::Hovered)
+            .then_some(Background::Color(Color { a: 0.12, ..ink })),
+        border: Border::default().rounded(theme::PILL),
+        ..button::Style::default()
+    })
 }
 
 #[cfg(test)]
