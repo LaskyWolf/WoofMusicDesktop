@@ -104,6 +104,9 @@ fn listen(name: &str) -> impl Stream<Item = Message> + use<> {
 
 /// Brings the window forward for a link opened elsewhere.
 pub fn show(token: Option<String>) -> Task<Message> {
+    // Only Wayland needs the token.
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
     window::latest().and_then(move |id| {
         let shown = Task::batch([window::minimize(id, false), window::gain_focus(id)]);
         #[cfg(target_os = "linux")]
