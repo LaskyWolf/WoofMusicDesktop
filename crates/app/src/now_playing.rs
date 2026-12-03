@@ -11,6 +11,7 @@ use iced::widget::{
     text,
 };
 use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians};
+use trop::audio::lyrics::lyrics_service::{LyricLine, LyricWord};
 use trop::networking::models::yt_item::SongItem;
 use trop::settings::settings_store::{
     LyricsAlignment, PlayerBackgroundStyle, PlayerStyle, SettingsStore,
@@ -254,41 +255,17 @@ fn lyric_lines(pane: LyricsPane<'_>) -> Element<'_, Message> {
 
 fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
     let time = pane.time + pane.prefs.lyrics_offset_seconds;
-    let lyrics = match pane.lyrics {
-        Load::Loading => return note(note_text("Looking for lyrics…")),
-        Load::Failed(_) => {
-            return note(
-                column![
-                    note_text("Lyrics didn't load"),
-                    ui::pill_button("Try again", Message::RetryLyrics),
-                ]
-                .spacing(16)
-                .into(),
-            );
-        }
-        Load::Loaded(lyrics) if lyrics.lines.is_empty() => {
-            return note(note_text("No lyrics for this song"));
-        }
-        Load::Loaded(lyrics) => lyrics,
+    let lyrics = match loaded_lines(pane.lyrics) {
+        Ok(lyrics) => lyrics,
+        Err(note) => return note,
     };
     // Swift `LyricsView` hides the provider caption in karaoke.
     let karaoke = pane.extras.karaoke && lyrics.has_words();
-    let credit =
-        lyrics
-            .provider
-            .as_deref()
-            .filter(|_| !karaoke)
-            .map(|provider| -> Element<'_, Message> {
-                container(
-                    text(format!("Lyrics from {provider}"))
-                        .size(12)
-                        .color(theme::secondary()),
-                )
-                .padding([8, 12])
-                .width(Length::Fill)
-                .align_x(aligned(pane.prefs.lyrics_alignment))
-                .into()
-            });
+    let credit = lyrics
+        .provider
+        .as_deref()
+        .filter(|_| !karaoke)
+        .map(|provider| provider_credit(provider, pane.prefs.lyrics_alignment));
     let hidden = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
     let style = LineStyle {
         alignment: pane.prefs.lyrics_alignment,
@@ -339,6 +316,44 @@ fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
     if !free {
         return list.into();
     }
+    iced::widget::stack![Element::from(list), resync_button()].into()
+}
+
+/// The lyrics with lines to show, or the note that stands in for them:
+/// still loading, failed (with a retry), or none for this song.
+fn loaded_lines(lyrics: &Load<Arc<Lyrics>>) -> Result<&Lyrics, Element<'_, Message>> {
+    match lyrics {
+        Load::Loading => Err(note(note_text("Looking for lyrics…"))),
+        Load::Failed(_) => Err(note(
+            column![
+                note_text("Lyrics didn't load"),
+                ui::pill_button("Try again", Message::RetryLyrics),
+            ]
+            .spacing(16)
+            .into(),
+        )),
+        Load::Loaded(lyrics) if lyrics.lines.is_empty() => {
+            Err(note(note_text("No lyrics for this song")))
+        }
+        Load::Loaded(lyrics) => Ok(lyrics),
+    }
+}
+
+/// The "Lyrics from …" caption above the lines.
+fn provider_credit(provider: &str, alignment: LyricsAlignment) -> Element<'_, Message> {
+    container(
+        text(format!("Lyrics from {provider}"))
+            .size(12)
+            .color(theme::secondary()),
+    )
+    .padding([8, 12])
+    .width(Length::Fill)
+    .align_x(aligned(alignment))
+    .into()
+}
+
+/// The "Re-sync" pill at the bottom, shown while the lines scroll freely.
+fn resync_button<'a>() -> Element<'a, Message> {
     let back = button(
         row![
             ui::icon(crate::settings::icons::SYNC, 16.0),
@@ -362,11 +377,11 @@ fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
         text_color: Color::WHITE,
         ..button::Style::default()
     });
-    let back = container(back)
+    container(back)
         .padding(16)
         .center_x(Length::Fill)
-        .align_bottom(Length::Fill);
-    iced::widget::stack![Element::from(list), back].into()
+        .align_bottom(Length::Fill)
+        .into()
 }
 
 /// Swift `LyricsView`'s karaoke cascade, `t` s after karaoke came on: how
@@ -412,12 +427,7 @@ fn lyric_line(
     style: LineStyle,
     shown: f32,
 ) -> Element<'_, Message> {
-    let (alpha, scale) = match distance {
-        0 => (1.0, 1.0),
-        1 => (0.7, 0.97),
-        2 => (0.55, 0.94),
-        _ => (0.4, 0.94),
-    };
+    let (alpha, scale) = distance_look(distance);
     let size = style.size * scale;
     let white = |a: f32| Color {
         a: a * shown,
@@ -431,15 +441,7 @@ fn lyric_line(
         .filter(|_| style.karaoke && distance == 0);
     let main: Element<'_, Message> = match words {
         Some(words) => {
-            let spans: Vec<text::Span<'_, (), iced::Font>> = words
-                .iter()
-                .flat_map(|word| {
-                    // Swift: a last word with no end tag fills over 0.5 s.
-                    let end = word.end_time.unwrap_or(word.start_time + 0.5);
-                    let progress =
-                        (style.time - word.start_time) / (end - word.start_time).max(0.01);
-                    fill_pieces(&word.text, progress)
-                })
+            let spans: Vec<text::Span<'_, (), iced::Font>> = sung_pieces(words, style.time)
                 .map(|(piece, a)| text::Span::new(piece).color(white(a)))
                 .collect();
             rich_text(spans)
@@ -469,36 +471,25 @@ fn lyric_line(
                 .align_x(align),
         );
     }
-    // The bar ends slightly before the vocals resume, like Metrolist's -650 ms.
-    let gap = lyrics
-        .gaps
-        .iter()
-        .rfind(|gap| gap.after_index == index)
-        .filter(|gap| style.intervals && (gap.start..=gap.end - 0.65).contains(&style.time));
-    if let Some(gap) = gap {
-        let progress = ((style.time - gap.start) / (gap.end - 0.65 - gap.start)) as f32;
-        body = body.push(
-            container(
-                progress_bar(0.0..=1.0, progress)
-                    .length(120)
-                    .girth(4)
-                    .style(|_| progress_bar::Style {
-                        background: Background::Color(Color {
-                            a: 0.2,
-                            ..Color::WHITE
-                        }),
-                        bar: Background::Color(Color::WHITE),
-                        border: Border::default().rounded(2),
-                    }),
-            )
-            .padding([14, 0]),
-        );
+    if let Some(bar) = interval_bar(lyrics, index, style) {
+        body = body.push(bar);
     }
+    clickable_line(body.into(), line, index, style.size)
+}
+
+/// The drawn line as a button: a timed one seeks to its start on click, and a
+/// right click opens its menu.
+fn clickable_line<'a>(
+    body: Element<'a, Message>,
+    line: &LyricLine,
+    index: usize,
+    size: f32,
+) -> Element<'a, Message> {
     let timed = line.start_time.is_some();
     let menu = Message::Pages(collections::Msg::Line(Some(index), line.text.clone()));
     let line = button(body)
         .width(Length::Fill)
-        .padding([(style.size * 0.24).round(), 12.0])
+        .padding([(size * 0.24).round(), 12.0])
         .on_press_maybe(line.start_time.map(Message::SeekTo))
         .style(move |_, status| button::Style {
             background: (timed && status == button::Status::Hovered)
@@ -507,6 +498,59 @@ fn lyric_line(
             ..button::Style::default()
         });
     mouse_area(line).on_right_press(menu).into()
+}
+
+/// The opacity and scale of a line `distance` lines from the current one.
+fn distance_look(distance: usize) -> (f32, f32) {
+    match distance {
+        0 => (1.0, 1.0),
+        1 => (0.7, 0.97),
+        2 => (0.55, 0.94),
+        _ => (0.4, 0.94),
+    }
+}
+
+/// Each word's pieces with how lit they are at `time`.
+fn sung_pieces(words: &[LyricWord], time: f64) -> impl Iterator<Item = (&str, f32)> {
+    words.iter().flat_map(move |word| {
+        // Swift: a last word with no end tag fills over 0.5 s.
+        let end = word.end_time.unwrap_or(word.start_time + 0.5);
+        let progress = (time - word.start_time) / (end - word.start_time).max(0.01);
+        fill_pieces(&word.text, progress)
+    })
+}
+
+/// How far the instrumental break after line `index` has gone, as a bar,
+/// while it lasts. The bar ends slightly before the vocals resume, like
+/// Metrolist's -650 ms.
+fn interval_bar<'a>(
+    lyrics: &Lyrics,
+    index: usize,
+    style: LineStyle,
+) -> Option<Element<'a, Message>> {
+    let gap = lyrics
+        .gaps
+        .iter()
+        .rfind(|gap| gap.after_index == index)
+        .filter(|gap| style.intervals && (gap.start..=gap.end - 0.65).contains(&style.time))?;
+    let progress = ((style.time - gap.start) / (gap.end - 0.65 - gap.start)) as f32;
+    Some(
+        container(
+            progress_bar(0.0..=1.0, progress)
+                .length(120)
+                .girth(4)
+                .style(|_| progress_bar::Style {
+                    background: Background::Color(Color {
+                        a: 0.2,
+                        ..Color::WHITE
+                    }),
+                    bar: Background::Color(Color::WHITE),
+                    border: Border::default().rounded(2),
+                }),
+        )
+        .padding([14, 0])
+        .into(),
+    )
 }
 
 /// Swift `KaraokeRenderer` fills a word left to right with a clip; a span

@@ -70,48 +70,13 @@ impl CommentsParser {
 
         for action in collect_actions(json) {
             if let Some(thread) = as_dict(action.get("commentThreadRenderer")) {
-                let view_model = view_model(thread);
-                let comment_id = view_model.and_then(|vm| as_string(vm.get("commentId")));
-                let entity = comment_id.and_then(|id| entities.comments.get(id).copied());
-                let Some(mut item) = make_comment(entity, view_model, &entities, true) else {
-                    continue;
-                };
-
-                let reply_continuation = dictionary(thread, &["replies", "commentRepliesRenderer"])
-                    .and_then(|replies| as_dict_list(replies.get("contents")))
-                    .and_then(|contents| contents.into_iter().find_map(continuation_token_dict));
-
-                let pinned = view_model.and_then(|vm| as_string(vm.get("pinnedText")));
-                item.is_pinned = pinned.is_some_and(|text| !text.is_empty());
-                item.pinned_text = pinned.map(str::to_owned);
-                let toolbar = entity.and_then(|e| as_dict(e.get("toolbar")));
-                let reply_count = toolbar.and_then(|t| t.get("replyCount"));
-                item.reply_count = parse_compact_number(reply_count);
-                item.reply_count_text = string_value(reply_count).unwrap_or_default();
-                item.reply_continuation = reply_continuation;
-                page.items.push(item);
+                if let Some(item) = thread_comment(thread, &entities) {
+                    page.items.push(item);
+                }
             } else if let Some(token) = continuation_token_dict(action) {
                 page.next_page_token = Some(token);
             } else if let Some(header) = as_dict(action.get("commentsHeaderRenderer")) {
-                page.total_count_text = extract_count_text(header).or(page.total_count_text);
-                page.create_comment_params =
-                    simplebox_create_params(header).or(page.create_comment_params);
-                if let Some(sub_items) =
-                    dictionary(header, &["sortMenu", "sortFilterSubMenuRenderer"])
-                        .and_then(|menu| as_dict_list(menu.get("subMenuItems")))
-                {
-                    if let Some(top) = sub_items
-                        .first()
-                        .and_then(|i| continuation_command_token(i))
-                    {
-                        page.sort_tokens.insert(CommentSort::Top, top);
-                    }
-                    if let Some(newest) =
-                        sub_items.get(1).and_then(|i| continuation_command_token(i))
-                    {
-                        page.sort_tokens.insert(CommentSort::Newest, newest);
-                    }
-                }
+                apply_header(&mut page, header);
             }
         }
         page
@@ -119,67 +84,36 @@ impl CommentsParser {
 
     pub fn parse_replies_page(json: &JsonDict) -> CommentRepliesPage {
         let entities = build_entities(json);
-        let mut items: Vec<CommentItem> = Vec::new();
-        let mut seen = HashSet::new();
-        let mut next_page_token = None;
-
-        let mut push = |view_model: Option<&JsonDict>, items: &mut Vec<CommentItem>| {
-            let Some(id) = view_model.and_then(|vm| as_string(vm.get("commentId"))) else {
-                return;
-            };
-            if seen.contains(id) {
-                return;
-            }
-            let entity = entities.comments.get(id).copied();
-            let Some(mut reply) = make_comment(entity, view_model, &entities, false) else {
-                return;
-            };
-            reply.reply_count = 0;
-            reply.reply_count_text = String::new();
-            reply.reply_continuation = None;
-            seen.insert(id.to_owned());
-            items.push(reply);
+        let mut replies = Replies {
+            entities: &entities,
+            items: Vec::new(),
+            seen: HashSet::new(),
         };
+        let mut next_page_token = None;
 
         for action in collect_actions(json) {
             if action.get("commentViewModel").is_some() {
-                push(view_model(action), &mut items);
+                replies.push(view_model(action));
             } else if let Some(thread) = as_dict(action.get("commentThreadRenderer")) {
-                push(view_model(thread), &mut items);
+                replies.push(view_model(thread));
             } else if let Some(token) = continuation_token_dict(action) {
                 next_page_token = Some(token);
             }
         }
 
-        if items.is_empty() {
-            for entity in entities.comments.values() {
-                let props = as_dict(entity.get("properties"));
-                let level = props
-                    .and_then(|p| p.get("replyLevel"))
-                    .and_then(|level| {
-                        level
-                            .as_i64()
-                            .or_else(|| string_value(Some(level))?.parse().ok())
-                    })
-                    .unwrap_or(0);
-                let Some(id) = props.and_then(|p| as_string(p.get("commentId"))) else {
-                    continue;
-                };
-                if level < 1 {
-                    continue;
-                }
+        if replies.items.is_empty() {
+            for id in reply_entity_ids(&entities) {
                 let mut stub = JsonDict::new();
                 stub.insert("commentId".into(), id.into());
-                push(Some(&stub), &mut items);
+                replies.push(Some(&stub));
             }
         }
 
         CommentRepliesPage {
-            items,
+            items: replies.items,
             next_page_token,
         }
     }
-
     pub fn plain_text(runs: &[CommentTextRun]) -> String {
         runs.iter()
             .map(|run| match run {
@@ -191,6 +125,103 @@ impl CommentsParser {
     }
 }
 
+// MARK: - Page parts
+
+/// One top-level comment of a `commentThreadRenderer`, with its pin, reply
+/// count and the token that loads its replies.
+fn thread_comment(thread: &JsonDict, entities: &Entities) -> Option<CommentItem> {
+    let view_model = view_model(thread);
+    let comment_id = view_model.and_then(|vm| as_string(vm.get("commentId")));
+    let entity = comment_id.and_then(|id| entities.comments.get(id).copied());
+    let mut item = make_comment(entity, view_model, entities, true)?;
+
+    let reply_continuation = dictionary(thread, &["replies", "commentRepliesRenderer"])
+        .and_then(|replies| as_dict_list(replies.get("contents")))
+        .and_then(|contents| contents.into_iter().find_map(continuation_token_dict));
+
+    let pinned = view_model.and_then(|vm| as_string(vm.get("pinnedText")));
+    item.is_pinned = pinned.is_some_and(|text| !text.is_empty());
+    item.pinned_text = pinned.map(str::to_owned);
+    let toolbar = entity.and_then(|e| as_dict(e.get("toolbar")));
+    let reply_count = toolbar.and_then(|t| t.get("replyCount"));
+    item.reply_count = parse_compact_number(reply_count);
+    item.reply_count_text = string_value(reply_count).unwrap_or_default();
+    item.reply_continuation = reply_continuation;
+    Some(item)
+}
+
+/// Reads the comments header: total count, the params to post a comment and
+/// the Top / Newest sort tokens.
+fn apply_header(page: &mut CommentsPage, header: &JsonDict) {
+    page.total_count_text = extract_count_text(header).or(page.total_count_text.take());
+    page.create_comment_params =
+        simplebox_create_params(header).or(page.create_comment_params.take());
+    let Some(sub_items) = dictionary(header, &["sortMenu", "sortFilterSubMenuRenderer"])
+        .and_then(|menu| as_dict_list(menu.get("subMenuItems")))
+    else {
+        return;
+    };
+    for (index, sort) in [CommentSort::Top, CommentSort::Newest]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(token) = sub_items
+            .get(index)
+            .and_then(|i| continuation_command_token(i))
+        {
+            page.sort_tokens.insert(sort, token);
+        }
+    }
+}
+
+/// Replies collected so far, each comment once.
+struct Replies<'a> {
+    entities: &'a Entities<'a>,
+    items: Vec<CommentItem>,
+    seen: HashSet<String>,
+}
+
+impl Replies<'_> {
+    /// Adds the reply `view_model` names, unless it is already there.
+    fn push(&mut self, view_model: Option<&JsonDict>) {
+        let Some(id) = view_model.and_then(|vm| as_string(vm.get("commentId"))) else {
+            return;
+        };
+        if self.seen.contains(id) {
+            return;
+        }
+        let entity = self.entities.comments.get(id).copied();
+        let Some(mut reply) = make_comment(entity, view_model, self.entities, false) else {
+            return;
+        };
+        reply.reply_count = 0;
+        reply.reply_count_text = String::new();
+        reply.reply_continuation = None;
+        self.seen.insert(id.to_owned());
+        self.items.push(reply);
+    }
+}
+
+/// Ids of the comment entities that are replies (`replyLevel` 1 or more).
+fn reply_entity_ids<'a>(entities: &Entities<'a>) -> Vec<&'a str> {
+    entities
+        .comments
+        .values()
+        .filter_map(|entity| {
+            let props = as_dict(entity.get("properties"));
+            let level = props
+                .and_then(|p| p.get("replyLevel"))
+                .and_then(|level| {
+                    level
+                        .as_i64()
+                        .or_else(|| string_value(Some(level))?.parse().ok())
+                })
+                .unwrap_or(0);
+            let id = props.and_then(|p| as_string(p.get("commentId")))?;
+            (level >= 1).then_some(id)
+        })
+        .collect()
+}
 // MARK: - Entities
 
 fn build_entities(json: &JsonDict) -> Entities<'_> {
@@ -494,23 +525,13 @@ fn to_runs(content: &JsonDict) -> Vec<CommentTextRun> {
         };
     }
 
-    let mut sorted: Vec<(i64, i64, &JsonDict)> = commands
-        .into_iter()
-        .filter_map(|command| {
-            let start = command.get("startIndex")?.as_i64()?;
-            let length = command.get("length")?.as_i64()?;
-            Some((start, length, command))
-        })
-        .collect();
-    sorted.sort_by_key(|(start, _, _)| *start);
-
     // Indexes count UTF-16 units, as in JavaScript.
     let utf16: Vec<u16> = text.encode_utf16().collect();
     let count = utf16.len() as i64;
     let mut runs = Vec::new();
     let mut cursor = 0_i64;
-    for (start, length, command) in sorted {
-        if start < cursor || start > count || length < 0 || length > count - start {
+    for (start, length, command) in sorted_commands(commands) {
+        if !command_fits(start, length, cursor, count) {
             continue;
         }
         if start > cursor {
@@ -531,6 +552,25 @@ fn to_runs(content: &JsonDict) -> Vec<CommentTextRun> {
     }
     runs.retain(|run| !matches!(run, CommentTextRun::Text(text) if text.is_empty()));
     runs
+}
+
+/// A command run lies inside the text and after the runs already read.
+fn command_fits(start: i64, length: i64, cursor: i64, count: i64) -> bool {
+    start >= cursor && start <= count && length >= 0 && length <= count - start
+}
+
+/// Command runs with a start and a length, as (start, length, command), by start.
+fn sorted_commands(commands: Vec<&JsonDict>) -> Vec<(i64, i64, &JsonDict)> {
+    let mut sorted: Vec<(i64, i64, &JsonDict)> = commands
+        .into_iter()
+        .filter_map(|command| {
+            let start = command.get("startIndex")?.as_i64()?;
+            let length = command.get("length")?.as_i64()?;
+            Some((start, length, command))
+        })
+        .collect();
+    sorted.sort_by_key(|(start, _, _)| *start);
+    sorted
 }
 
 fn run_from_command(text: String, command: Option<&JsonDict>) -> CommentTextRun {

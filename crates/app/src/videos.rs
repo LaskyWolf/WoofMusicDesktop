@@ -14,6 +14,7 @@ use trop::networking::models::yt_item::SongItem;
 use trop::settings::settings_store::PlayerStyle;
 use trop::utilities::connectivity::Connectivity;
 
+use crate::services::Services;
 use crate::{App, Message, bleed, theme};
 
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
@@ -67,6 +68,56 @@ pub enum Msg {
     Lag(String, Option<Option<f64>>),
 }
 
+impl Videos {
+    /// The search for the song's other version, unless it was looked up
+    /// moments ago or there is nothing to find.
+    fn look_up(&mut self, song: &SongItem, services: &Arc<Services>) -> Option<Task<Message>> {
+        let last = self.looked_up.as_ref();
+        if last.is_some_and(|(id, at)| *id == song.video_id && at.elapsed() < RETRY_AFTER) {
+            return None;
+        }
+        let wanted = self.songs.to_find(song)?;
+        self.looked_up = Some((song.video_id.clone(), Instant::now()));
+        let find = services.clone().find_video(wanted);
+        Some(Task::perform(find, |found| {
+            Message::Video(Msg::Found(found.map(Box::new)))
+        }))
+    }
+
+    /// Puts the wanted video on screen and loads its stream, or drops the
+    /// shown one when none is wanted. A video already shown stays as is.
+    fn show(
+        &mut self,
+        wanted: Option<&SongItem>,
+        is_cropped: bool,
+        services: &Arc<Services>,
+    ) -> Option<Task<Message>> {
+        let Some(song) = wanted else {
+            self.shown = None;
+            return None;
+        };
+        if let Some(shown) = &self.shown
+            && shown.video_id == song.video_id
+            && shown.is_cropped == is_cropped
+        {
+            return None;
+        }
+        let id = song.video_id.clone();
+        self.shown = Some(Shown {
+            video_id: id.clone(),
+            is_cropped,
+            picture: None,
+            has_failed: false,
+            since: None,
+            followed: None,
+        });
+        let load = services.clone().video_stream(id.clone(), is_cropped);
+        Some(Task::perform(load, move |stream| {
+            Message::Video(Msg::Stream(id.clone(), is_cropped, stream))
+        }))
+    }
+}
+
 /// Dev aid: WOOF_VIDEO=1 shows the video once it's found, and
 /// WOOF_VIDEO=error one that doesn't load.
 fn dev_video() -> Option<String> {
@@ -99,100 +150,118 @@ impl App {
 
     pub(crate) fn update_videos(&mut self, msg: Msg) -> Task<Message> {
         match msg {
-            Msg::Found(found) => {
-                match found {
-                    Ok(found) => self.videos.songs.add(*found),
-                    Err(error) => log::warn!("The search for a song's video failed: {error}"),
-                }
-                if dev_video().is_some() && self.video_choice().is_some() && !self.plays_video() {
-                    return self.update_videos(Msg::Toggle);
-                }
-                Task::none()
-            }
+            Msg::Found(found) => self.video_found(found),
             Msg::Stream(video_id, is_cropped, stream) => {
-                let stream = stream.filter(|_| dev_video().as_deref() != Some("error"));
-                let time = self.player.position;
-                if let Some(shown) = &mut self.videos.shown
-                    && shown.video_id == video_id
-                    && shown.is_cropped == is_cropped
-                {
-                    shown.picture = stream.and_then(|stream| {
-                        MusicVideoPicture::new(&stream, time)
-                            .inspect_err(|error| log::warn!("The video didn't start: {error}"))
-                            .ok()
-                    });
-                    shown.has_failed = shown.picture.is_none();
-                }
+                self.video_stream_loaded(&video_id, is_cropped, stream);
                 Task::none()
             }
-            Msg::Lag(video_id, lag) => {
-                let Some(lag) = lag else {
-                    return Task::none();
-                };
-                let Some(lag) = lag else {
-                    return self.other_recording(&video_id);
-                };
-                log::info!("The video {video_id} starts its song {lag:.2} s in");
-                self.videos.lag = Some((video_id.clone(), lag));
-                let recent = self
-                    .videos
-                    .swapped
-                    .take()
-                    .filter(|(id, at)| *id == video_id && at.elapsed() < MOVE_WITHIN);
-                let current = self
-                    .player
-                    .song()
-                    .is_some_and(|song| song.video_id == video_id);
-                if recent.is_some() && current && lag.abs() >= 0.5 {
-                    // The swap kept the clock, not the place in the song.
-                    let to = (self.player.position + lag).clamp(0.0, self.player.duration.max(0.0));
-                    self.player.seeking = Some(to);
-                    return self.update(Message::Seek);
-                }
-                Task::none()
-            }
-            Msg::Toggle => {
-                let Some(song) = self.player.song().cloned() else {
-                    return Task::none();
-                };
-                // Out of sight, it only needs the whole window.
-                let is_seen = self.player_seen();
-                if !is_seen && self.videos.songs.shows_video(&song) {
-                    return self.open_now_playing();
-                }
-                // A song that is still loading has no time to go on from.
-                if self.player.starting && !self.videos.songs.shows_video(&song) {
-                    return Task::none();
-                }
-                let replaced = match self.videos.songs.toggle(&song) {
-                    // The same sound goes on under another cover.
-                    Some(same) if same.video_id == song.video_id => {
-                        let cover = same.thumbnail_url.clone();
-                        self.player.queue.replace_current(same);
-                        self.artwork = None;
-                        self.fetch_artwork(cover)
-                    }
-                    Some(video) => {
-                        let id = video.video_id.clone();
-                        self.videos.swapped = Some((id.clone(), Instant::now()));
-                        self.videos.stands_in = Some((id.clone(), song.clone()));
-                        let lag = self
-                            .services
-                            .clone()
-                            .version_lag(song.video_id.clone(), id.clone());
-                        let measured = Task::perform(lag, move |lag| {
-                            Message::Video(Msg::Lag(id.clone(), lag))
-                        });
-                        Task::batch([self.replace_current(video), measured])
-                    }
-                    None => Task::none(),
-                };
-                if is_seen {
-                    return replaced;
-                }
-                Task::batch([replaced, self.open_now_playing()])
-            }
+            Msg::Lag(video_id, Some(Some(lag))) => self.video_lag(video_id, lag),
+            Msg::Lag(video_id, Some(None)) => self.other_recording(&video_id),
+            Msg::Lag(_, None) => Task::none(),
+            Msg::Toggle => self.toggle_video(),
         }
+    }
+
+    /// Keeps what the search found; the dev aid then shows the video.
+    fn video_found(&mut self, found: Result<Box<Found>, String>) -> Task<Message> {
+        match found {
+            Ok(found) => self.videos.songs.add(*found),
+            Err(error) => log::warn!("The search for a song's video failed: {error}"),
+        }
+        if dev_video().is_some() && self.video_choice().is_some() && !self.plays_video() {
+            return self.update_videos(Msg::Toggle);
+        }
+        Task::none()
+    }
+
+    /// Starts the picture of the video still wanted, from the sound's time.
+    fn video_stream_loaded(
+        &mut self,
+        video_id: &str,
+        is_cropped: bool,
+        stream: Option<VideoStream>,
+    ) {
+        let stream = stream.filter(|_| dev_video().as_deref() != Some("error"));
+        let time = self.player.position;
+        if let Some(shown) = &mut self.videos.shown
+            && shown.video_id == video_id
+            && shown.is_cropped == is_cropped
+        {
+            shown.picture = stream.and_then(|stream| {
+                MusicVideoPicture::new(&stream, time)
+                    .inspect_err(|error| log::warn!("The video didn't start: {error}"))
+                    .ok()
+            });
+            shown.has_failed = shown.picture.is_none();
+        }
+    }
+
+    /// Keeps the video's lag, and right after a swap moves the sound to the
+    /// same part of the song.
+    fn video_lag(&mut self, video_id: String, lag: f64) -> Task<Message> {
+        log::info!("The video {video_id} starts its song {lag:.2} s in");
+        self.videos.lag = Some((video_id.clone(), lag));
+        let recent = self
+            .videos
+            .swapped
+            .take()
+            .filter(|(id, at)| *id == video_id && at.elapsed() < MOVE_WITHIN);
+        let current = self
+            .player
+            .song()
+            .is_some_and(|song| song.video_id == video_id);
+        if recent.is_some() && current && lag.abs() >= 0.5 {
+            // The swap kept the clock, not the place in the song.
+            let to = (self.player.position + lag).clamp(0.0, self.player.duration.max(0.0));
+            self.player.seeking = Some(to);
+            return self.update(Message::Seek);
+        }
+        Task::none()
+    }
+
+    /// Show Video or Hide Video for the playing song.
+    fn toggle_video(&mut self) -> Task<Message> {
+        let Some(song) = self.player.song().cloned() else {
+            return Task::none();
+        };
+        // Out of sight, it only needs the whole window.
+        let is_seen = self.player_seen();
+        if !is_seen && self.videos.songs.shows_video(&song) {
+            return self.open_now_playing();
+        }
+        // A song that is still loading has no time to go on from.
+        if self.player.starting && !self.videos.songs.shows_video(&song) {
+            return Task::none();
+        }
+        let replaced = match self.videos.songs.toggle(&song) {
+            // The same sound goes on under another cover.
+            Some(same) if same.video_id == song.video_id => {
+                let cover = same.thumbnail_url.clone();
+                self.player.queue.replace_current(same);
+                self.artwork = None;
+                self.fetch_artwork(cover)
+            }
+            Some(video) => self.swap_in_video(song, video),
+            None => Task::none(),
+        };
+        if is_seen {
+            return replaced;
+        }
+        Task::batch([replaced, self.open_now_playing()])
+    }
+
+    /// Plays `video` in place of `song` and measures how far into it the
+    /// song starts.
+    fn swap_in_video(&mut self, song: SongItem, video: SongItem) -> Task<Message> {
+        let id = video.video_id.clone();
+        self.videos.swapped = Some((id.clone(), Instant::now()));
+        self.videos.stands_in = Some((id.clone(), song.clone()));
+        let lag = self
+            .services
+            .clone()
+            .version_lag(song.video_id.clone(), id.clone());
+        let measured = Task::perform(lag, move |lag| Message::Video(Msg::Lag(id.clone(), lag)));
+        Task::batch([self.replace_current(video), measured])
     }
 
     /// The video's sound doesn't line up with its song's: same names, another
@@ -237,43 +306,14 @@ impl App {
         let song = self.player.song().filter(|_| is_allowed);
         let mut tasks = Vec::new();
 
-        let is_recent = |song: &SongItem| {
-            let last = self.videos.looked_up.as_ref();
-            last.is_some_and(|(id, at)| *id == song.video_id && at.elapsed() < RETRY_AFTER)
-        };
         let is_loaded = !self.player.starting && self.player.state != PlayState::Stopped;
-        if let Some(song) = song.filter(|song| (is_loaded || is_seen) && !is_recent(song))
-            && let Some(wanted) = self.videos.songs.to_find(song)
-        {
-            self.videos.looked_up = Some((song.video_id.clone(), Instant::now()));
-            let find = self.services.clone().find_video(wanted);
-            tasks.push(Task::perform(find, |found| {
-                Message::Video(Msg::Found(found.map(Box::new)))
-            }));
+        if let Some(song) = song.filter(|_| is_loaded || is_seen) {
+            tasks.extend(self.videos.look_up(song, &self.services));
         }
 
         let is_cropped = self.settings.prefs.player_style == PlayerStyle::Immersive;
         let wanted = song.filter(|song| is_seen && self.videos.songs.shows_video(song));
-        match (wanted, &self.videos.shown) {
-            (None, _) => self.videos.shown = None,
-            (Some(song), Some(shown))
-                if shown.video_id == song.video_id && shown.is_cropped == is_cropped => {}
-            (Some(song), _) => {
-                let id = song.video_id.clone();
-                self.videos.shown = Some(Shown {
-                    video_id: id.clone(),
-                    is_cropped,
-                    picture: None,
-                    has_failed: false,
-                    since: None,
-                    followed: None,
-                });
-                let load = self.services.clone().video_stream(id.clone(), is_cropped);
-                tasks.push(Task::perform(load, move |stream| {
-                    Message::Video(Msg::Stream(id.clone(), is_cropped, stream))
-                }));
-            }
-        }
+        tasks.extend(self.videos.show(wanted, is_cropped, &self.services));
         self.follow_picture();
         self.view.widen(!is_cropped && self.plays_video());
         Task::batch(tasks)
@@ -375,7 +415,7 @@ impl App {
     }
 }
 
-impl crate::services::Services {
+impl Services {
     async fn find_video(self: Arc<Self>, song: SongItem) -> Result<Found, String> {
         let found = MusicVideos::find(&self.client, song).await;
         found.map_err(|error| error.to_string())

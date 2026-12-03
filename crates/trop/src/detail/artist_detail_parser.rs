@@ -50,80 +50,92 @@ impl ArtistDetailParser {
             browse_id: browse_id.to_string(),
             ..ArtistDetailInfo::default()
         };
+        Self::apply_header(json, &mut info);
+        if info.name == "Unknown Artist" || info.thumbnail_url.is_none() {
+            Self::apply_microformat(json, &mut info);
+        }
+        for section in BrowseLens::browse_sections(json).unwrap_or_default() {
+            Self::apply_section(section, &mut info);
+        }
+        info
+    }
 
-        // --- Header ---
-        // Artist pages can use either an immersive header (large background image)
-        // or a responsive header (smaller, more compact).
+    /// Name, cover and subscription from the header. Artist pages can use
+    /// either an immersive header (large background image) or a responsive
+    /// header (smaller, more compact).
+    fn apply_header(json: &JsonDict, info: &mut ArtistDetailInfo) {
         let header = as_dict(json.get("header"));
         let header_renderer = header.and_then(|h| {
             as_dict(h.get("musicImmersiveHeaderRenderer"))
                 .or_else(|| as_dict(h.get("musicResponsiveHeaderRenderer")))
         });
-        if let Some(renderer) = header_renderer {
-            info.name = InnerTubeJSON::runs_text(as_dict(renderer.get("title")))
-                .unwrap_or_else(|| "Unknown Artist".to_string());
-            info.thumbnail_url = InnerTubeJSON::music_thumbnail_url(renderer);
-            let (is_subscribed, subscriber_count_text) =
-                Self::extract_subscription_details(renderer);
-            info.is_subscribed = is_subscribed.unwrap_or(false);
-            info.subscriber_count_text = subscriber_count_text;
-        }
+        let Some(renderer) = header_renderer else {
+            return;
+        };
+        info.name = InnerTubeJSON::runs_text(as_dict(renderer.get("title")))
+            .unwrap_or_else(|| "Unknown Artist".to_string());
+        info.thumbnail_url = InnerTubeJSON::music_thumbnail_url(renderer);
+        let (is_subscribed, subscriber_count_text) = Self::extract_subscription_details(renderer);
+        info.is_subscribed = is_subscribed.unwrap_or(false);
+        info.subscriber_count_text = subscriber_count_text;
+    }
 
-        if (info.name == "Unknown Artist" || info.thumbnail_url.is_none())
-            && let Some(mf_renderer) =
-                InnerTubeDecode::dict(&["microformat", "microformatDataRenderer"], json)
+    /// The microformat's name, cover and description where the header had none.
+    fn apply_microformat(json: &JsonDict, info: &mut ArtistDetailInfo) {
+        let Some(mf_renderer) =
+            InnerTubeDecode::dict(&["microformat", "microformatDataRenderer"], json)
+        else {
+            return;
+        };
+        if info.name == "Unknown Artist"
+            && let Some(mf_title) = as_string(mf_renderer.get("title"))
         {
-            if info.name == "Unknown Artist"
-                && let Some(mf_title) = as_string(mf_renderer.get("title"))
-            {
-                info.name = mf_title.to_string();
-            }
-            if info.thumbnail_url.is_none() {
-                info.thumbnail_url = InnerTubeJSON::nested_thumbnail_url(Some(mf_renderer));
-            }
-            if info.description_text.is_none() {
-                info.description_text =
-                    as_string(mf_renderer.get("description")).map(str::to_string);
-            }
+            info.name = mf_title.to_string();
         }
+        if info.thumbnail_url.is_none() {
+            info.thumbnail_url = InnerTubeJSON::nested_thumbnail_url(Some(mf_renderer));
+        }
+        if info.description_text.is_none() {
+            info.description_text = as_string(mf_renderer.get("description")).map(str::to_string);
+        }
+    }
 
-        // --- Sections ---
-        for section in BrowseLens::browse_sections(json).unwrap_or_default() {
-            // musicShelfRenderer typically contains a list of songs
-            for item in InnerTubeDecode::array(&["musicShelfRenderer", "contents"], section)
+    /// One page section: its songs, its "About" text and its carousel tiles.
+    fn apply_section(section: &JsonDict, info: &mut ArtistDetailInfo) {
+        // musicShelfRenderer typically contains a list of songs
+        info.songs.extend(
+            InnerTubeDecode::array(&["musicShelfRenderer", "contents"], section)
                 .unwrap_or_default()
-            {
-                if let Some(song) =
+                .into_iter()
+                .filter_map(|item| {
                     as_dict(item.get("musicResponsiveListItemRenderer")).and_then(SongItem::from)
-                {
-                    info.songs.push(song);
-                }
-            }
+                }),
+        );
 
-            // musicDescriptionShelfRenderer is the "About" shelf; it beats the microformat text.
-            if let Some(about) = InnerTubeJSON::runs_text(InnerTubeDecode::dict(
-                &["musicDescriptionShelfRenderer", "description"],
-                section,
-            ))
-            .filter(|a| !a.is_empty())
-            {
-                info.description_text = Some(about);
-            }
+        // musicDescriptionShelfRenderer is the "About" shelf; it beats the microformat text.
+        if let Some(about) = InnerTubeJSON::runs_text(InnerTubeDecode::dict(
+            &["musicDescriptionShelfRenderer", "description"],
+            section,
+        ))
+        .filter(|a| !a.is_empty())
+        {
+            info.description_text = Some(about);
+        }
 
-            // musicCarouselShelfRenderer holds albums, singles, videos,
-            // playlists and related artists — classified per shelf below.
-            if let Some(carousel) = as_dict(section.get("musicCarouselShelfRenderer"))
-                && let Some(items) = as_dict_list(carousel.get("contents"))
-            {
-                let shelf_title = Self::extract_carousel_title(carousel);
-                for item in items {
-                    if let Some(two_row) = as_dict(item.get("musicTwoRowItemRenderer")) {
-                        Self::classify_carousel_item(two_row, &shelf_title, &mut info);
-                    }
-                }
+        // musicCarouselShelfRenderer holds albums, singles, videos,
+        // playlists and related artists — classified per shelf.
+        let Some(carousel) = as_dict(section.get("musicCarouselShelfRenderer")) else {
+            return;
+        };
+        let Some(items) = as_dict_list(carousel.get("contents")) else {
+            return;
+        };
+        let shelf_title = Self::extract_carousel_title(carousel);
+        for item in items {
+            if let Some(two_row) = as_dict(item.get("musicTwoRowItemRenderer")) {
+                Self::classify_carousel_item(two_row, &shelf_title, info);
             }
         }
-        info
     }
 
     /// Routes one carousel tile into albums, singles, videos, playlists or

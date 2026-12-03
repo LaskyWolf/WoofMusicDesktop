@@ -45,6 +45,11 @@ impl FallbackPolicy {
         expired_cache_fallback: false,
         prefer_aac: true,
     };
+
+    /// Whether a hit goes into the cache (never with the AAC preference).
+    fn caches_hits(self) -> bool {
+        !self.prefer_aac && self.store_in_cache
+    }
 }
 
 /// What to resolve, in what order, how to behave.
@@ -105,39 +110,24 @@ impl StreamFallback {
         cache: &StreamCache,
         providers: &StreamResolveProviders,
     ) -> Result<PlaybackResult, StreamError> {
-        if request.policy.use_cache
-            && let Some(cached) = cache.get(&request.video_id)
-        {
+        let fresh = request
+            .policy
+            .use_cache
+            .then(|| cache.get(&request.video_id));
+        if let Some(cached) = fresh.flatten() {
             return Ok(cached);
         }
 
         // ponytail: Swift starts minting in a Task before the loop; here the
         // token is minted when the first token client is reached, then reused.
         // Spawn it ahead when a real PoToken generator exists.
-        let wants_po_token = request.chain.iter().any(|e| e.client.use_web_po_tokens);
-        let po_token_provider = providers
-            .po_token_provider
-            .as_ref()
-            .filter(|_| wants_po_token);
         let mut minted: Option<Option<PoTokenResult>> = None;
 
         let mut last_error = None;
         let mut non_aac_fallback: Option<PlaybackResult> = None;
 
         for entry in &request.chain {
-            let mut options = request.options.clone();
-            if entry.client.use_web_po_tokens
-                && let Some(provider) = po_token_provider
-            {
-                if minted.is_none() {
-                    minted = Some(provider(request.video_id.clone()).await);
-                }
-                if let Some(Some(token)) = &minted {
-                    options.po_token = Some(token.player_request_po_token.clone());
-                    options.streaming_data_po_token = Some(token.streaming_data_po_token.clone());
-                }
-            }
-
+            let options = Self::entry_options(request, entry, providers, &mut minted).await;
             let result = match StreamResolver::resolve(
                 &request.video_id,
                 entry.client,
@@ -155,39 +145,100 @@ impl StreamFallback {
                 }
             };
 
-            if request.policy.validate_streams && !entry.skip_validation {
-                let valid = StreamResolver::validate_stream(
-                    &result.stream_url,
-                    &Session::shared(),
-                    providers.on_stream_rejection.as_ref(),
-                )
-                .await;
-                if !valid {
-                    SwiftyTubeLog::debug(&format!(
-                        "{} Range validation failed, trying next",
-                        result.client_name
-                    ));
-                    last_error = Some(StreamError::ValidationFailed(result.client_name));
-                    continue;
-                }
+            if !Self::passes_validation(request, entry, &result, providers).await {
+                last_error = Some(StreamError::ValidationFailed(result.client_name));
+                continue;
             }
-
-            if request.policy.prefer_aac {
-                let mime = result.mime_type.to_lowercase();
-                if !(mime.contains("mp4a") || mime.contains("aac")) {
-                    SwiftyTubeLog::debug(&format!(
-                        "{} returned non-AAC ({})",
-                        result.client_name, result.mime_type
-                    ));
-                    non_aac_fallback.get_or_insert(result);
-                    continue;
-                }
-            } else if request.policy.store_in_cache {
+            let Some(result) =
+                Self::aac_or_set_aside(request.policy, result, &mut non_aac_fallback)
+            else {
+                continue;
+            };
+            if request.policy.caches_hits() {
                 cache.set(&request.video_id, result.clone());
             }
             return Ok(result);
         }
 
+        Self::after_chain_failed(request, cache, non_aac_fallback, last_error)
+    }
+
+    /// The request's options for one client, with the web PoToken when the
+    /// client takes one; the token is minted on first use, then reused.
+    async fn entry_options(
+        request: &StreamResolveRequest,
+        entry: &FallbackClient,
+        providers: &StreamResolveProviders,
+        minted: &mut Option<Option<PoTokenResult>>,
+    ) -> StreamResolveOptions {
+        let mut options = request.options.clone();
+        let provider = providers.po_token_provider.as_ref();
+        let Some(provider) = provider.filter(|_| entry.client.use_web_po_tokens) else {
+            return options;
+        };
+        if minted.is_none() {
+            *minted = Some(provider(request.video_id.clone()).await);
+        }
+        if let Some(Some(token)) = minted {
+            options.po_token = Some(token.player_request_po_token.clone());
+            options.streaming_data_po_token = Some(token.streaming_data_po_token.clone());
+        }
+        options
+    }
+
+    /// Whether the stream URL answers a range request, when the policy and
+    /// the client ask for validation.
+    async fn passes_validation(
+        request: &StreamResolveRequest,
+        entry: &FallbackClient,
+        result: &PlaybackResult,
+        providers: &StreamResolveProviders,
+    ) -> bool {
+        if !request.policy.validate_streams || entry.skip_validation {
+            return true;
+        }
+        let valid = StreamResolver::validate_stream(
+            &result.stream_url,
+            &Session::shared(),
+            providers.on_stream_rejection.as_ref(),
+        )
+        .await;
+        if !valid {
+            SwiftyTubeLog::debug(&format!(
+                "{} Range validation failed, trying next",
+                result.client_name
+            ));
+        }
+        valid
+    }
+
+    /// The result, unless the policy wants AAC and it is not: then it is kept
+    /// aside as the fallback (the first one only) and None is returned.
+    fn aac_or_set_aside(
+        policy: FallbackPolicy,
+        result: PlaybackResult,
+        non_aac_fallback: &mut Option<PlaybackResult>,
+    ) -> Option<PlaybackResult> {
+        let mime = result.mime_type.to_lowercase();
+        if !policy.prefer_aac || mime.contains("mp4a") || mime.contains("aac") {
+            return Some(result);
+        }
+        SwiftyTubeLog::debug(&format!(
+            "{} returned non-AAC ({})",
+            result.client_name, result.mime_type
+        ));
+        non_aac_fallback.get_or_insert(result);
+        None
+    }
+
+    /// What is left once every client failed: the non-AAC fallback, then an
+    /// expired cache entry, then the last error.
+    fn after_chain_failed(
+        request: &StreamResolveRequest,
+        cache: &StreamCache,
+        non_aac_fallback: Option<PlaybackResult>,
+        last_error: Option<StreamError>,
+    ) -> Result<PlaybackResult, StreamError> {
         if request.policy.prefer_aac
             && let Some(fallback) = non_aac_fallback
         {
@@ -262,20 +313,7 @@ impl StreamFallback {
         let Some(streaming_data) = &response.streaming_data else {
             return Err(StreamError::NoStreams);
         };
-
-        if let Some(status) = response
-            .playability_status
-            .as_ref()
-            .and_then(|s| s.status.as_deref())
-            .filter(|s| *s != "OK")
-        {
-            let reason = response
-                .playability_status
-                .as_ref()
-                .and_then(|s| s.reason.clone())
-                .unwrap_or_else(|| status.to_string());
-            return Err(StreamError::Unplayable { reason });
-        }
+        check_video_playability(&response)?;
 
         // Keep HLS as a fallback. VOD responses can expose both an
         // HLS manifest and direct formats; direct URLs start much
@@ -297,36 +335,42 @@ impl StreamFallback {
             return Ok(Some(VideoStream::Muxed(muxed_url)));
         }
 
-        let video_url =
-            FormatSelector::best_video_only_format(&all_formats).and_then(|f| f.url.clone());
-        let audio = FormatSelector::best_audio_format(&all_formats, request.options.audio_quality);
-        let mut split_error = None;
-        if let (Some(video), Some(audio)) = (video_url, audio) {
-            match Self::resolve_format_url(audio, providers).await {
-                Ok(audio) => {
-                    let duration = response
-                        .video_details
-                        .as_ref()
-                        .and_then(|d| d.length_seconds.as_deref())
-                        .and_then(|s| s.parse().ok());
-                    return Ok(Some(VideoStream::Split {
-                        video,
-                        audio,
-                        duration,
-                    }));
-                }
-                Err(error) => split_error = Some(error),
-            }
+        let split = Self::split_stream(request, &response, &all_formats, providers).await;
+        if let Ok(Some(stream)) = split {
+            return Ok(Some(stream));
         }
-
         if let Some(hls_url) = hls_url.filter(|u| !u.is_empty()) {
             return Ok(Some(VideoStream::Hls(hls_url)));
         }
         // Swift keeps the split error as `lastError` and moves on.
-        match split_error {
-            Some(error) => Err(error),
-            None => Ok(None),
-        }
+        split
+    }
+
+    /// The best video-only and audio pair. Ok(None) when either is missing;
+    /// Err when the audio URL cannot be resolved.
+    async fn split_stream(
+        request: &StreamResolveRequest,
+        response: &PlayerResponse,
+        all_formats: &[Format],
+        providers: &StreamResolveProviders,
+    ) -> Result<Option<VideoStream>, StreamError> {
+        let video_url =
+            FormatSelector::best_video_only_format(all_formats).and_then(|f| f.url.clone());
+        let audio = FormatSelector::best_audio_format(all_formats, request.options.audio_quality);
+        let (Some(video), Some(audio)) = (video_url, audio) else {
+            return Ok(None);
+        };
+        let audio = Self::resolve_format_url(audio, providers).await?;
+        let duration = response
+            .video_details
+            .as_ref()
+            .and_then(|d| d.length_seconds.as_deref())
+            .and_then(|s| s.parse().ok());
+        Ok(Some(VideoStream::Split {
+            video,
+            audio,
+            duration,
+        }))
     }
 
     /// Resolves a single format's stream URL, going through the cipher if needed.
@@ -360,4 +404,19 @@ impl StreamFallback {
             "edl://!new_stream;!no_clip;!no_chapters;{video};!new_stream;!no_clip;!no_chapters;{audio}"
         )
     }
+}
+
+/// Fails with the response's reason when its status is set and not OK.
+fn check_video_playability(response: &PlayerResponse) -> Result<(), StreamError> {
+    let status = response.playability_status.as_ref();
+    let Some(status_text) = status
+        .and_then(|s| s.status.as_deref())
+        .filter(|s| *s != "OK")
+    else {
+        return Ok(());
+    };
+    let reason = status
+        .and_then(|s| s.reason.clone())
+        .unwrap_or_else(|| status_text.to_string());
+    Err(StreamError::Unplayable { reason })
 }

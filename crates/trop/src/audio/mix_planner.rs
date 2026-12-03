@@ -58,35 +58,9 @@ pub fn smart(
     tail_start: f64,
     head: Option<&TrackAnalysis>,
 ) -> Mix {
-    let out_end = duration.min(tail.map_or(duration, |t| tail_start + t.sound_end));
-    let earliest = duration * 0.5;
-    let mut fade_start = earliest.max(out_end - fade_length);
-    if let Some(tail) = tail
-        && let Some(period) = tail.beat_period()
-    {
-        let beat = snap(fade_start, tail_start + tail.first_beat, period, f64::floor);
-        if beat >= earliest {
-            fade_start = beat;
-        }
-    }
-
-    let mut in_start = 0.0;
-    if let Some(head) = head {
-        in_start = head.sound_start;
-        if let Some(period) = head.beat_period() {
-            in_start = snap(head.sound_start, head.first_beat, period, f64::ceil);
-        }
-        if in_start > MAX_INTRO_SKIP {
-            in_start = 0.0;
-        }
-    }
-
-    let mut speed = 1.0;
-    if let (Some(out_bpm), Some(in_bpm)) = (tail.and_then(|t| t.bpm), head.and_then(|h| h.bpm))
-        && (out_bpm / in_bpm - 1.0).abs() <= MAX_TEMPO_NUDGE
-    {
-        speed = out_bpm / in_bpm;
-    }
+    let fade_start = smart_fade_start(duration, fade_length, tail, tail_start);
+    let in_start = head.map_or(0.0, smart_in_start);
+    let speed = nudged_speed(tail, head);
     // Both singing over each other: the incoming song is held down until
     // the outgoing line ends, as in an AutoMix.
     let in_start = in_start.max(0.0);
@@ -104,6 +78,57 @@ pub fn smart(
         speed,
         duck_until,
         ..Default::default()
+    }
+}
+
+/// Where a Smart Crossfade starts: early enough to end where the outgoing
+/// song goes quiet, on one of its beats, never before its middle.
+fn smart_fade_start(
+    duration: f64,
+    fade_length: f64,
+    tail: Option<&TrackAnalysis>,
+    tail_start: f64,
+) -> f64 {
+    let out_end = duration.min(tail.map_or(duration, |t| tail_start + t.sound_end));
+    let earliest = duration * 0.5;
+    let fade_start = earliest.max(out_end - fade_length);
+    let beat = tail.and_then(|tail| {
+        let period = tail.beat_period()?;
+        Some(snap(
+            fade_start,
+            tail_start + tail.first_beat,
+            period,
+            f64::floor,
+        ))
+    });
+    match beat {
+        Some(beat) if beat >= earliest => beat,
+        _ => fade_start,
+    }
+}
+
+/// Where the incoming song starts: its first beat after the leading
+/// silence, or its very start when that skips too much intro.
+fn smart_in_start(head: &TrackAnalysis) -> f64 {
+    let in_start = match head.beat_period() {
+        Some(period) => snap(head.sound_start, head.first_beat, period, f64::ceil),
+        None => head.sound_start,
+    };
+    if in_start > MAX_INTRO_SKIP {
+        0.0
+    } else {
+        in_start
+    }
+}
+
+/// The incoming speed that matches the outgoing tempo when the change is
+/// small enough to go unnoticed, else 1.
+fn nudged_speed(tail: Option<&TrackAnalysis>, head: Option<&TrackAnalysis>) -> f64 {
+    match (tail.and_then(|t| t.bpm), head.and_then(|h| h.bpm)) {
+        (Some(out_bpm), Some(in_bpm)) if (out_bpm / in_bpm - 1.0).abs() <= MAX_TEMPO_NUDGE => {
+            out_bpm / in_bpm
+        }
+        _ => 1.0,
     }
 }
 
@@ -135,108 +160,168 @@ pub fn auto_mix(
     tail_start: f64,
     head: Option<&TrackAnalysis>,
 ) -> Option<Mix> {
-    let (tail, head) = (tail?, head?);
-    let (out_bpm, in_bpm) = (tail.bpm?, matching_bpm(tail.bpm?, head.bpm?));
-    let speed = out_bpm / in_bpm;
-    if (speed - 1.0).abs() > MAX_TEMPO_MATCH {
-        return None;
-    }
-
-    let period = 60.0 / out_bpm;
-    let bar = period * BEATS_PER_BAR as f64;
-    let out_end = duration.min(tail_start + tail.sound_end);
-    let first_downbeat = tail_start + tail.downbeat;
-    let earliest = first_downbeat.max(duration * 0.5);
-    let outro = track_analyzer::outro_bar(&tail.bar_energy).map(|b| tail_start + tail.bar_time(b));
-
-    let in_bar = 60.0 / in_bpm * BEATS_PER_BAR as f64;
-    let first_bar = snap(head.sound_start, head.downbeat, in_bar, f64::ceil);
-    let default_in = if first_bar > MAX_INTRO_SKIP {
-        head.downbeat
-    } else {
-        first_bar
-    };
-    let rise = track_analyzer::first_rise_bar(&head.bar_energy).map(|b| head.bar_time(b));
-
-    let keys_compatible = match (tail.key, head.key) {
-        (Some(out_key), Some(in_key)) => Some(out_key.is_compatible(&in_key)),
-        _ => None,
-    };
-    let options = if keys_compatible == Some(false) {
+    let plan = AutoMixPlan::new(duration, tail?, tail_start, head?)?;
+    let options = if plan.keys_compatible == Some(false) {
         &MIX_BEATS[1..]
     } else {
         &MIX_BEATS[..]
     };
-    let tail_bar = |start: f64| (start - tail_start)..(start - tail_start + bar);
+    options
+        .iter()
+        .find_map(|&beats| plan.try_beats(beats, Some(&beats) == options.last()))
+}
 
-    for &beats in options {
-        let length = beats as f64 * period;
-        let mut start = match outro {
-            Some(outro) if outro >= earliest && outro + length <= out_end => outro,
-            _ => {
-                let latest_start = out_end - length;
-                if latest_start < earliest {
-                    continue;
-                }
-                let start = snap(latest_start, first_downbeat, bar, f64::floor);
-                if start < earliest {
-                    continue;
-                }
-                start
-            }
+/// What `auto_mix` knows about both songs before it tries the mix lengths.
+struct AutoMixPlan<'a> {
+    tail: &'a TrackAnalysis,
+    head: &'a TrackAnalysis,
+    tail_start: f64,
+    speed: f64,
+    period: f64,
+    bar: f64,
+    out_end: f64,
+    first_downbeat: f64,
+    earliest: f64,
+    outro: Option<f64>,
+    first_bar: f64,
+    default_in: f64,
+    rise: Option<f64>,
+    keys_compatible: Option<bool>,
+}
+
+impl<'a> AutoMixPlan<'a> {
+    /// `None` when either song has no steady beat or the tempos are too far apart.
+    fn new(
+        duration: f64,
+        tail: &'a TrackAnalysis,
+        tail_start: f64,
+        head: &'a TrackAnalysis,
+    ) -> Option<Self> {
+        let (out_bpm, in_bpm) = (tail.bpm?, matching_bpm(tail.bpm?, head.bpm?));
+        let speed = out_bpm / in_bpm;
+        if (speed - 1.0).abs() > MAX_TEMPO_MATCH {
+            return None;
+        }
+
+        let period = 60.0 / out_bpm;
+        let first_downbeat = tail_start + tail.downbeat;
+        let in_bar = 60.0 / in_bpm * BEATS_PER_BAR as f64;
+        let first_bar = snap(head.sound_start, head.downbeat, in_bar, f64::ceil);
+        let keys_compatible = match (tail.key, head.key) {
+            (Some(out_key), Some(in_key)) => Some(out_key.is_compatible(&in_key)),
+            _ => None,
         };
-        // Step back up to a few bars to start where the outgoing song doesn't sing.
-        if tail.has_vocals(tail_bar(start)) {
-            for shift in 1..=MAX_VOCAL_SHIFT {
-                let candidate = start - shift as f64 * bar;
-                if candidate < earliest {
-                    break;
-                }
-                if !tail.has_vocals(tail_bar(candidate)) {
-                    start = candidate;
-                    break;
-                }
-            }
-        }
-        // The incoming song's first strong phrase lands on the end of the
-        // mix, or on its halfway bar when its intro is too short. Never
-        // inside the leading silence.
-        let mut in_start = default_in;
-        if let Some(rise) = rise
-            && let Some(fit) = [rise - length * speed, rise - length * speed / 2.0]
-                .into_iter()
-                .find(|&s| s >= first_bar - 1e-6 && s <= MAX_PHRASE_SKIP)
-        {
-            in_start = fit;
-        }
-        in_start = in_start.max(0.0);
+        Some(Self {
+            tail,
+            head,
+            tail_start,
+            speed,
+            period,
+            bar: period * BEATS_PER_BAR as f64,
+            out_end: duration.min(tail_start + tail.sound_end),
+            first_downbeat,
+            earliest: first_downbeat.max(duration * 0.5),
+            outro: track_analyzer::outro_bar(&tail.bar_energy)
+                .map(|b| tail_start + tail.bar_time(b)),
+            first_bar,
+            default_in: if first_bar > MAX_INTRO_SKIP {
+                head.downbeat
+            } else {
+                first_bar
+            },
+            rise: track_analyzer::first_rise_bar(&head.bar_energy).map(|b| head.bar_time(b)),
+            keys_compatible,
+        })
+    }
+
+    /// The mix of `beats` beats, or `None` when it doesn't fit. Only the last
+    /// length tried (`is_last`) may hold the incoming song down under vocals.
+    fn try_beats(&self, beats: usize, is_last: bool) -> Option<Mix> {
+        let length = beats as f64 * self.period;
+        let start = self.step_off_vocals(self.start(length)?);
+        let in_start = self.in_start(length);
 
         // Both singing over each other: a shorter mix, or the last resort of
         // holding the incoming song down until the outgoing line ends.
         let mut duck_until = None;
-        let out_vocals = tail.last_vocal_end((start - tail_start)..(start - tail_start + length));
+        let out_vocals = self
+            .tail
+            .last_vocal_end((start - self.tail_start)..(start - self.tail_start + length));
         if let Some(out_vocals) = out_vocals
-            && head.has_vocals(in_start..(in_start + length * speed))
+            && self
+                .head
+                .has_vocals(in_start..(in_start + length * self.speed))
         {
-            if Some(&beats) != options.last() {
-                continue;
+            if !is_last {
+                return None;
             }
             // Released over 2 beats, so it is back up before the mix ends.
-            duck_until =
-                Some((1.0 - 2.0 / beats as f64).min((out_vocals + tail_start - start) / length));
+            duck_until = Some(
+                (1.0 - 2.0 / beats as f64).min((out_vocals + self.tail_start - start) / length),
+            );
         }
-        return Some(Mix {
+        Some(Mix {
             fade_start: start,
             fade_length: length,
             in_start,
-            speed,
+            speed: self.speed,
             beats: Some(beats),
-            beat_period: Some(period),
+            beat_period: Some(self.period),
             duck_until,
-            keys_compatible,
-        });
+            keys_compatible: self.keys_compatible,
+        })
     }
-    None
+
+    /// Where a mix of `length` seconds starts: on the outro when it fits,
+    /// else on the last downbeat that ends it before the song goes quiet.
+    fn start(&self, length: f64) -> Option<f64> {
+        if let Some(outro) = self.outro
+            && outro >= self.earliest
+            && outro + length <= self.out_end
+        {
+            return Some(outro);
+        }
+        let latest_start = self.out_end - length;
+        if latest_start < self.earliest {
+            return None;
+        }
+        let start = snap(latest_start, self.first_downbeat, self.bar, f64::floor);
+        if start < self.earliest {
+            return None;
+        }
+        Some(start)
+    }
+
+    /// Steps back up to a few bars to start where the outgoing song doesn't sing.
+    fn step_off_vocals(&self, start: f64) -> f64 {
+        let tail_bar = |start: f64| (start - self.tail_start)..(start - self.tail_start + self.bar);
+        if !self.tail.has_vocals(tail_bar(start)) {
+            return start;
+        }
+        for shift in 1..=MAX_VOCAL_SHIFT {
+            let candidate = start - shift as f64 * self.bar;
+            if candidate < self.earliest {
+                break;
+            }
+            if !self.tail.has_vocals(tail_bar(candidate)) {
+                return candidate;
+            }
+        }
+        start
+    }
+
+    /// The incoming song's first strong phrase lands on the end of the mix,
+    /// or on its halfway bar when its intro is too short. Never inside the
+    /// leading silence.
+    fn in_start(&self, length: f64) -> f64 {
+        let shifted = length * self.speed;
+        let fit = self.rise.and_then(|rise| {
+            [rise - shifted, rise - shifted / 2.0]
+                .into_iter()
+                .find(|&s| s >= self.first_bar - 1e-6 && s <= MAX_PHRASE_SKIP)
+        });
+        fit.unwrap_or(self.default_in).max(0.0)
+    }
 }
 
 /// How an AutoMix lets the outgoing song go, on top of the bass swap.
@@ -365,32 +450,8 @@ pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety
             Style::TapeStop
         };
     }
-    let mut fits = vec![Style::Sweep, Style::Swap, Style::TapeStop];
-    if loop_bar(mix).is_some() {
-        fits.push(Style::Loop);
-    }
-    if let Some(echo_period) = echo_period
-        && (echo_period / period - 1.0).abs() <= MAX_ECHO_DRIFT
-        && room >= echo_tail(period)
-    {
-        fits.push(Style::Echo);
-    }
-    if can_wash {
-        fits.extend([Style::Wash, Style::Riser]);
-    }
-
-    let preferred: &[Style] = if mix.keys_compatible == Some(false) {
-        &[Style::Wash, Style::Echo, Style::TapeStop]
-    } else if cues.out_falling {
-        &[Style::Echo, Style::Wash]
-    } else if cues.out_high && cues.in_rising {
-        &[Style::Sweep, Style::Riser]
-    } else if cues.long_outro {
-        &[Style::Loop]
-    } else {
-        &[]
-    };
-    let styles: Vec<Style> = preferred
+    let fits = fitting_styles(mix, echo_period, period, room);
+    let styles: Vec<Style> = preferred_styles(mix, cues)
         .iter()
         .copied()
         .filter(|s| fits.contains(s))
@@ -403,6 +464,43 @@ pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety
         styles
     };
     choice[pick / 2 % choice.len()]
+}
+
+/// Every style the mix leaves room for: a loop needs 4 bars, an echo a beat
+/// close to the one it was built for and room for its tail, a wash or riser
+/// room for the reverb.
+fn fitting_styles(mix: &Mix, echo_period: Option<f64>, period: f64, room: f64) -> Vec<Style> {
+    let mut fits = vec![Style::Sweep, Style::Swap, Style::TapeStop];
+    if loop_bar(mix).is_some() {
+        fits.push(Style::Loop);
+    }
+    if let Some(echo_period) = echo_period
+        && (echo_period / period - 1.0).abs() <= MAX_ECHO_DRIFT
+        && room >= echo_tail(period)
+    {
+        fits.push(Style::Echo);
+    }
+    if room >= WASH_TAIL {
+        fits.extend([Style::Wash, Style::Riser]);
+    }
+    fits
+}
+
+/// The styles the music asks for: clashing keys the tails that hide them,
+/// a falling outgoing song an echo or a wash, a loud one meeting a rising one
+/// a sweep, a long outro a loop.
+fn preferred_styles(mix: &Mix, cues: Cues) -> &'static [Style] {
+    if mix.keys_compatible == Some(false) {
+        &[Style::Wash, Style::Echo, Style::TapeStop]
+    } else if cues.out_falling {
+        &[Style::Echo, Style::Wash]
+    } else if cues.out_high && cues.in_rising {
+        &[Style::Sweep, Style::Riser]
+    } else if cues.long_outro {
+        &[Style::Loop]
+    } else {
+        &[]
+    }
 }
 
 /// The style of an AutoMix that couldn't match the beats: one that hides

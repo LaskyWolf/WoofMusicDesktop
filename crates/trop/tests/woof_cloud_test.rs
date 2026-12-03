@@ -343,78 +343,142 @@ async fn devices_share_their_settings_through_the_real_worker() {
     assert_eq!(a.store.replace(None, &account, Some(&state)), Ok(()));
     let first = a.sync(&cloud, 1000).await.unwrap();
 
-    // What Rust sealed opens with the reference.
-    let http = reqwest::Client::new();
-    let url = format!("{server}/api/sync/blobs/{BLOB}");
-    let read = async || -> (Value, Value) {
-        let request = http.get(&url).bearer_auth(&account);
+    let live = Live {
+        url: format!("{server}/api/sync/blobs/{BLOB}"),
+        server,
+        socket,
+        cloud,
+        account,
+        http: reqwest::Client::new(),
+        a,
+        b,
+    };
+    live.first_upload_opens_with_the_reference().await;
+    live.second_device_joins(&first).await;
+    live.offline_edits_combine().await;
+    live.a_conflict_retries_and_combines().await;
+    live.simultaneous_syncs_combine().await;
+    live.unknown_iphone_values_survive().await;
+    live.plays_reach_both_computers().await;
+    live.deleted_account_changes_nothing().await;
+
+    for device in [live.a, live.b] {
+        std::fs::remove_dir_all(device.dir).unwrap();
+    }
+}
+
+/// Two devices on one account of the Worker run on this computer.
+struct Live {
+    server: String,
+    socket: std::net::SocketAddr,
+    cloud: WoofCloud,
+    account: SyncCode,
+    http: reqwest::Client,
+    /// The settings blob.
+    url: String,
+    a: Device,
+    b: Device,
+}
+
+impl Live {
+    /// The settings blob opened with the reference, and its version.
+    async fn read(&self) -> (Value, Value) {
+        let request = self.http.get(&self.url).bearer_auth(&self.account);
         let blob: Value = request.send().await.unwrap().json().await.unwrap();
-        let document = reference("open", &account, &blob["data"]);
+        let document = reference("open", &self.account, &blob["data"]);
         assert_eq!(document["format"], 1);
         (document["values"].clone(), blob["version"].clone())
-    };
-    let (values, version) = read().await;
-    assert_eq!(version, 1);
-    assert_eq!(
-        values["settings.audioQuality"],
-        json!({"v": "high", "t": 0})
-    );
-    assert_eq!(
-        values["settings.contentCountry"],
-        json!({"v": "IT", "t": 0})
-    );
-    // A sync without changes saves nothing.
-    a.sync(&cloud, 1001).await.unwrap();
-    assert_eq!(read().await.1, 1);
-
-    // The second one joins: it takes them, and adds what only it has.
-    b.edit(5000, |s| {
-        s.prefs.audio_quality = AudioQuality::Low;
-        s.prefs.hide_explicit = true;
-    });
-    let wrong = code("0000-0000-0000-0000");
-    assert_eq!(cloud.check(&wrong).await, Err(SyncError::UnknownCode));
-    assert_eq!(cloud.check(&account).await, Ok(()));
-    let state = b.dir.join("sync.json");
-    assert_eq!(b.store.replace(None, &account, Some(&state)), Ok(()));
-    let joined = b.sync(&cloud, 6000).await.unwrap();
-    assert_eq!(joined.prefs.audio_quality, AudioQuality::High);
-    assert_eq!(joined.prefs.content_country, "IT");
-    assert!(joined.transitions.crossfade_enabled && joined.prefs.hide_explicit);
-    assert_eq!(joined.skip_non_music, first.skip_non_music);
-    assert!(a.sync(&cloud, 6001).await.unwrap().prefs.hide_explicit);
-
-    // Offline edits of different settings combine.
-    a.edit(7000, |s| s.prefs.lyrics_offset_seconds = 1.5);
-    b.edit(7001, |s| s.transitions.set_auto_mix(true));
-    a.sync(&cloud, 7002).await.unwrap();
-    b.sync(&cloud, 7003).await.unwrap();
-    a.sync(&cloud, 7004).await.unwrap();
-    for device in [&a, &b] {
-        let settings = device.settings();
-        assert_eq!(settings.prefs.lyrics_offset_seconds, 1.5);
-        assert!(settings.transitions.auto_mix_enabled);
-        assert!(!settings.transitions.crossfade_enabled);
     }
 
-    // Of two edits of one setting the newer wins, even when it syncs first.
-    a.edit(8000, |s| s.prefs.audio_quality = AudioQuality::Auto);
-    b.edit(8001, |s| s.prefs.audio_quality = AudioQuality::Low);
-    b.sync(&cloud, 8002).await.unwrap();
-    a.sync(&cloud, 8003).await.unwrap();
-    b.sync(&cloud, 8004).await.unwrap();
-    for device in [&a, &b] {
-        assert_eq!(device.settings().prefs.audio_quality, AudioQuality::Low);
+    /// What Rust sealed opens with the reference.
+    async fn first_upload_opens_with_the_reference(&self) {
+        let (a, cloud) = (&self.a, &self.cloud);
+        let (values, version) = self.read().await;
+        assert_eq!(version, 1);
+        assert_eq!(
+            values["settings.audioQuality"],
+            json!({"v": "high", "t": 0})
+        );
+        assert_eq!(
+            values["settings.contentCountry"],
+            json!({"v": "IT", "t": 0})
+        );
+        // A sync without changes saves nothing.
+        a.sync(cloud, 1001).await.unwrap();
+        assert_eq!(self.read().await.1, 1);
     }
 
-    // `b` saves between `a`'s read and its save: a real 409, then both combine.
-    a.edit(9000, |s| s.prefs.content_country = "FR".into());
-    b.edit(9001, |s| s.prefs.hide_explicit = false);
-    let statuses = Arc::new(Mutex::new(Vec::new()));
-    let between = {
-        let (statuses, runtime) = (statuses.clone(), tokio::runtime::Handle::current());
-        let (cloud, dir, store) = (cloud.clone(), b.dir.clone(), b.store.clone());
+    /// The second one joins: it takes them, and adds what only it has.
+    async fn second_device_joins(&self, first: &SyncedSettings) {
+        let (a, b, cloud, account) = (&self.a, &self.b, &self.cloud, &self.account);
+        b.edit(5000, |s| {
+            s.prefs.audio_quality = AudioQuality::Low;
+            s.prefs.hide_explicit = true;
+        });
+        let wrong = code("0000-0000-0000-0000");
+        assert_eq!(cloud.check(&wrong).await, Err(SyncError::UnknownCode));
+        assert_eq!(cloud.check(account).await, Ok(()));
+        let state = b.dir.join("sync.json");
+        assert_eq!(b.store.replace(None, account, Some(&state)), Ok(()));
+        let joined = b.sync(cloud, 6000).await.unwrap();
+        assert_eq!(joined.prefs.audio_quality, AudioQuality::High);
+        assert_eq!(joined.prefs.content_country, "IT");
+        assert!(joined.transitions.crossfade_enabled && joined.prefs.hide_explicit);
+        assert_eq!(joined.skip_non_music, first.skip_non_music);
+        assert!(a.sync(cloud, 6001).await.unwrap().prefs.hide_explicit);
+    }
+
+    /// Offline edits of different settings combine; of two edits of one
+    /// setting the newer wins, even when it syncs first.
+    async fn offline_edits_combine(&self) {
+        let (a, b, cloud) = (&self.a, &self.b, &self.cloud);
+        a.edit(7000, |s| s.prefs.lyrics_offset_seconds = 1.5);
+        b.edit(7001, |s| s.transitions.set_auto_mix(true));
+        a.sync(cloud, 7002).await.unwrap();
+        b.sync(cloud, 7003).await.unwrap();
+        a.sync(cloud, 7004).await.unwrap();
+        for device in [a, b] {
+            let settings = device.settings();
+            assert_eq!(settings.prefs.lyrics_offset_seconds, 1.5);
+            assert!(settings.transitions.auto_mix_enabled);
+            assert!(!settings.transitions.crossfade_enabled);
+        }
+
+        a.edit(8000, |s| s.prefs.audio_quality = AudioQuality::Auto);
+        b.edit(8001, |s| s.prefs.audio_quality = AudioQuality::Low);
+        b.sync(cloud, 8002).await.unwrap();
+        a.sync(cloud, 8003).await.unwrap();
+        b.sync(cloud, 8004).await.unwrap();
+        for device in [a, b] {
+            assert_eq!(device.settings().prefs.audio_quality, AudioQuality::Low);
+        }
+    }
+
+    /// `b` saves between `a`'s read and its save: a real 409, then both combine.
+    async fn a_conflict_retries_and_combines(&self) {
+        let (a, b, cloud) = (&self.a, &self.b, &self.cloud);
+        a.edit(9000, |s| s.prefs.content_country = "FR".into());
+        b.edit(9001, |s| s.prefs.hide_explicit = false);
+        let statuses = Arc::new(Mutex::new(Vec::new()));
+        let between = self.syncing_b_before_the_first_put(statuses.clone());
+        let raced = a.sync(&WoofCloud::new(between), 9003).await.unwrap();
+        assert_eq!(*statuses.lock().unwrap(), ["409", "200"]);
+        assert!(!raced.prefs.hide_explicit);
+        assert_eq!(
+            b.sync(cloud, 9004).await.unwrap().prefs.content_country,
+            "FR"
+        );
+        let (values, _) = self.read().await;
+        assert_eq!(values["settings.contentCountry"]["v"], "FR");
+    }
+
+    /// A proxy to the Worker that syncs `b` before passing on the first
+    /// PUT, and notes each PUT's status.
+    fn syncing_b_before_the_first_put(&self, statuses: Arc<Mutex<Vec<String>>>) -> String {
+        let runtime = tokio::runtime::Handle::current();
+        let (cloud, dir, store) = (self.cloud.clone(), self.b.dir.clone(), self.b.store.clone());
         let b = Device { dir, store };
+        let socket = self.socket;
         serve(move |request| {
             let put = request.starts_with("PUT ");
             if put && statuses.lock().unwrap().is_empty() {
@@ -431,178 +495,211 @@ async fn devices_share_their_settings_through_the_real_worker() {
             }
             answer
         })
-    };
-    let raced = a.sync(&WoofCloud::new(between), 9003).await.unwrap();
-    assert_eq!(*statuses.lock().unwrap(), ["409", "200"]);
-    assert!(!raced.prefs.hide_explicit);
-    assert_eq!(
-        b.sync(&cloud, 9004).await.unwrap().prefs.content_country,
-        "FR"
-    );
-    let (values, _) = read().await;
-    assert_eq!(values["settings.contentCountry"]["v"], "FR");
+    }
 
-    // Both sync at the same moment.
-    a.edit(9100, |s| {
-        s.prefs.show_quick_picks = !s.prefs.show_quick_picks
-    });
-    b.edit(9101, |s| s.prefs.persist_queue = !s.prefs.persist_queue);
-    let (one, two) = tokio::join!(a.sync(&cloud, 9102), b.sync(&cloud, 9103));
-    let (picks, queue) = (
-        one.unwrap().prefs.show_quick_picks,
-        two.unwrap().prefs.persist_queue,
-    );
-    a.sync(&cloud, 9104).await.unwrap();
-    b.sync(&cloud, 9105).await.unwrap();
-    for device in [&a, &b] {
-        let prefs = device.settings().prefs;
-        assert_eq!(
-            (prefs.show_quick_picks, prefs.persist_queue),
-            (picks, queue)
+    /// Both sync at the same moment.
+    async fn simultaneous_syncs_combine(&self) {
+        let (a, b, cloud) = (&self.a, &self.b, &self.cloud);
+        a.edit(9100, |s| {
+            s.prefs.show_quick_picks = !s.prefs.show_quick_picks
+        });
+        b.edit(9101, |s| s.prefs.persist_queue = !s.prefs.persist_queue);
+        let (one, two) = tokio::join!(a.sync(cloud, 9102), b.sync(cloud, 9103));
+        let (picks, queue) = (
+            one.unwrap().prefs.show_quick_picks,
+            two.unwrap().prefs.persist_queue,
         );
+        a.sync(cloud, 9104).await.unwrap();
+        b.sync(cloud, 9105).await.unwrap();
+        for device in [a, b] {
+            let prefs = device.settings().prefs;
+            assert_eq!(
+                (prefs.show_quick_picks, prefs.persist_queue),
+                (picks, queue)
+            );
+        }
     }
 
-    // The iPhone saves values this app doesn't know, doesn't offer or can't read.
-    let before = a.settings();
-    let (mut values, version) = read().await;
-    let odd = json!({
-        "settings.leftHandedTabBar": {"v": true, "t": 10000},
-        "settings.fromTheFuture": {"v": {"list": [1, 2.5, null, "é"]}, "t": 10001},
-        "settings.defaultTab": {"v": 1, "t": 10002},
-        "settings.hideExplicit": {"v": "yes", "t": 10003},
-        "settings.audioQuality": {"v": "loudest", "t": 10004},
-    });
-    for (key, entry) in odd.as_object().unwrap() {
-        values[key] = entry.clone();
-    }
-    values["settings.contentCountry"] = json!({"v": "IT", "t": 10005});
-    let document = json!({"format": 1, "values": values});
-    let body = json!({
-        "data": reference("seal", &account, &document),
-        "baseVersion": version,
-    });
-    let request = http.put(&url).bearer_auth(&account).json(&body);
-    assert!(request.send().await.unwrap().status().is_success());
-    for device in [&a, &b] {
-        let prefs = device.sync(&cloud, 10006).await.unwrap().prefs;
-        assert_eq!(prefs.content_country, "IT");
-        assert_eq!(prefs.default_tab, before.prefs.default_tab);
-        assert_eq!(prefs.hide_explicit, before.prefs.hide_explicit);
-        assert_eq!(prefs.audio_quality, before.prefs.audio_quality);
+    /// The iPhone saves values this app doesn't know, doesn't offer or can't
+    /// read; they survive this app's next save.
+    async fn unknown_iphone_values_survive(&self) {
+        let (a, b, cloud, account) = (&self.a, &self.b, &self.cloud, &self.account);
+        let before = a.settings();
+        let (mut values, version) = self.read().await;
+        let odd = json!({
+            "settings.leftHandedTabBar": {"v": true, "t": 10000},
+            "settings.fromTheFuture": {"v": {"list": [1, 2.5, null, "é"]}, "t": 10001},
+            "settings.defaultTab": {"v": 1, "t": 10002},
+            "settings.hideExplicit": {"v": "yes", "t": 10003},
+            "settings.audioQuality": {"v": "loudest", "t": 10004},
+        });
+        for (key, entry) in odd.as_object().unwrap() {
+            values[key] = entry.clone();
+        }
+        values["settings.contentCountry"] = json!({"v": "IT", "t": 10005});
+        let document = json!({"format": 1, "values": values});
+        let body = json!({
+            "data": reference("seal", account, &document),
+            "baseVersion": version,
+        });
+        let request = self.http.put(&self.url).bearer_auth(account).json(&body);
+        assert!(request.send().await.unwrap().status().is_success());
+        for device in [a, b] {
+            let prefs = device.sync(cloud, 10006).await.unwrap().prefs;
+            assert_eq!(prefs.content_country, "IT");
+            assert_eq!(prefs.default_tab, before.prefs.default_tab);
+            assert_eq!(prefs.hide_explicit, before.prefs.hide_explicit);
+            assert_eq!(prefs.audio_quality, before.prefs.audio_quality);
+        }
+
+        a.edit(11000, |s| {
+            s.prefs.gapless_playback = !s.prefs.gapless_playback;
+        });
+        a.sync(cloud, 11001).await.unwrap();
+        let (values, _) = self.read().await;
+        assert_eq!(values["settings.gaplessPlayback"]["t"], 11000);
+        for (key, entry) in odd.as_object().unwrap() {
+            assert_eq!(&values[key], entry, "{key}");
+        }
     }
 
-    // They survive this app's next save.
-    a.edit(11000, |s| {
-        s.prefs.gapless_playback = !s.prefs.gapless_playback;
-    });
-    a.sync(&cloud, 11001).await.unwrap();
-    let (values, _) = read().await;
-    assert_eq!(values["settings.gaplessPlayback"]["t"], 11000);
-    for (key, entry) in odd.as_object().unwrap() {
-        assert_eq!(&values[key], entry, "{key}");
+    /// The plays of one Google account on `device`, synced through the cloud.
+    async fn sync_plays(
+        &self,
+        device: &Device,
+        db: &Arc<DatabaseService>,
+    ) -> (bool, Result<(), SyncError>) {
+        let saved = device.dir.join("play_sync.json");
+        play_sync::sync(&self.cloud, &self.account, PLAYS_ID, db.clone(), &saved).await
     }
 
-    // Both computers' plays end up on both, and a deleted one on neither.
-    let id = "Pup@Example.com";
-    let plays = |device: &Device| device.dir.join("play_sync.json");
-    let dbs = [(); 2].map(|()| Arc::new(DatabaseService::open_in_memory()));
-    let played = |db: &DatabaseService| -> Vec<(String, i64, i64)> {
-        let sql = "SELECT title, play_time, total_play_time FROM event
-                   JOIN song ON song.id = song_id ORDER BY title";
-        db.read(|db| {
-            db.prepare(sql)?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect()
-        })
-        .unwrap()
-    };
-    for (db, song) in dbs.iter().zip(["a", "b"]) {
-        let song = SongItem {
-            video_id: song.into(),
-            title: format!("Song {song}"),
-            ..SongItem::default()
-        };
-        let records = [
-            PlayRecord::PlayTime {
-                video_id: song.video_id.clone(),
-                event: Default::default(),
-                ms: 30_000,
-            },
-            PlayRecord::Playback {
-                video_id: song.video_id.clone(),
-                event: Default::default(),
-                ms: 30_000,
-            },
-        ];
-        playback_state_service::save(db, Some(&song), &records).unwrap();
-    }
-    let sync = async |device: &Device, db: &Arc<DatabaseService>| {
-        play_sync::sync(&cloud, &account, id, db.clone(), &plays(device)).await
-    };
-    let [ours, theirs] = &dbs;
-    // At the same moment: one of them gets a 409.
-    let (one, two) = tokio::join!(sync(&a, ours), sync(&b, theirs));
-    assert!(one.1.is_ok() && two.1.is_ok());
-    sync(&a, ours).await.1.unwrap();
-    sync(&b, theirs).await.1.unwrap();
-    let both =
-        [("Song a", 30_000), ("Song b", 30_000)].map(|(title, ms)| (title.to_owned(), ms, ms));
-    assert_eq!(played(ours), both);
-    assert_eq!(played(theirs), both);
-    let versions = async || -> Vec<(String, u64)> {
-        let list = cloud.list(&account).await.unwrap();
+    /// Every blob's key and version.
+    async fn versions(&self) -> Vec<(String, u64)> {
+        let list = self.cloud.list(&self.account).await.unwrap();
         list.into_iter()
             .map(|blob| (blob.key, blob.version))
             .collect()
-    };
-    let before = versions().await;
-    let prefix = format!("woofmusic.plays.{}.", account.account_name(id));
-    assert!(before.iter().any(|(key, _)| key.starts_with(&prefix)));
-    assert_eq!(sync(&a, ours).await, (false, Ok(())));
-    assert_eq!(versions().await, before, "nothing new is saved");
-
-    // A longer play, and one deleted on the other computer.
-    let of = "SELECT id FROM event WHERE song_id = ?";
-    let event = |db: &DatabaseService, song: &str| -> i64 {
-        db.read(|db| db.query_row(of, [song], |row| row.get(0)))
-            .unwrap()
-    };
-    ours.add_play_time("a", Some(event(ours, "a")), 12_000)
-        .unwrap();
-    HistoryViewModel::delete_events(theirs, &[event(theirs, "b")]).unwrap();
-    assert_eq!(sync(&a, ours).await, (false, Ok(())));
-    assert_eq!(sync(&b, theirs).await, (true, Ok(())));
-    assert_eq!(sync(&a, ours).await, (true, Ok(())));
-    let left = [("Song a".to_owned(), 42_000, 42_000)];
-    assert_eq!(played(ours), left);
-    assert_eq!(played(theirs), left);
-
-    // A new database with the old state gets its plays back, not the deleted one.
-    let lost = Arc::new(DatabaseService::open_in_memory());
-    assert_eq!(sync(&a, &lost).await, (true, Ok(())));
-    assert_eq!(played(&lost), left);
-    // Another Google account with the same code has its own plays.
-    let other = Arc::new(DatabaseService::open_in_memory());
-    let state = a.dir.join("other.json");
-    let synced = play_sync::sync(&cloud, &account, "cat@example.com", other.clone(), &state);
-    assert_eq!(synced.await, (false, Ok(())));
-    assert!(played(&other).is_empty());
-
-    // The account is gone: a 401, and nothing on the device changes.
-    let (settings, state) = (a.settings(), a.state());
-    let request = http.delete(format!("{server}/api/sync/account"));
-    let deleted = request.bearer_auth(&account).send().await.unwrap();
-    assert_eq!(deleted.status(), 204);
-    let gone = a.sync(&cloud, 12000).await;
-    assert_eq!(gone.err(), Some(SyncError::UnknownCode));
-    assert!(a.settings().prefs == settings.prefs && a.state() == state);
-    assert!(a.settings().transitions == settings.transitions);
-    assert_eq!(a.settings().skip_non_music, settings.skip_non_music);
-    assert_eq!(a.store.load(), Ok(Some(account)));
-
-    for device in [a, b] {
-        std::fs::remove_dir_all(device.dir).unwrap();
     }
+
+    /// Both computers' plays end up on both, and a deleted one on neither.
+    async fn plays_reach_both_computers(&self) {
+        let (a, b) = (&self.a, &self.b);
+        let dbs = [(); 2].map(|()| Arc::new(DatabaseService::open_in_memory()));
+        for (db, song) in dbs.iter().zip(["a", "b"]) {
+            save_two_plays(db, song);
+        }
+        let [ours, theirs] = &dbs;
+        // At the same moment: one of them gets a 409.
+        let (one, two) = tokio::join!(self.sync_plays(a, ours), self.sync_plays(b, theirs));
+        assert!(one.1.is_ok() && two.1.is_ok());
+        self.sync_plays(a, ours).await.1.unwrap();
+        self.sync_plays(b, theirs).await.1.unwrap();
+        let both =
+            [("Song a", 30_000), ("Song b", 30_000)].map(|(title, ms)| (title.to_owned(), ms, ms));
+        assert_eq!(played(ours), both);
+        assert_eq!(played(theirs), both);
+        let before = self.versions().await;
+        let prefix = format!("woofmusic.plays.{}.", self.account.account_name(PLAYS_ID));
+        assert!(before.iter().any(|(key, _)| key.starts_with(&prefix)));
+        assert_eq!(self.sync_plays(a, ours).await, (false, Ok(())));
+        assert_eq!(self.versions().await, before, "nothing new is saved");
+        self.longer_and_deleted_plays_sync(ours, theirs).await;
+    }
+
+    /// A longer play, and one deleted on the other computer; then a new
+    /// database and another Google account.
+    async fn longer_and_deleted_plays_sync(
+        &self,
+        ours: &Arc<DatabaseService>,
+        theirs: &Arc<DatabaseService>,
+    ) {
+        let (a, b) = (&self.a, &self.b);
+        let of = "SELECT id FROM event WHERE song_id = ?";
+        let event = |db: &DatabaseService, song: &str| -> i64 {
+            db.read(|db| db.query_row(of, [song], |row| row.get(0)))
+                .unwrap()
+        };
+        ours.add_play_time("a", Some(event(ours, "a")), 12_000)
+            .unwrap();
+        HistoryViewModel::delete_events(theirs, &[event(theirs, "b")]).unwrap();
+        assert_eq!(self.sync_plays(a, ours).await, (false, Ok(())));
+        assert_eq!(self.sync_plays(b, theirs).await, (true, Ok(())));
+        assert_eq!(self.sync_plays(a, ours).await, (true, Ok(())));
+        let left = [("Song a".to_owned(), 42_000, 42_000)];
+        assert_eq!(played(ours), left);
+        assert_eq!(played(theirs), left);
+
+        // A new database with the old state gets its plays back, not the deleted one.
+        let lost = Arc::new(DatabaseService::open_in_memory());
+        assert_eq!(self.sync_plays(a, &lost).await, (true, Ok(())));
+        assert_eq!(played(&lost), left);
+        // Another Google account with the same code has its own plays.
+        let other = Arc::new(DatabaseService::open_in_memory());
+        let state = a.dir.join("other.json");
+        let synced = play_sync::sync(
+            &self.cloud,
+            &self.account,
+            "cat@example.com",
+            other.clone(),
+            &state,
+        );
+        assert_eq!(synced.await, (false, Ok(())));
+        assert!(played(&other).is_empty());
+    }
+
+    /// The account is gone: a 401, and nothing on the device changes.
+    async fn deleted_account_changes_nothing(&self) {
+        let (a, account) = (&self.a, &self.account);
+        let (settings, state) = (a.settings(), a.state());
+        let request = self
+            .http
+            .delete(format!("{}/api/sync/account", self.server));
+        let deleted = request.bearer_auth(account).send().await.unwrap();
+        assert_eq!(deleted.status(), 204);
+        let gone = a.sync(&self.cloud, 12000).await;
+        assert_eq!(gone.err(), Some(SyncError::UnknownCode));
+        assert!(a.settings().prefs == settings.prefs && a.state() == state);
+        assert!(a.settings().transitions == settings.transitions);
+        assert_eq!(a.settings().skip_non_music, settings.skip_non_music);
+        assert_eq!(a.store.load(), Ok(Some(account.clone())));
+    }
+}
+
+/// The Google account whose plays sync in the live test.
+const PLAYS_ID: &str = "Pup@Example.com";
+
+/// Each play's title, play time and total play time, by title.
+fn played(db: &DatabaseService) -> Vec<(String, i64, i64)> {
+    let sql = "SELECT title, play_time, total_play_time FROM event
+               JOIN song ON song.id = song_id ORDER BY title";
+    db.read(|db| {
+        db.prepare(sql)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect()
+    })
+    .unwrap()
+}
+
+/// "Song `song`" played for 30 s, as a play time and a playback.
+fn save_two_plays(db: &DatabaseService, song: &str) {
+    let song = SongItem {
+        video_id: song.into(),
+        title: format!("Song {song}"),
+        ..SongItem::default()
+    };
+    let records = [
+        PlayRecord::PlayTime {
+            video_id: song.video_id.clone(),
+            event: Default::default(),
+            ms: 30_000,
+        },
+        PlayRecord::Playback {
+            video_id: song.video_id.clone(),
+            event: Default::default(),
+            ms: 30_000,
+        },
+    ];
+    playback_state_service::save(db, Some(&song), &records).unwrap();
 }
 
 /// Music moves from one device to another through the real Worker. Run it as

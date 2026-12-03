@@ -177,35 +177,18 @@ impl YTItem {
         let page_type = HomePageParser::extract_page_type(renderer);
         let has_watch = HomePageParser::has_watch_endpoint(renderer);
 
-        // Determine isEpisode
-        let is_non_music_audio_track =
-            page_type == Some("MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE");
         let subtitle_runs = flex_text_runs(&flex_columns, 1);
-        let is_first_subtitle_episode = subtitle_runs
-            .first()
-            .and_then(|r| as_string(r.get("text")))
-            .is_some_and(|t| t.trim() == "Episode");
-        let has_podcast_link = subtitle_runs.iter().any(|r| {
-            HomePageParser::extract_page_type(r) == Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE")
-        });
-        let is_episode = is_non_music_audio_track || is_first_subtitle_episode || has_podcast_link;
-
-        if is_episode {
-            let video_id = extract_video_id(renderer).unwrap_or_default();
-            if !video_id.is_empty() {
-                let segments = split_runs_by_separator(&subtitle_runs);
-                let podcast_name = segments.last().map(|seg| seg.join(" "));
-                return Some(YTItem::Episode(EpisodeItem {
-                    video_id: video_id.to_string(),
-                    title,
-                    artists: podcast_name
-                        .map(|name| vec![YTArtist::named(ArtistCredits::cleaned_name(&name))])
-                        .unwrap_or_default(),
-                    duration: DurationFormat::parse_renderer_duration(renderer),
-                    thumbnail_url,
-                    ..EpisodeItem::default()
-                }));
-            }
+        if is_episode_row(page_type, &subtitle_runs)
+            && let Some(video_id) = extract_video_id(renderer).filter(|id| !id.is_empty())
+        {
+            return Some(YTItem::Episode(EpisodeItem {
+                video_id: video_id.to_string(),
+                title,
+                artists: podcast_artists(&subtitle_runs),
+                duration: DurationFormat::parse_renderer_duration(renderer),
+                thumbnail_url,
+                ..EpisodeItem::default()
+            }));
         }
 
         if (has_watch || page_type.is_none())
@@ -221,80 +204,132 @@ impl YTItem {
                 None
             };
         };
-        let browse_id = browse_id.to_string();
+        let card = Card {
+            browse_id: browse_id.to_string(),
+            title,
+            thumbnail_url,
+        };
+        browse_row(renderer, &subtitle_runs, page_type, card)
+    }
+}
 
-        match page_type {
-            Some("MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK") => {
-                let runs = flex_text_runs(&flex_columns, 1);
-                let mut year = None;
-                for seg in split_runs_by_separator(&runs) {
-                    if let Some(y) = seg.first().and_then(|t| t.parse::<i64>().ok())
-                        && y > 1900
-                        && y < 2100
-                    {
-                        year = Some(y);
-                    }
-                }
-                Some(YTItem::Album(AlbumItem {
-                    browse_id,
-                    title,
-                    artists: credits_to_artists(&runs),
-                    year,
-                    thumbnail_url,
-                    playlist_id: extract_playlist_id(renderer).map(str::to_string),
-                    is_explicit: has_explicit_badge(renderer),
-                }))
-            }
-            Some("MUSIC_PAGE_TYPE_ARTIST") => Some(YTItem::Artist(ArtistItem {
-                browse_id,
-                name: title,
-                thumbnail_url,
-                is_subscribed: false,
-            })),
-            Some("MUSIC_PAGE_TYPE_PLAYLIST") => Some(YTItem::Playlist(PlaylistItem {
-                id: browse_id,
-                title,
-                author: playlist_author(&flex_text_runs(&flex_columns, 1)),
-                thumbnail_url,
-                song_count: None,
-            })),
-            Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE") => {
-                Some(YTItem::Podcast(PodcastItem {
-                    browse_id,
-                    title,
-                    author: None,
-                    thumbnail_url,
-                }))
-            }
-            Some("MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE") => {
-                EpisodeItem::from(renderer).map(YTItem::Episode)
-            }
-            _ => {
-                if browse_id.starts_with("FElike_") || browse_id.starts_with("VL") {
-                    Some(YTItem::Playlist(PlaylistItem {
-                        id: browse_id,
-                        title,
-                        thumbnail_url,
-                        ..PlaylistItem::default()
-                    }))
-                } else if browse_id.starts_with("UC") {
-                    Some(YTItem::Artist(ArtistItem {
-                        browse_id,
-                        name: title,
-                        thumbnail_url,
-                        is_subscribed: false,
-                    }))
-                } else if browse_id.starts_with("MPREb_") {
-                    Some(YTItem::Album(AlbumItem {
-                        browse_id,
-                        title,
-                        thumbnail_url,
-                        ..AlbumItem::default()
-                    }))
-                } else {
-                    None
-                }
-            }
+/// The podcast an episode row names last in its subtitle, as its artist.
+fn podcast_artists(subtitle_runs: &[&JsonDict]) -> Vec<YTArtist> {
+    let segments = split_runs_by_separator(subtitle_runs);
+    segments
+        .last()
+        .map(|seg| vec![YTArtist::named(ArtistCredits::cleaned_name(&seg.join(" ")))])
+        .unwrap_or_default()
+}
+
+/// A responsive row that opens a page, by its page type. `subtitle_runs`
+/// are the runs of its second flex column.
+fn browse_row(
+    renderer: &JsonDict,
+    subtitle_runs: &[&JsonDict],
+    page_type: Option<&str>,
+    card: Card,
+) -> Option<YTItem> {
+    match page_type {
+        Some("MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK") => {
+            Some(YTItem::Album(AlbumItem {
+                artists: credits_to_artists(subtitle_runs),
+                year: album_year(subtitle_runs),
+                playlist_id: extract_playlist_id(renderer).map(str::to_string),
+                is_explicit: has_explicit_badge(renderer),
+                ..card.album()
+            }))
+        }
+        Some("MUSIC_PAGE_TYPE_ARTIST") => Some(YTItem::Artist(card.artist())),
+        Some("MUSIC_PAGE_TYPE_PLAYLIST") => Some(YTItem::Playlist(PlaylistItem {
+            author: playlist_author(subtitle_runs),
+            ..card.playlist()
+        })),
+        Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE") => Some(YTItem::Podcast(PodcastItem {
+            browse_id: card.browse_id,
+            title: card.title,
+            author: None,
+            thumbnail_url: card.thumbnail_url,
+        })),
+        Some("MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE") => {
+            EpisodeItem::from(renderer).map(YTItem::Episode)
+        }
+        _ => card.by_browse_id(),
+    }
+}
+
+/// A row is a podcast episode: a non-music audio track, or a subtitle that
+/// opens with "Episode" or links a podcast show.
+fn is_episode_row(page_type: Option<&str>, subtitle_runs: &[&JsonDict]) -> bool {
+    let is_non_music_audio_track = page_type == Some("MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE");
+    let is_first_subtitle_episode = subtitle_runs
+        .first()
+        .and_then(|r| as_string(r.get("text")))
+        .is_some_and(|t| t.trim() == "Episode");
+    let has_podcast_link = subtitle_runs.iter().any(|r| {
+        HomePageParser::extract_page_type(r) == Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE")
+    });
+    is_non_music_audio_track || is_first_subtitle_episode || has_podcast_link
+}
+
+/// Release year of an album row: the last subtitle segment that opens with one.
+fn album_year(runs: &[&JsonDict]) -> Option<i64> {
+    split_runs_by_separator(runs)
+        .iter()
+        .rev()
+        .filter_map(|seg| seg.first().and_then(|t| t.parse::<i64>().ok()))
+        .find(|&y| y > 1900 && y < 2100)
+}
+
+/// What every browse row has: the page it opens, its title and its cover.
+struct Card {
+    browse_id: String,
+    title: String,
+    thumbnail_url: Option<String>,
+}
+
+impl Card {
+    /// The row as an album with only these fields.
+    fn album(self) -> AlbumItem {
+        AlbumItem {
+            browse_id: self.browse_id,
+            title: self.title,
+            thumbnail_url: self.thumbnail_url,
+            ..AlbumItem::default()
+        }
+    }
+
+    /// The row as an artist.
+    fn artist(self) -> ArtistItem {
+        ArtistItem {
+            browse_id: self.browse_id,
+            name: self.title,
+            thumbnail_url: self.thumbnail_url,
+            is_subscribed: false,
+        }
+    }
+
+    /// The row as a playlist with only these fields.
+    fn playlist(self) -> PlaylistItem {
+        PlaylistItem {
+            id: self.browse_id,
+            title: self.title,
+            thumbnail_url: self.thumbnail_url,
+            ..PlaylistItem::default()
+        }
+    }
+
+    /// A row without a known page type, told apart by its browse id prefix.
+    fn by_browse_id(self) -> Option<YTItem> {
+        let id = self.browse_id.as_str();
+        if id.starts_with("FElike_") || id.starts_with("VL") {
+            Some(YTItem::Playlist(self.playlist()))
+        } else if id.starts_with("UC") {
+            Some(YTItem::Artist(self.artist()))
+        } else if id.starts_with("MPREb_") {
+            Some(YTItem::Album(self.album()))
+        } else {
+            None
         }
     }
 }
@@ -499,44 +534,10 @@ impl SongItem {
     ) -> SongItem {
         let title = InnerTubeJSON::runs_text(as_dict(renderer.get("title")))
             .unwrap_or_else(|| "Unknown".to_string());
-        let mut artists = Vec::new();
-        let mut album = None;
-        let mut album_id = None;
         let runs = InnerTubeDecode::array(&["subtitle", "runs"], renderer);
-        if let Some(runs) = &runs {
-            for run in runs {
-                let Some(text) = as_string(run.get("text")) else {
-                    continue;
-                };
-                let trimmed = text.trim();
-                if trimmed.is_empty() || trimmed == "•" {
-                    continue;
-                }
-                let bid = InnerTubeDecode::string(
-                    &["navigationEndpoint", "browseEndpoint", "browseId"],
-                    run,
-                );
-                if let Some(bid) = bid.filter(|b| b.starts_with("MPREb_")) {
-                    album = Some(trimmed.to_string());
-                    album_id = Some(bid.to_string());
-                }
-            }
-            artists = credits_to_artists(runs);
-        }
-        let mut sub_segments: Vec<Vec<String>> = vec![Vec::new()];
-        for text in runs
-            .iter()
-            .flatten()
-            .filter_map(|r| as_string(r.get("text")))
-            .map(str::trim)
-        {
-            if text == "•" || text == "·" {
-                sub_segments.push(Vec::new());
-            } else if !text.is_empty() {
-                sub_segments.last_mut().unwrap().push(text.to_string());
-            }
-        }
-        let stats = extract_item_stats(&sub_segments);
+        let (album, album_id) = runs.as_deref().and_then(subtitle_album).unzip();
+        let artists = runs.as_deref().map(credits_to_artists).unwrap_or_default();
+        let stats = extract_item_stats(&subtitle_segments(runs.as_deref().unwrap_or_default()));
         SongItem {
             video_id,
             title,
@@ -554,6 +555,40 @@ impl SongItem {
             ..SongItem::default()
         }
     }
+}
+
+/// Name and browse id of the last subtitle run that opens an album (`MPREb_`).
+fn subtitle_album(runs: &[&JsonDict]) -> Option<(String, String)> {
+    runs.iter().rev().find_map(|run| {
+        let trimmed = as_string(run.get("text"))?.trim();
+        if trimmed.is_empty() || trimmed == "•" {
+            return None;
+        }
+        let bid =
+            InnerTubeDecode::string(&["navigationEndpoint", "browseEndpoint", "browseId"], run)
+                .filter(|b| b.starts_with("MPREb_"))?;
+        Some((trimmed.to_string(), bid.to_string()))
+    })
+}
+
+/// Subtitle texts split into segments at "•" and "·", blanks dropped. The
+/// first segment is always there, even when empty.
+fn subtitle_segments(runs: &[&JsonDict]) -> Vec<Vec<String>> {
+    let texts: Vec<&str> = runs
+        .iter()
+        .filter_map(|r| as_string(r.get("text")))
+        .map(str::trim)
+        .collect();
+    texts
+        .split(|text| *text == "•" || *text == "·")
+        .map(|segment| {
+            segment
+                .iter()
+                .filter(|text| !text.is_empty())
+                .map(|text| text.to_string())
+                .collect()
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -682,43 +717,11 @@ impl EpisodeItem {
         let video_id = extract_video_id(renderer)?.to_string();
         let mut duration = DurationFormat::parse_renderer_duration(renderer);
         if duration == 0
-            && let Some(duration_text) = InnerTubeJSON::runs_text(InnerTubeDecode::dict(
-                &[
-                    "playbackProgress",
-                    "musicPlaybackProgressRenderer",
-                    "durationText",
-                ],
-                renderer,
-            ))
-            .filter(|t| !t.is_empty())
+            && let Some(progress) = progress_duration(renderer)
         {
-            duration = DurationFormat::parse_clock(&duration_text)
-                .or_else(|| DurationFormat::parse_spoken(&duration_text))
-                .unwrap_or(0);
+            duration = progress;
         }
-        // Subtitle runs carry "views • date" alongside the duration.
-        let mut publish_date = None;
-        let mut views_text = None;
-        if let Some(flex_columns) = as_dict_list(renderer.get("flexColumns")) {
-            for run in flex_text_runs(&flex_columns, 1) {
-                let Some(text) = as_string(run.get("text")) else {
-                    continue;
-                };
-                let trimmed = text.trim();
-                if trimmed.is_empty() || trimmed == "•" || trimmed.contains(':') {
-                    continue;
-                }
-                let lower = trimmed.to_lowercase();
-                if lower.contains("view")
-                    || lower.contains("listening")
-                    || lower.contains("download")
-                {
-                    views_text.get_or_insert_with(|| trimmed.to_string());
-                } else {
-                    publish_date.get_or_insert_with(|| trimmed.to_string());
-                }
-            }
-        }
+        let (views_text, publish_date) = episode_views_and_date(renderer);
         Some(EpisodeItem {
             video_id,
             title: two_row_title(renderer),
@@ -764,55 +767,93 @@ fn two_row_title(renderer: &JsonDict) -> String {
         .unwrap_or_else(|| "Unknown".to_string())
 }
 
-fn extract_video_id(renderer: &JsonDict) -> Option<&str> {
-    // 1. Top-level videoId (rare, search result items)
-    if let Some(top) = as_string(renderer.get("videoId")) {
-        return Some(top);
-    }
-
-    // 2. playlistItemData.videoId — primary for playlist / album track rows
-    if let Some(from_item_data) =
-        InnerTubeDecode::string(&["playlistItemData", "videoId"], renderer)
-    {
-        return Some(from_item_data);
-    }
-
-    // 3. flexColumns[0] run navigationEndpoint.watchEndpoint.videoId
-    if let Some(flex_columns) = as_dict_list(renderer.get("flexColumns"))
-        && let Some(first) = flex_columns.first()
-        && let Some(runs) = InnerTubeDecode::array(
-            &["musicResponsiveListItemFlexColumnRenderer", "text", "runs"],
-            first,
-        )
-        && let Some(first_run) = runs.first()
-        && let Some(id) = InnerTubeDecode::string(
-            &["navigationEndpoint", "watchEndpoint", "videoId"],
-            first_run,
-        )
-    {
-        return Some(id);
-    }
-
-    // 4. overlay musicPlayButtonRenderer.playNavigationEndpoint.watchEndpoint.videoId
-    if let Some(overlay_id) = InnerTubeDecode::string(
+/// Length from the playback progress bar's "durationText", 0 when it reads
+/// as no time; `None` without that text.
+fn progress_duration(renderer: &JsonDict) -> Option<i64> {
+    let duration_text = InnerTubeJSON::runs_text(InnerTubeDecode::dict(
         &[
-            "overlay",
-            "musicItemThumbnailOverlayRenderer",
-            "content",
-            "musicPlayButtonRenderer",
-            "playNavigationEndpoint",
-            "watchEndpoint",
-            "videoId",
+            "playbackProgress",
+            "musicPlaybackProgressRenderer",
+            "durationText",
         ],
         renderer,
-    ) {
-        return Some(overlay_id);
-    }
+    ))
+    .filter(|t| !t.is_empty())?;
+    Some(
+        DurationFormat::parse_clock(&duration_text)
+            .or_else(|| DurationFormat::parse_spoken(&duration_text))
+            .unwrap_or(0),
+    )
+}
 
-    // 5. navigationEndpoint.watchEndpoint.videoId (legacy)
+/// The first "views" text and the first other text of an episode row's
+/// subtitle ("views • date" beside the duration).
+fn episode_views_and_date(renderer: &JsonDict) -> (Option<String>, Option<String>) {
+    let mut views_text = None;
+    let mut publish_date = None;
+    let Some(flex_columns) = as_dict_list(renderer.get("flexColumns")) else {
+        return (views_text, publish_date);
+    };
+    let texts = flex_text_runs(&flex_columns, 1)
+        .into_iter()
+        .filter_map(|run| as_string(run.get("text")))
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && *t != "•" && !t.contains(':'));
+    for trimmed in texts {
+        let lower = trimmed.to_lowercase();
+        let is_views =
+            lower.contains("view") || lower.contains("listening") || lower.contains("download");
+        let slot = if is_views {
+            &mut views_text
+        } else {
+            &mut publish_date
+        };
+        slot.get_or_insert_with(|| trimmed.to_string());
+    }
+    (views_text, publish_date)
+}
+
+fn extract_video_id(renderer: &JsonDict) -> Option<&str> {
+    // 1. Top-level videoId (rare, search result items)
+    as_string(renderer.get("videoId"))
+        // 2. playlistItemData.videoId — primary for playlist / album track rows
+        .or_else(|| InnerTubeDecode::string(&["playlistItemData", "videoId"], renderer))
+        // 3. flexColumns[0] run navigationEndpoint.watchEndpoint.videoId
+        .or_else(|| first_flex_run_video_id(renderer))
+        // 4. overlay musicPlayButtonRenderer.playNavigationEndpoint.watchEndpoint.videoId
+        .or_else(|| {
+            InnerTubeDecode::string(
+                &[
+                    "overlay",
+                    "musicItemThumbnailOverlayRenderer",
+                    "content",
+                    "musicPlayButtonRenderer",
+                    "playNavigationEndpoint",
+                    "watchEndpoint",
+                    "videoId",
+                ],
+                renderer,
+            )
+        })
+        // 5. navigationEndpoint.watchEndpoint.videoId (legacy)
+        .or_else(|| {
+            InnerTubeDecode::string(
+                &["navigationEndpoint", "watchEndpoint", "videoId"],
+                renderer,
+            )
+        })
+}
+
+/// The video id the first run of the first flex column plays.
+fn first_flex_run_video_id(renderer: &JsonDict) -> Option<&str> {
+    let flex_columns = as_dict_list(renderer.get("flexColumns"))?;
+    let runs = InnerTubeDecode::array(
+        &["musicResponsiveListItemFlexColumnRenderer", "text", "runs"],
+        flex_columns.first()?,
+    )?;
     InnerTubeDecode::string(
         &["navigationEndpoint", "watchEndpoint", "videoId"],
-        renderer,
+        runs.first()?,
     )
 }
 

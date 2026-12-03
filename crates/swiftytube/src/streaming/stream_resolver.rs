@@ -93,16 +93,7 @@ impl StreamResolver {
             client.client_name, client.client_version
         ));
 
-        let mut signature_timestamp = None;
-        if client.use_signature_timestamp
-            && let Some(provider) = &providers.signature_timestamp
-        {
-            signature_timestamp = provider().await;
-            if let Some(sts) = signature_timestamp {
-                SwiftyTubeLog::debug(&format!("Using signatureTimestamp={sts}"));
-            }
-        }
-
+        let signature_timestamp = Self::signature_timestamp(&client, providers).await;
         let response: PlayerResponse = inner_tube
             .player_response(PlayerArgs {
                 video_id: video_id.to_string(),
@@ -115,33 +106,7 @@ impl StreamResolver {
             })
             .await?;
 
-        let Some(playability_status) = &response.playability_status else {
-            return Err(StreamError::Unplayable {
-                reason: "No playability status in response".into(),
-            });
-        };
-
-        let status = playability_status.status.as_deref();
-        if status != Some("OK") {
-            let reason = playability_status.reason.as_deref().unwrap_or("Unknown");
-            // Tolerate non-OK clients that still return formats.
-            if !client.skip_player_response_validation {
-                SwiftyTubeLog::error(&format!(
-                    "Not playable: status={} reason={reason}",
-                    status.unwrap_or("?")
-                ));
-                return Err(StreamError::Unplayable {
-                    reason: reason.to_string(),
-                });
-            }
-            SwiftyTubeLog::notice(&format!(
-                "Status={} ({reason}) - attempting formats anyway",
-                status.unwrap_or("?")
-            ));
-        } else {
-            SwiftyTubeLog::debug("Playable: status=OK");
-        }
-
+        Self::check_playability(&response, &client)?;
         let Some(streaming_data) = &response.streaming_data else {
             return Err(StreamError::NoStreams);
         };
@@ -163,160 +128,28 @@ impl StreamResolver {
             .chain(adaptive_formats)
             .cloned()
             .collect();
-        let max_video_height = all_formats
-            .iter()
-            .filter_map(|f| f.height)
-            .max()
-            .unwrap_or(0);
-        let has_video_content = max_video_height >= 480;
-        SwiftyTubeLog::debug(&format!(
-            "hasVideoContent={has_video_content} (maxVideoHeight={max_video_height}, video formats: {})",
-            all_formats.iter().filter(|f| f.width.is_some()).count()
-        ));
+        let has_video_content = has_video_content(&all_formats);
+        let selected_format = Self::select_format(adaptive_formats, &all_formats, options)?;
 
-        let fresh = options
-            .preferred_format
-            .as_ref()
-            .and_then(|preferred| adaptive_formats.iter().find(|f| f.itag == preferred.itag));
-        let download_format = if fresh.is_none() && options.for_download {
-            FormatSelector::best_download_format(&all_formats, options.download_quality, 96000)
-        } else {
-            None
-        };
-        let selected_format = if let Some(fresh) = fresh {
-            SwiftyTubeLog::debug(&format!(
-                "Using preferred format itag={}",
-                fresh.itag.unwrap_or(0)
-            ));
-            fresh
-        } else if let Some(download_format) = download_format {
-            download_format
-        } else if let Some(best) =
-            FormatSelector::best_audio_format(&all_formats, options.audio_quality)
-        {
-            best
-        } else {
-            let format_infos: Vec<String> = all_formats
-                .iter()
-                .map(|f| {
-                    format!(
-                        "itag={} mime={} audio={} url={} cipher={}",
-                        f.itag.unwrap_or(0),
-                        f.mime_type.as_deref().unwrap_or("?"),
-                        f.audio_channels.is_some(),
-                        f.url.is_some(),
-                        f.signature_cipher.is_some() || f.cipher.is_some()
-                    )
-                })
-                .collect();
-            SwiftyTubeLog::error(&format!(
-                "No suitable format. Formats: {}",
-                format_infos.join(", ")
-            ));
-            return Err(StreamError::NoSuitableFormat);
-        };
-
-        let stream_url = if let Some(direct_url) =
-            selected_format.url.as_deref().filter(|u| !u.is_empty())
-        {
-            SwiftyTubeLog::debug(&format!("Direct URL: {}...", prefix(direct_url, 120)));
-            direct_url.to_string()
-        } else if let Some(cipher_text) = selected_format
-            .signature_cipher
-            .as_ref()
-            .or(selected_format.cipher.as_ref())
-        {
-            SwiftyTubeLog::debug("Format requires cipher deobfuscation");
-            let (Some(cipher_url), Some(player_js)) = (&providers.cipher_url, &providers.player_js)
-            else {
-                return Err(StreamError::NoStreamUrl);
-            };
-            let player_js_content = player_js().await?;
-            let url = cipher_url(cipher_text.clone(), player_js_content).await?;
-            SwiftyTubeLog::debug(&format!("Resolved cipher URL: {}...", prefix(&url, 120)));
-            url
-        } else {
-            return Err(StreamError::NoStreamUrl);
-        };
-
-        let mut final_stream_url = stream_url;
-        let pot = options
-            .streaming_data_po_token
-            .as_deref()
-            .filter(|_| client.use_web_po_tokens);
-        if let Some(pot) = pot {
-            final_stream_url = Self::appending_po_token(&final_stream_url, pot);
-            SwiftyTubeLog::debug("Appended &pot= to stream URL");
-        }
-
-        let video_details = response.video_details.as_ref();
-        let duration = video_details
-            .and_then(|d| d.length_seconds.as_deref())
-            .and_then(|s| s.parse::<i64>().ok());
-        let music_video_type = video_details.and_then(|d| d.music_video_type.clone());
-
-        let muxed_format = FormatSelector::best_video_format(&all_formats, options.video_quality);
-        let muxed_stream_url = muxed_format
-            .and_then(|f| f.url.as_deref())
-            .filter(|u| !u.is_empty())
-            .map(|url| match pot {
-                Some(pot) => Self::appending_po_token(url, pot),
-                None => url.to_string(),
-            });
-
-        let result = PlaybackResult {
-            stream_url: final_stream_url,
-            itag: selected_format.itag.unwrap_or(0),
-            mime_type: selected_format.mime_type.clone().unwrap_or_default(),
-            bitrate: selected_format.bitrate.unwrap_or(0),
-            audio_quality: selected_format.audio_quality.clone().unwrap_or_default(),
-            video_id: video_details
-                .and_then(|d| d.video_id.clone())
-                .unwrap_or_else(|| video_id.to_string()),
-            title: video_details.and_then(|d| d.title.clone()),
-            author: video_details.and_then(|d| d.author.clone()),
-            duration,
-            expires_in_seconds: streaming_data.expires_in_seconds_value().unwrap_or(0),
-            client_name: client.client_name.to_string(),
-            music_video_type,
+        let stream_url = Self::stream_url(selected_format, providers).await?;
+        let picked = Picked {
+            format: selected_format,
+            stream_url,
             has_video_content,
-            muxed_stream_url,
-            muxed_width: muxed_format.and_then(|f| f.width),
-            muxed_height: muxed_format.and_then(|f| f.height),
-            loudness_db: selected_format.loudness_db,
         };
-        SwiftyTubeLog::debug(&format!(
-            "musicVideoType={}",
-            result.music_video_type.as_deref().unwrap_or("nil")
-        ));
+        let result =
+            Self::playback_result(video_id, &client, &response, picked, &all_formats, options);
 
-        if let (Some(duration), Some(resolved_video_id)) =
-            (duration, video_details.and_then(|d| d.video_id.as_deref()))
-        {
+        if let (Some(duration), Some(resolved_video_id)) = (
+            result.duration,
+            response
+                .video_details
+                .as_ref()
+                .and_then(|d| d.video_id.as_deref()),
+        ) {
             DurationCache::set(resolved_video_id, duration);
         }
-
-        if let Some(handler) = &providers.resolved_format_handler {
-            handler(ResolvedFormatInfo {
-                video_id: result.video_id.clone(),
-                itag: result.itag,
-                mime_type: result.mime_type.clone(),
-                codecs: selected_format.codec(),
-                bitrate: result.bitrate,
-                content_length: selected_format
-                    .content_length
-                    .as_deref()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0),
-                loudness_db: result.loudness_db,
-                playback_url: response
-                    .playback_tracking
-                    .as_ref()
-                    .and_then(|t| t.videostats_playback_url.as_ref())
-                    .and_then(|u| u.base_url.clone()),
-            })
-            .await;
-        }
+        Self::report_format(providers, &result, selected_format, &response).await;
 
         SwiftyTubeLog::debug(&format!(
             "Result: title=\"{}\" author=\"{}\" itag={} quality={} bitrate={}",
@@ -328,6 +161,212 @@ impl StreamResolver {
         ));
 
         Ok(result)
+    }
+
+    /// The result for the picked format: its stream URL with the web PoToken
+    /// when the client takes one, the video's details and the best muxed stream.
+    fn playback_result(
+        video_id: &str,
+        client: &YouTubeClient,
+        response: &PlayerResponse,
+        picked: Picked,
+        all_formats: &[Format],
+        options: &StreamResolveOptions,
+    ) -> PlaybackResult {
+        let pot = options
+            .streaming_data_po_token
+            .as_deref()
+            .filter(|_| client.use_web_po_tokens);
+        let mut final_stream_url = picked.stream_url;
+        if let Some(pot) = pot {
+            final_stream_url = Self::appending_po_token(&final_stream_url, pot);
+            SwiftyTubeLog::debug("Appended &pot= to stream URL");
+        }
+
+        let video_details = response.video_details.as_ref();
+        let muxed_format = FormatSelector::best_video_format(all_formats, options.video_quality);
+        let muxed_stream_url = muxed_format
+            .and_then(|f| f.url.as_deref())
+            .filter(|u| !u.is_empty())
+            .map(|url| match pot {
+                Some(pot) => Self::appending_po_token(url, pot),
+                None => url.to_string(),
+            });
+
+        let format = picked.format;
+        let result = PlaybackResult {
+            stream_url: final_stream_url,
+            itag: format.itag.unwrap_or(0),
+            mime_type: format.mime_type.clone().unwrap_or_default(),
+            bitrate: format.bitrate.unwrap_or(0),
+            audio_quality: format.audio_quality.clone().unwrap_or_default(),
+            video_id: video_details
+                .and_then(|d| d.video_id.clone())
+                .unwrap_or_else(|| video_id.to_string()),
+            title: video_details.and_then(|d| d.title.clone()),
+            author: video_details.and_then(|d| d.author.clone()),
+            duration: video_details
+                .and_then(|d| d.length_seconds.as_deref())
+                .and_then(|s| s.parse::<i64>().ok()),
+            expires_in_seconds: response
+                .streaming_data
+                .as_ref()
+                .and_then(|data| data.expires_in_seconds_value())
+                .unwrap_or(0),
+            client_name: client.client_name.to_string(),
+            music_video_type: video_details.and_then(|d| d.music_video_type.clone()),
+            has_video_content: picked.has_video_content,
+            muxed_stream_url,
+            muxed_width: muxed_format.and_then(|f| f.width),
+            muxed_height: muxed_format.and_then(|f| f.height),
+            loudness_db: format.loudness_db,
+        };
+        SwiftyTubeLog::debug(&format!(
+            "musicVideoType={}",
+            result.music_video_type.as_deref().unwrap_or("nil")
+        ));
+        result
+    }
+
+    /// The player.js signature timestamp, for clients that send one.
+    async fn signature_timestamp(
+        client: &YouTubeClient,
+        providers: &StreamResolveProviders,
+    ) -> Option<i64> {
+        if !client.use_signature_timestamp {
+            return None;
+        }
+        let provider = providers.signature_timestamp.as_ref()?;
+        let signature_timestamp = provider().await;
+        if let Some(sts) = signature_timestamp {
+            SwiftyTubeLog::debug(&format!("Using signatureTimestamp={sts}"));
+        }
+        signature_timestamp
+    }
+
+    /// Fails unless the video is playable; clients that skip validation try
+    /// the formats of a non-OK response anyway.
+    fn check_playability(
+        response: &PlayerResponse,
+        client: &YouTubeClient,
+    ) -> Result<(), StreamError> {
+        let Some(playability_status) = &response.playability_status else {
+            return Err(StreamError::Unplayable {
+                reason: "No playability status in response".into(),
+            });
+        };
+        let status = playability_status.status.as_deref();
+        if status == Some("OK") {
+            SwiftyTubeLog::debug("Playable: status=OK");
+            return Ok(());
+        }
+        let reason = playability_status.reason.as_deref().unwrap_or("Unknown");
+        // Tolerate non-OK clients that still return formats.
+        if !client.skip_player_response_validation {
+            SwiftyTubeLog::error(&format!(
+                "Not playable: status={} reason={reason}",
+                status.unwrap_or("?")
+            ));
+            return Err(StreamError::Unplayable {
+                reason: reason.to_string(),
+            });
+        }
+        SwiftyTubeLog::notice(&format!(
+            "Status={} ({reason}) - attempting formats anyway",
+            status.unwrap_or("?")
+        ));
+        Ok(())
+    }
+
+    /// The format to play: the caller's preferred one when still offered,
+    /// else the download pick, else the best audio.
+    fn select_format<'a>(
+        adaptive_formats: &'a [Format],
+        all_formats: &'a [Format],
+        options: &StreamResolveOptions,
+    ) -> Result<&'a Format, StreamError> {
+        let fresh = options
+            .preferred_format
+            .as_ref()
+            .and_then(|preferred| adaptive_formats.iter().find(|f| f.itag == preferred.itag));
+        if let Some(fresh) = fresh {
+            SwiftyTubeLog::debug(&format!(
+                "Using preferred format itag={}",
+                fresh.itag.unwrap_or(0)
+            ));
+            return Ok(fresh);
+        }
+        let download_format = options
+            .for_download
+            .then(|| {
+                FormatSelector::best_download_format(all_formats, options.download_quality, 96000)
+            })
+            .flatten();
+        if let Some(format) = download_format
+            .or_else(|| FormatSelector::best_audio_format(all_formats, options.audio_quality))
+        {
+            return Ok(format);
+        }
+        let format_infos: Vec<String> = all_formats.iter().map(format_info).collect();
+        SwiftyTubeLog::error(&format!(
+            "No suitable format. Formats: {}",
+            format_infos.join(", ")
+        ));
+        Err(StreamError::NoSuitableFormat)
+    }
+
+    /// The format's URL, deciphered through the providers when it has none.
+    async fn stream_url(
+        format: &Format,
+        providers: &StreamResolveProviders,
+    ) -> Result<String, StreamError> {
+        if let Some(direct_url) = format.url.as_deref().filter(|u| !u.is_empty()) {
+            SwiftyTubeLog::debug(&format!("Direct URL: {}...", prefix(direct_url, 120)));
+            return Ok(direct_url.to_string());
+        }
+        let Some(cipher_text) = format.signature_cipher.as_ref().or(format.cipher.as_ref()) else {
+            return Err(StreamError::NoStreamUrl);
+        };
+        SwiftyTubeLog::debug("Format requires cipher deobfuscation");
+        let (Some(cipher_url), Some(player_js)) = (&providers.cipher_url, &providers.player_js)
+        else {
+            return Err(StreamError::NoStreamUrl);
+        };
+        let player_js_content = player_js().await?;
+        let url = cipher_url(cipher_text.clone(), player_js_content).await?;
+        SwiftyTubeLog::debug(&format!("Resolved cipher URL: {}...", prefix(&url, 120)));
+        Ok(url)
+    }
+
+    /// Hands the resolved format to the app's persist hook, when there is one.
+    async fn report_format(
+        providers: &StreamResolveProviders,
+        result: &PlaybackResult,
+        format: &Format,
+        response: &PlayerResponse,
+    ) {
+        let Some(handler) = &providers.resolved_format_handler else {
+            return;
+        };
+        handler(ResolvedFormatInfo {
+            video_id: result.video_id.clone(),
+            itag: result.itag,
+            mime_type: result.mime_type.clone(),
+            codecs: format.codec(),
+            bitrate: result.bitrate,
+            content_length: format
+                .content_length
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            loudness_db: result.loudness_db,
+            playback_url: response
+                .playback_tracking
+                .as_ref()
+                .and_then(|t| t.videostats_playback_url.as_ref())
+                .and_then(|u| u.base_url.clone()),
+        })
+        .await;
     }
 
     /// Query-escape incl. +, =, &, /. Swift keeps only `.alphanumerics` unescaped.
@@ -399,4 +438,34 @@ impl StreamResolver {
 
 fn prefix(s: &str, n: usize) -> &str {
     s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i])
+}
+
+/// Whether the response carries real video (480p or more); logs what it saw.
+fn has_video_content(formats: &[Format]) -> bool {
+    let max_video_height = formats.iter().filter_map(|f| f.height).max().unwrap_or(0);
+    let has_video_content = max_video_height >= 480;
+    SwiftyTubeLog::debug(&format!(
+        "hasVideoContent={has_video_content} (maxVideoHeight={max_video_height}, video formats: {})",
+        formats.iter().filter(|f| f.width.is_some()).count()
+    ));
+    has_video_content
+}
+
+/// One format as the "no suitable format" log lists it.
+fn format_info(f: &Format) -> String {
+    format!(
+        "itag={} mime={} audio={} url={} cipher={}",
+        f.itag.unwrap_or(0),
+        f.mime_type.as_deref().unwrap_or("?"),
+        f.audio_channels.is_some(),
+        f.url.is_some(),
+        f.signature_cipher.is_some() || f.cipher.is_some()
+    )
+}
+
+/// The format `resolve` picked, with its playable URL.
+struct Picked<'a> {
+    format: &'a Format,
+    stream_url: String,
+    has_video_content: bool,
 }

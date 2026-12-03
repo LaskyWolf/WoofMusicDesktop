@@ -66,18 +66,7 @@ impl SearchParser {
         let Some(contents) = as_dict(json.get("contents")) else {
             return Vec::new();
         };
-
-        let tabbed = InnerTubeDecode::array(&["tabbedSearchResultsRenderer", "tabs"], contents)
-            .and_then(|tabs| tabs.first().copied())
-            .and_then(|tab| {
-                InnerTubeDecode::dict(&["tabRenderer", "content", "sectionListRenderer"], tab)
-            });
-        let section_list = match tabbed {
-            Some(tabbed) => as_dict_list(tabbed.get("contents")),
-            None => as_dict(contents.get("sectionListRenderer"))
-                .and_then(|slr| as_dict_list(slr.get("contents"))),
-        };
-        let Some(section_list) = section_list else {
+        let Some(section_list) = Self::section_list(contents) else {
             return Vec::new();
         };
 
@@ -85,40 +74,7 @@ impl SearchParser {
         for section in section_list {
             // MARK: Top result
             if let Some(card_shelf) = as_dict(section.get("musicCardShelfRenderer")) {
-                let basic_header = InnerTubeDecode::dict(
-                    &["header", "musicCardShelfHeaderBasicRenderer"],
-                    card_shelf,
-                );
-                let title = Self::runs_text(basic_header.and_then(|h| h.get("title")))
-                    .unwrap_or(TOP_RESULT_TITLE);
-                let mut items: Vec<YTItem> = Vec::new();
-                items.extend(Self::parse_top_result(card_shelf));
-                // The songs under an artist card leave their own artist out
-                // ("Song • 1:36"): they are that artist's.
-                let owner = match items.first() {
-                    Some(YTItem::Artist(artist)) => Some(YTArtist {
-                        name: artist.name.clone(),
-                        id: Some(artist.browse_id.clone()),
-                    }),
-                    _ => None,
-                };
-                for mut item in responsive_items(card_shelf.get("contents")) {
-                    if let (YTItem::Song(song), Some(owner)) = (&mut item, &owner)
-                        && song.artists.is_empty()
-                    {
-                        song.artists.push(owner.clone());
-                    }
-                    if items.first().is_none_or(|first| first.id() != item.id()) {
-                        items.push(item);
-                    }
-                }
-                if !items.is_empty() {
-                    all_sections.push(SearchSection::new(
-                        title,
-                        items,
-                        Self::top_result_detail(card_shelf),
-                    ));
-                }
+                all_sections.extend(Self::top_result_section(card_shelf));
             }
 
             // MARK: Shelf
@@ -136,17 +92,65 @@ impl SearchParser {
             // MARK: Fallback section
             if let Some(item_section) = as_dict(section.get("itemSectionRenderer")) {
                 let items = responsive_items(item_section.get("contents"));
-                if !items.is_empty() {
-                    all_sections.extend(Self::group_items_by_type(items));
-                }
+                all_sections.extend(Self::group_items_by_type(items));
             }
         }
 
+        all_sections.retain(|s| !UNSUPPORTED_SECTIONS.contains(&s.title.as_str()));
+        Self::merged_in_order(Self::moving_videos(all_sections))
+    }
+
+    /// The result sections: those of the first tab, or of the bare section list.
+    fn section_list(contents: &JsonDict) -> Option<Vec<&JsonDict>> {
+        let tabbed = InnerTubeDecode::array(&["tabbedSearchResultsRenderer", "tabs"], contents)
+            .and_then(|tabs| tabs.first().copied())
+            .and_then(|tab| {
+                InnerTubeDecode::dict(&["tabRenderer", "content", "sectionListRenderer"], tab)
+            });
+        match tabbed {
+            Some(tabbed) => as_dict_list(tabbed.get("contents")),
+            None => as_dict(contents.get("sectionListRenderer"))
+                .and_then(|slr| as_dict_list(slr.get("contents"))),
+        }
+    }
+
+    /// The top result card and the rows under it; None when it has neither.
+    fn top_result_section(card_shelf: &JsonDict) -> Option<SearchSection> {
+        let basic_header =
+            InnerTubeDecode::dict(&["header", "musicCardShelfHeaderBasicRenderer"], card_shelf);
+        let title =
+            Self::runs_text(basic_header.and_then(|h| h.get("title"))).unwrap_or(TOP_RESULT_TITLE);
+        let mut items: Vec<YTItem> = Vec::new();
+        items.extend(Self::parse_top_result(card_shelf));
+        // The songs under an artist card leave their own artist out
+        // ("Song • 1:36"): they are that artist's.
+        let owner = match items.first() {
+            Some(YTItem::Artist(artist)) => Some(YTArtist {
+                name: artist.name.clone(),
+                id: Some(artist.browse_id.clone()),
+            }),
+            _ => None,
+        };
+        for mut item in responsive_items(card_shelf.get("contents")) {
+            if let (YTItem::Song(song), Some(owner)) = (&mut item, &owner)
+                && song.artists.is_empty()
+            {
+                song.artists.push(owner.clone());
+            }
+            if items.first().is_none_or(|first| first.id() != item.id()) {
+                items.push(item);
+            }
+        }
+        (!items.is_empty())
+            .then(|| SearchSection::new(title, items, Self::top_result_detail(card_shelf)))
+    }
+
+    /// Sections with the same title merged into one, in the fixed order.
+    fn merged_in_order(sections: Vec<SearchSection>) -> Vec<SearchSection> {
         // Swift groups through a Dictionary (unordered) and then sorts by the
         // fixed order; titles outside it keep first-seen order here.
         let mut grouped: Vec<(String, Vec<SearchSection>)> = Vec::new();
-        all_sections.retain(|s| !UNSUPPORTED_SECTIONS.contains(&s.title.as_str()));
-        for section in Self::moving_videos(all_sections) {
+        for section in sections {
             match grouped
                 .iter_mut()
                 .find(|(title, _)| *title == section.title)
@@ -269,7 +273,11 @@ impl SearchParser {
         }
 
         let browse = nav.and_then(|n| as_dict(n.get("browseEndpoint")))?;
-        let browse_id = as_string(browse.get("browseId"))?.to_string();
+        let card = TopCard {
+            browse_id: as_string(browse.get("browseId"))?.to_string(),
+            title,
+            thumbnail_url,
+        };
         let page_type = InnerTubeDecode::string(
             &[
                 "browseEndpointContextSupportedConfigs",
@@ -278,57 +286,12 @@ impl SearchParser {
             ],
             browse,
         );
-
-        let album = |browse_id: String, title: String, thumbnail_url: Option<String>| {
-            YTItem::Album(AlbumItem {
-                browse_id,
-                title,
-                thumbnail_url,
-                ..AlbumItem::default()
-            })
-        };
-        let artist = |browse_id: String, name: String, thumbnail_url: Option<String>| {
-            YTItem::Artist(ArtistItem {
-                browse_id,
-                name,
-                thumbnail_url,
-                is_subscribed: false,
-            })
-        };
-        let playlist = |browse_id: String, title: String, thumbnail_url: Option<String>| {
-            YTItem::Playlist(PlaylistItem {
-                id: browse_id
-                    .strip_prefix("VL")
-                    .unwrap_or(&browse_id)
-                    .to_string(),
-                title,
-                thumbnail_url,
-                ..PlaylistItem::default()
-            })
-        };
-
         match page_type {
-            Some("MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK") => {
-                Some(album(browse_id, title, thumbnail_url))
-            }
-            Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL") => {
-                Some(artist(browse_id, title, thumbnail_url))
-            }
-            Some("MUSIC_PAGE_TYPE_PLAYLIST") => Some(playlist(browse_id, title, thumbnail_url)),
-            Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE") => {
-                Some(YTItem::Podcast(PodcastItem {
-                    browse_id,
-                    title,
-                    author: None,
-                    thumbnail_url,
-                }))
-            }
-            _ if browse_id.starts_with("VL") => Some(playlist(browse_id, title, thumbnail_url)),
-            _ if browse_id.starts_with("UC") || browse_id.starts_with("MPCH") => {
-                Some(artist(browse_id, title, thumbnail_url))
-            }
-            _ if browse_id.starts_with("MPREb_") => Some(album(browse_id, title, thumbnail_url)),
-            _ => None,
+            Some("MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK") => Some(card.album()),
+            Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL") => Some(card.artist()),
+            Some("MUSIC_PAGE_TYPE_PLAYLIST") => Some(card.playlist()),
+            Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE") => Some(card.podcast()),
+            _ => card.by_browse_id(),
         }
     }
 
@@ -349,5 +312,72 @@ impl SearchParser {
     fn runs_text(value: Option<&Value>) -> Option<&str> {
         let runs = as_dict_list(as_dict(value)?.get("runs"))?;
         as_string(runs.first()?.get("text"))
+    }
+}
+
+/// What the top result card opens: its page, its title and its cover.
+struct TopCard {
+    browse_id: String,
+    title: String,
+    thumbnail_url: Option<String>,
+}
+
+impl TopCard {
+    /// The card as an album with only these fields.
+    fn album(self) -> YTItem {
+        YTItem::Album(AlbumItem {
+            browse_id: self.browse_id,
+            title: self.title,
+            thumbnail_url: self.thumbnail_url,
+            ..AlbumItem::default()
+        })
+    }
+
+    /// The card as an artist.
+    fn artist(self) -> YTItem {
+        YTItem::Artist(ArtistItem {
+            browse_id: self.browse_id,
+            name: self.title,
+            thumbnail_url: self.thumbnail_url,
+            is_subscribed: false,
+        })
+    }
+
+    /// The card as a playlist, its id without the "VL" prefix.
+    fn playlist(self) -> YTItem {
+        YTItem::Playlist(PlaylistItem {
+            id: self
+                .browse_id
+                .strip_prefix("VL")
+                .unwrap_or(&self.browse_id)
+                .to_string(),
+            title: self.title,
+            thumbnail_url: self.thumbnail_url,
+            ..PlaylistItem::default()
+        })
+    }
+
+    /// The card as a podcast show.
+    fn podcast(self) -> YTItem {
+        YTItem::Podcast(PodcastItem {
+            browse_id: self.browse_id,
+            title: self.title,
+            author: None,
+            thumbnail_url: self.thumbnail_url,
+        })
+    }
+
+    /// A card without a known page type, told apart by its browse id prefix.
+    fn by_browse_id(self) -> Option<YTItem> {
+        let id = self.browse_id.as_str();
+        if id.starts_with("VL") {
+            Some(self.playlist())
+        } else if id.starts_with("UC") || id.starts_with("MPCH") {
+            Some(self.artist())
+        } else if id.starts_with("MPREb_") {
+            Some(self.album())
+        } else {
+            None
+        }
     }
 }
