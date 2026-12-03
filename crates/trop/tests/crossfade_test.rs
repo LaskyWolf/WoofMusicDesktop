@@ -455,7 +455,14 @@ fn a_style_waits_three_mixes_before_it_plays_again() {
     let mut timed = Vec::new();
     for v in 1..=30 {
         let recent: Vec<Style> = beat_matched.iter().rev().take(3).copied().collect();
-        beat_matched.push(mix_planner::style(&mix, Some(PERIOD), 10.0, outro, v, &recent));
+        beat_matched.push(mix_planner::style(
+            &mix,
+            Some(PERIOD),
+            10.0,
+            outro,
+            v,
+            &recent,
+        ));
         let recent: Vec<Style> = timed.iter().rev().take(3).copied().collect();
         timed.push(mix_planner::timed_style(true, v, &recent));
     }
@@ -1026,7 +1033,9 @@ fn half_or_double_tempo_still_matches() {
 
 #[test]
 fn timed_styles_rotate_through_every_effect() {
-    let mut all: Vec<Style> = (0..12).map(|v| mix_planner::timed_style(true, v, &[])).collect();
+    let mut all: Vec<Style> = (0..12)
+        .map(|v| mix_planner::timed_style(true, v, &[]))
+        .collect();
     all.sort_by_key(|s| s.as_str());
     all.dedup();
     assert_eq!(

@@ -7,8 +7,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use iced::widget::shader::{self, Viewport};
 use iced::{Color, Element, Length, Point, Rectangle, mouse, wgpu};
@@ -168,7 +168,9 @@ pub fn hit(point: Point) -> Option<u64> {
             .filter(|(_, (rect, _, at))| {
                 latest.duration_since(*at) < Duration::from_millis(50) && rect.contains(point)
             })
-            .min_by(|(_, (a, ..)), (_, (b, ..))| (a.width * a.height).total_cmp(&(b.width * b.height)))
+            .min_by(|(_, (a, ..)), (_, (b, ..))| {
+                (a.width * a.height).total_cmp(&(b.width * b.height))
+            })
             .map(|(id, _)| *id)
     })
 }
@@ -242,12 +244,16 @@ fn shade<'a, Message: 'a>(glass: Glass) -> Element<'a, Message> {
     let glow = GLOW.get();
     BUILT.with_borrow_mut(|built| built.insert(glass.id));
     iced::widget::shader(Glass {
-        glow: if glow.on == Some(glass.id) { glow } else { Glow::NONE },
+        glow: if glow.on == Some(glass.id) {
+            glow
+        } else {
+            Glow::NONE
+        },
         ..glass
     })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// The controls' blur, logical px.

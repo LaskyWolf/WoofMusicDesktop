@@ -4,7 +4,9 @@
 use std::time::{Duration, Instant};
 
 use iced::advanced::widget::{Operation, Tree, tree};
-use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer};
+use iced::advanced::{
+    Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer,
+};
 use iced::{Element, Event, Length, Rectangle, Size, Theme, Transformation, Vector, window};
 
 use crate::liquid::Bounce;

@@ -94,7 +94,14 @@ const HOME: [Part; 2] = [
         keys: &[
             (0.0, REST),
             (0.28, REST),
-            (0.34, Pose { sx: 1.08, sy: 0.88, ..REST }),
+            (
+                0.34,
+                Pose {
+                    sx: 1.08,
+                    sy: 0.88,
+                    ..REST
+                },
+            ),
             (0.46, REST),
         ],
     },
@@ -274,7 +281,9 @@ fn fire(t: f32) -> Option<String> {
     };
     outer.path(&OUTER, t, &mut d);
     core.path(&CORE, t, &mut d);
-    Some(format!(r##"<path fill="#fff" fill-rule="evenodd" d="{d}"/>"##))
+    Some(format!(
+        r##"<path fill="#fff" fill-rule="evenodd" d="{d}"/>"##
+    ))
 }
 
 #[cfg(test)]

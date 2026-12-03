@@ -17,9 +17,9 @@ use iced::{
 use trop::history::history_view_model::HistoryRow;
 use trop::networking::models::yt_item::SongItem;
 
+use crate::components::tab_glyphs;
 use crate::frame::{self, at, frame};
 use crate::glide::{self, Glide};
-use crate::components::tab_glyphs;
 use crate::liquid::{Blob, Bounce, Pose};
 use crate::{App, Message, Route, glass, icons, search, theme, tiles, title_bar, ui};
 
@@ -234,10 +234,7 @@ impl Touch {
     const SHORTEST: Duration = Duration::from_millis(250);
 
     pub fn moving(&self) -> bool {
-        self.lets_go.is_some()
-            || self.glow.moving()
-            || self.spread.moving()
-            || self.bounce.moving()
+        self.lets_go.is_some() || self.glow.moving() || self.spread.moving() || self.bounce.moving()
     }
 
     /// Each frame: springs back once a short tap has shown.
@@ -2046,7 +2043,10 @@ fn minutes_left(songs: &[SongItem]) -> String {
 pub(crate) fn left_behind<'a>(glow: glass::Glow) -> Option<Element<'a, Message>> {
     let id = glow.on?;
     let (rect, radius, fade) = glass::left_behind(glow)?;
-    Some(at(rect, glass::fading(id, radius, BAR_TINT, BAR_BLUR, fade)))
+    Some(at(
+        rect,
+        glass::fading(id, radius, BAR_TINT, BAR_BLUR, fade),
+    ))
 }
 
 /// Menus' and popovers' glass: the bar's.

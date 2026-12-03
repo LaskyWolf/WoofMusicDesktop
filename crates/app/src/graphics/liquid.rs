@@ -302,7 +302,10 @@ impl Bounce {
 
     /// At `now`, for what keeps its own clock.
     pub fn value_at(&self, now: Instant) -> f32 {
-        if self.since.is_some_and(|at| now.saturating_duration_since(at) < PRESS_REST) {
+        if self
+            .since
+            .is_some_and(|at| now.saturating_duration_since(at) < PRESS_REST)
+        {
             self.spring.after(self.time(now)).0
         } else {
             self.spring.to

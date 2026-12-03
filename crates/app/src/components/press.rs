@@ -87,10 +87,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Press<'_, Message> {
         let Down(down) = tree.state.downcast_mut::<Down>();
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(point) = cursor
-                    .position()
-                    .filter(|point| (self.counts)(*point))
-                {
+                if let Some(point) = cursor.position().filter(|point| (self.counts)(*point)) {
                     *down = true;
                     shell.publish((self.on)(Some(point)));
                 }

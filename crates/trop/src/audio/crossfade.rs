@@ -601,7 +601,14 @@ impl Crossfade {
         }
         let recent = &self.recent_styles;
         let style = if mix.is_beat_matched() {
-            mix_planner::style(mix, current_echo_delay, room, cues(), self.mix_count + 1, recent)
+            mix_planner::style(
+                mix,
+                current_echo_delay,
+                room,
+                cues(),
+                self.mix_count + 1,
+                recent,
+            )
         } else if wants_auto_mix {
             // No common beat: still an AutoMix effect, timed by the clock.
             mix_planner::timed_style(current_echo_delay.is_some(), self.mix_count + 1, recent)
