@@ -6,7 +6,7 @@ exclude = ["crates/fixtures", "vendor"]
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-or-later"
-version = "0.1.0"
+version = "2.0.0"
 
 # ponytail: two patches of iced_wgpu ("WoofMusic patch" in
 # vendor/iced_wgpu/src/window/compositor.rs): the glass can read the pixels

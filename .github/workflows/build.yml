@@ -58,7 +58,10 @@ jobs:
         shell: bash
         run: |
           for file in WoofMusic-x86_64.AppImage target/installer/*.exe; do
-            [ -f "$file" ] && (cd "$(dirname "$file")" && sha256sum "$(basename "$file")" > "$(basename "$file").sha256")
+            # Each runner builds one of the two: skip the other.
+            if [ -f "$file" ]; then
+              (cd "$(dirname "$file")" && sha256sum "$(basename "$file")" > "$(basename "$file").sha256")
+            fi
           done
       # Opens the app, saves a picture of its first page and quits.
       - name: Launch on Windows
