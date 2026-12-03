@@ -449,12 +449,6 @@ fn card<'a>(app: &'a App, item: &'a YTItem, album: &'a AlbumItem) -> Element<'a,
     let tint = colors(app, cover_url);
 
     let kind = state.shelf.as_ref().and_then(|shelf| shelf.kinds.get(id));
-    let meta: Vec<String> = kind
-        .cloned()
-        .into_iter()
-        .chain(album.year.map(|year| year.to_string()))
-        .collect();
-    let artists: Vec<&str> = album.artists.iter().map(|a| a.name.as_str()).collect();
 
     let slide = state.disc.out(id, Instant::now()) * DISC_SLIDE;
     let margin = (COVER - DISC) / 2.0;
@@ -472,21 +466,7 @@ fn card<'a>(app: &'a App, item: &'a YTItem, album: &'a AlbumItem) -> Element<'a,
     });
     let cover = ui::marked(cover, COVER, crate::downloads::is_complete(id), false);
 
-    let width = CARD.width - 2.0 * INSET;
-    let line = |words: &str, size: f32, weight: Weight, alpha: f32| {
-        text(ui::fit(words, width, size))
-            .size(size)
-            .font(theme::weight(weight))
-            .color(Color::WHITE.scale_alpha(alpha))
-            .wrapping(text::Wrapping::None)
-    };
-    let line_of =
-        |words: String, size, weight| (!words.is_empty()).then(|| line(&words, size, weight, 0.85));
-    let words = column![]
-        .push(line_of(meta.join(" · "), 11.0, Weight::Semibold))
-        .push(line(&album.title, 15.0, Weight::Semibold, 1.0))
-        .push(line_of(artists.join(", "), 12.0, Weight::Normal))
-        .spacing(2);
+    let words = card_words(album, kind);
     let content = column![
         stack![
             Space::new().width(CARD.width - INSET).height(COVER),
@@ -500,29 +480,7 @@ fn card<'a>(app: &'a App, item: &'a YTItem, album: &'a AlbumItem) -> Element<'a,
     let content = container(content).padding(Padding::from(INSET).right(0.0));
     let face = opens(backdrop(tint, CARD, content), Route::Album(id.to_owned()));
 
-    let save = app.album_saved(id).map(|saved| {
-        let icon = if saved { BOOKMARK_FILL } else { BOOKMARK };
-        button(
-            container(ui::icon(icon, 17.0).style(|_, _| svg::Style {
-                color: Some(Color::WHITE),
-            }))
-            .center(SAVE),
-        )
-        .padding(0)
-        .on_press(Message::Releases(Msg::Save(id.to_owned())))
-        .style(|_, status| {
-            let alpha = if status == button::Status::Hovered {
-                0.3
-            } else {
-                0.18
-            };
-            button::Style {
-                background: Some(Background::Color(Color::WHITE.scale_alpha(alpha))),
-                border: Border::default().rounded(theme::PILL),
-                ..button::Style::default()
-            }
-        })
-    });
+    let save = app.album_saved(id).map(|saved| save_button(saved, id));
     let starting = state.starting.as_ref();
     let loading_since = starting.and_then(|(starting, at)| (starting == id).then_some(*at));
     let play = Message::Releases(Msg::Play(id.to_owned()));
@@ -537,6 +495,58 @@ fn card<'a>(app: &'a App, item: &'a YTItem, album: &'a AlbumItem) -> Element<'a,
         .align_right(CARD.width)
         .align_bottom(CARD.height);
     ui::item_menu(item, stack![face, buttons].into())
+}
+
+/// What the release is and its year, its title, then its artists.
+fn card_words<'a>(album: &'a AlbumItem, kind: Option<&String>) -> Element<'a, Message> {
+    let meta: Vec<String> = kind
+        .cloned()
+        .into_iter()
+        .chain(album.year.map(|year| year.to_string()))
+        .collect();
+    let artists: Vec<&str> = album.artists.iter().map(|a| a.name.as_str()).collect();
+    let width = CARD.width - 2.0 * INSET;
+    let line = |words: &str, size: f32, weight: Weight, alpha: f32| {
+        text(ui::fit(words, width, size))
+            .size(size)
+            .font(theme::weight(weight))
+            .color(Color::WHITE.scale_alpha(alpha))
+            .wrapping(text::Wrapping::None)
+    };
+    let line_of =
+        |words: String, size, weight| (!words.is_empty()).then(|| line(&words, size, weight, 0.85));
+    column![]
+        .push(line_of(meta.join(" · "), 11.0, Weight::Semibold))
+        .push(line(&album.title, 15.0, Weight::Semibold, 1.0))
+        .push(line_of(artists.join(", "), 12.0, Weight::Normal))
+        .spacing(2)
+        .into()
+}
+
+/// The bookmark that saves the album to the library, or removes it.
+fn save_button<'a>(saved: bool, id: &str) -> Element<'a, Message> {
+    let icon = if saved { BOOKMARK_FILL } else { BOOKMARK };
+    button(
+        container(ui::icon(icon, 17.0).style(|_, _| svg::Style {
+            color: Some(Color::WHITE),
+        }))
+        .center(SAVE),
+    )
+    .padding(0)
+    .on_press(Message::Releases(Msg::Save(id.to_owned())))
+    .style(|_, status| {
+        let alpha = if status == button::Status::Hovered {
+            0.3
+        } else {
+            0.18
+        };
+        button::Style {
+            background: Some(Background::Color(Color::WHITE.scale_alpha(alpha))),
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        }
+    })
+    .into()
 }
 
 /// Swift `VinylDisc`: the record turns, the light on it stays.

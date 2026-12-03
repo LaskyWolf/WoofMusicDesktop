@@ -213,49 +213,7 @@ impl App {
 /// Swift `SettingsView`: the account, opening the profile, then the
 /// categories in Swift's sections.
 fn account(account: settings::Account<'_>) -> Element<'_, Message> {
-    let face: Element<'_, Message> = match account.photo {
-        Some(url) => ui::cover(account.covers, Some(url), FACE, FACE / 2.0),
-        None => container(ui::icon(crate::shell::icons::PERSON, FACE / 2.0))
-            .center(FACE)
-            .style(|_| dock::fill(theme::pressed(), FACE / 2.0))
-            .into(),
-    };
-    let (name, what) = if account.signed_in {
-        (account.name, "View profile")
-    } else {
-        ("Not Signed In", "Sign in to sync your library")
-    };
-    let room = Popover::Account.width() - FACE - 90.0;
-    let who = button(
-        row![
-            face,
-            column![
-                text(ui::fit(name, room, 15.0))
-                    .size(15)
-                    .font(theme::weight(Weight::Semibold))
-                    .wrapping(text::Wrapping::None),
-                text(what)
-                    .size(13)
-                    .color(theme::secondary())
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            settings::chevron(),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([8, 12])
-    .on_press(Message::Navigate(Route::Profile))
-    .style(|_, status| button::Style {
-        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-            .then_some(Background::Color(theme::hover())),
-        border: Border::default().rounded(song_menu::RADIUS - song_menu::PAD),
-        text_color: theme::text(),
-        ..button::Style::default()
-    });
+    let who = who(account);
     let tab = |icon, tab: Tab| {
         song_menu::row_button(
             icon,
@@ -285,6 +243,54 @@ fn account(account: settings::Account<'_>) -> Element<'_, Message> {
         ))
         .width(Length::Fill)
         .into()
+}
+
+/// The account's photo and name, opening the profile.
+fn who(account: settings::Account<'_>) -> Element<'_, Message> {
+    let face: Element<'_, Message> = match account.photo {
+        Some(url) => ui::cover(account.covers, Some(url), FACE, FACE / 2.0),
+        None => container(ui::icon(crate::shell::icons::PERSON, FACE / 2.0))
+            .center(FACE)
+            .style(|_| dock::fill(theme::pressed(), FACE / 2.0))
+            .into(),
+    };
+    let (name, what) = if account.signed_in {
+        (account.name, "View profile")
+    } else {
+        ("Not Signed In", "Sign in to sync your library")
+    };
+    let room = Popover::Account.width() - FACE - 90.0;
+    button(
+        row![
+            face,
+            column![
+                text(ui::fit(name, room, 15.0))
+                    .size(15)
+                    .font(theme::weight(Weight::Semibold))
+                    .wrapping(text::Wrapping::None),
+                text(what)
+                    .size(13)
+                    .color(theme::secondary())
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            settings::chevron(),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 12])
+    .on_press(Message::Navigate(Route::Profile))
+    .style(|_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then_some(Background::Color(theme::hover())),
+        border: Border::default().rounded(song_menu::RADIUS - song_menu::PAD),
+        text_color: theme::text(),
+        ..button::Style::default()
+    })
+    .into()
 }
 
 /// `content` as tall as it needs, at most `room`, with its top left corner

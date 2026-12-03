@@ -177,31 +177,7 @@ impl App {
             unseen @ 1..=MAX_COUNT => Some(unseen.to_string()),
             _ => Some(format!("{MAX_COUNT}+")),
         };
-        let bell = bell.push(count.map(|count| {
-            let width = if count.len() == 1 {
-                Length::Fixed(COUNT_HEIGHT)
-            } else {
-                Length::Shrink
-            };
-            let count = container(
-                text(count)
-                    .size(10)
-                    .line_height(1.0)
-                    .font(theme::weight(Weight::Bold))
-                    .color(Color::WHITE),
-            )
-            .center_y(COUNT_HEIGHT)
-            .align_x(Alignment::Center)
-            .width(width)
-            .padding([0, 4])
-            .style(|_| {
-                crate::dock::fill(
-                    crate::tiles::under_white(theme::accent()),
-                    COUNT_HEIGHT / 2.0,
-                )
-            });
-            container(count).align_right(Length::Fill)
-        }));
+        let bell = bell.push(count.map(unseen_badge));
         // Home and Explore show what's new, not what's yours.
         let account = matches!(self.session, Session::SignedIn(_))
             && !matches!(self.route(), Route::Home | Route::Explore);
@@ -558,4 +534,31 @@ pub(crate) mod icons {
     pub const EXPAND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5L13.5 10.5M10 19.5H4.5V14M4.5 19.5l6-6" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
     pub const UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 15l6.5-6.5 6.5 6.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
     pub const DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 9l6.5 6.5L18.5 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+}
+
+/// The count of unseen releases in its capsule, on the bell's corner.
+fn unseen_badge<'a>(count: String) -> Element<'a, Message> {
+    let width = if count.len() == 1 {
+        Length::Fixed(COUNT_HEIGHT)
+    } else {
+        Length::Shrink
+    };
+    let count = container(
+        text(count)
+            .size(10)
+            .line_height(1.0)
+            .font(theme::weight(Weight::Bold))
+            .color(Color::WHITE),
+    )
+    .center_y(COUNT_HEIGHT)
+    .align_x(Alignment::Center)
+    .width(width)
+    .padding([0, 4])
+    .style(|_| {
+        crate::dock::fill(
+            crate::tiles::under_white(theme::accent()),
+            COUNT_HEIGHT / 2.0,
+        )
+    });
+    container(count).align_right(Length::Fill).into()
 }

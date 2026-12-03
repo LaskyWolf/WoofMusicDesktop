@@ -48,6 +48,14 @@ impl App {
                 Task::batch([scroll_page_to(0.0), self.place_shelves()])
             }
             Message::Library(msg) => self.update_library(msg),
+            m @ Message::HomeLoaded(..) => self.handle_home_loaded(m),
+            _ => unreachable!("`handle` sends only these here"),
+        }
+    }
+
+    /// Home's feed arrived, or failed: stale answers are dropped.
+    fn handle_home_loaded(&mut self, message: Message) -> Task<Message> {
+        match message {
             Message::HomeLoaded(load, _) if load != self.services.home_generation() => Task::none(),
             Message::HomeLoaded(_, Ok(feed)) => {
                 // Dev aid: WOOF_PLAY=1 plays the first Home section with songs
@@ -71,7 +79,7 @@ impl App {
                 }
                 Task::none()
             }
-            _ => unreachable!("`handle` sends only these here"),
+            _ => unreachable!("`handle_account` sends only these here"),
         }
     }
 

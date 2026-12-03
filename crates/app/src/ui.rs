@@ -690,19 +690,8 @@ impl<'a> SongRow<'a> {
         let is_playable = crate::downloads::is_playable(song);
         // The queue's own song stays as it is.
         let shown = shown(is_playable || self.in_queue && self.playing);
-        let lead: Element<'b, Message> = if self.show_cover {
-            faded_cover(self.covers, song.thumbnail_url.as_deref(), 40.0, 6.0, shown)
-        } else {
-            let color = if self.playing {
-                theme::accent_text()
-            } else {
-                theme::secondary()
-            };
-            let number = text((self.index + 1).to_string()).size(14);
-            container(number.color(color.scale_alpha(shown)))
-                .center_x(28)
-                .into()
-        };
+        let lead = self.lead(song, shown);
+        let play = self.play_message(song);
         let is_marked = self.shows_mark && crate::downloads::is_saved(&song.video_id);
         let mark = if is_marked { MARK_SPACE } else { 0.0 };
         let (title, subtitle) = match self.room.map(|room| room - mark) {
@@ -735,11 +724,6 @@ impl<'a> SongRow<'a> {
         .spacing(14)
         .align_y(Alignment::Center)
         .height(TRACK_ROW);
-        let play = if self.with_radio {
-            Message::PlayWithRadio(Box::new(song.clone()))
-        } else {
-            Message::PlayQueue(self.songs.clone(), self.index)
-        };
         let row = clickable(
             container(content).padding([0, 8]),
             is_playable.then_some(play),
@@ -748,6 +732,31 @@ impl<'a> SongRow<'a> {
         let row = with_progress(row, &song.video_id);
         let place = Some((self.songs.clone(), self.index));
         crate::song_menu::on_right_click(row, song, place)
+    }
+
+    /// The row's start: the song's cover, or its number in the list.
+    fn lead<'b>(&self, song: &SongItem, shown: f32) -> Element<'b, Message> {
+        if self.show_cover {
+            return faded_cover(self.covers, song.thumbnail_url.as_deref(), 40.0, 6.0, shown);
+        }
+        let color = if self.playing {
+            theme::accent_text()
+        } else {
+            theme::secondary()
+        };
+        let number = text((self.index + 1).to_string()).size(14);
+        container(number.color(color.scale_alpha(shown)))
+            .center_x(28)
+            .into()
+    }
+
+    /// What a click sends: the song and its radio, or the list from the song.
+    fn play_message(&self, song: &SongItem) -> Message {
+        if self.with_radio {
+            Message::PlayWithRadio(Box::new(song.clone()))
+        } else {
+            Message::PlayQueue(self.songs.clone(), self.index)
+        }
     }
 }
 

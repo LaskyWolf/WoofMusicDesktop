@@ -434,11 +434,7 @@ impl Discord {
 
     fn sync(&mut self, now: Option<&Now>) {
         if !self.settings.enabled {
-            if let Some(mut client) = self.client.take() {
-                let _ = client.close();
-            }
-            self.shown = None;
-            return;
+            return self.disable();
         }
         let Some(now) = now else {
             return self.clear();
@@ -456,16 +452,32 @@ impl Discord {
         } else {
             0
         };
-        // A playing song's start moves only on a seek: within 3 s, Discord is right.
-        if let Some((id, playing, start)) = &self.shown
-            && *id == now.song.video_id
-            && *playing == now.playing
-            && (start_ms - start).abs() < 3_000
-        {
+        if self.is_shown(now, start_ms) {
             return;
         }
         let end_ms = (now.playing && now.duration > 0.0)
             .then(|| now_ms + ((now.duration - position) * 1000.0) as i64);
+        self.send(now, start_ms, end_ms);
+    }
+
+    /// Closes the connection when the integration is turned off.
+    fn disable(&mut self) {
+        if let Some(mut client) = self.client.take() {
+            let _ = client.close();
+        }
+        self.shown = None;
+    }
+
+    /// True when Discord already shows this song, play state and start.
+    fn is_shown(&self, now: &Now, start_ms: i64) -> bool {
+        // A playing song's start moves only on a seek: within 3 s, Discord is right.
+        self.shown.as_ref().is_some_and(|(id, playing, start)| {
+            *id == now.song.video_id && *playing == now.playing && (start_ms - start).abs() < 3_000
+        })
+    }
+
+    /// Builds the activity and sends it; a failed send drops the connection.
+    fn send(&mut self, now: &Now, start_ms: i64, end_ms: Option<i64>) {
         let artists = crate::ui::artists(&now.song.artists);
         let artist = match artists.as_str() {
             "" => DiscordDefaults::UNKNOWN_ARTIST,

@@ -71,7 +71,27 @@ impl Dial {
 /// The card at `u` pixels per Swift point. `left`: the song's seconds left
 /// at 1×, when it has a length.
 pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
-    let header = row![
+    let header = header(rate, left, u);
+    let presets = presets(rate, u);
+    let card = column![
+        container(header).padding([0.0, 14.0 * u]),
+        Canvas::new(Scale { rate, u })
+            .width(Length::Fill)
+            .height(46.0 * u),
+        container(presets).center_x(Length::Fill),
+    ]
+    .spacing(6.0 * u)
+    .padding([10.0 * u, 0.0]);
+    ui::glass_hug(
+        GLASS,
+        20.0 * u,
+        container(card).width(Length::Fill).height(HEIGHT * u),
+    )
+}
+
+/// The speed, closing the card, the time left at this speed, and the knob.
+fn header<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
+    row![
         button(
             row![
                 text(PlaybackSpeed::label(rate))
@@ -97,8 +117,13 @@ pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
         Canvas::new(Knob { rate }).width(34.0 * u).height(34.0 * u),
     ]
     .spacing(8.0 * u)
-    .align_y(Alignment::Center);
-    let presets = row(playback_speed::PRESETS.iter().map(|&preset| {
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// A button for each preset speed, the current one lit.
+fn presets<'a>(rate: f64, u: f32) -> Element<'a, Message> {
+    row(playback_speed::PRESETS.iter().map(|&preset| {
         let selected = (rate - preset).abs() < 0.001;
         let mut label = PlaybackSpeed::label(preset);
         label.pop();
@@ -130,21 +155,8 @@ pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
         })
         .into()
     }))
-    .spacing(6.0 * u);
-    let card = column![
-        container(header).padding([0.0, 14.0 * u]),
-        Canvas::new(Scale { rate, u })
-            .width(Length::Fill)
-            .height(46.0 * u),
-        container(presets).center_x(Length::Fill),
-    ]
     .spacing(6.0 * u)
-    .padding([10.0 * u, 0.0]);
-    ui::glass_hug(
-        GLASS,
-        20.0 * u,
-        container(card).width(Length::Fill).height(HEIGHT * u),
-    )
+    .into()
 }
 
 /// "32 min left", "1 hr, 5 min left" (Swift's abbreviated hours and minutes).

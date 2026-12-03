@@ -12,7 +12,8 @@ impl App {
                 self.player.starting = false;
                 let video_id = self.player.song().map(|song| song.video_id.clone());
                 let mut failed = None;
-                self.player.error = match (result, &self.services.player) {
+                let player = self.services.player.clone();
+                self.player.error = match (result, player) {
                     (Err(error), player) => {
                         // The previous song would go on playing under the new title.
                         if let Some(player) = player {
@@ -24,33 +25,7 @@ impl App {
                     }
                     (Ok(_), None) => Some("The audio player (libmpv) did not start.".to_owned()),
                     (Ok((url, loudness)), Some(player)) => {
-                        if let Some(song) = self.player.queue.song() {
-                            let show = is_episode(song)
-                                .then(|| self.services.episode_shows().remove(&song.video_id))
-                                .flatten();
-                            player.set_speed(self.speed.select(&song.video_id, show));
-                        }
-                        let mut resume_at = self.player.resume_at;
-                        if std::mem::take(&mut self.player.keeps_time) {
-                            let length = self.player.song().map_or(0.0, |s| s.duration as f64);
-                            let time = player.active_deck().position().or(resume_at);
-                            resume_at = time.filter(|time| *time < length);
-                        }
-                        let error = player
-                            .play(&url, video_id.as_deref(), resume_at, loudness)
-                            .err()
-                            .map(|error| error.to_string());
-                        // A Listen Together guest waits for the room to say play.
-                        let holds = video_id
-                            .as_deref()
-                            .is_some_and(|id| self.together.holds(id));
-                        if std::mem::take(&mut self.player.starts_paused) || holds {
-                            player.set_paused(true);
-                        }
-                        if error.is_none() {
-                            self.player.failures_in_a_row = 0;
-                        }
-                        error
+                        self.play_resolved(&player, &url, video_id.as_deref(), loudness)
                     }
                 };
                 self.read_player();
@@ -62,6 +37,42 @@ impl App {
             }
             _ => unreachable!("`handle` sends only these here"),
         }
+    }
+
+    /// Plays the song's stream at its speed, from where it should resume:
+    /// the player's error, if any.
+    fn play_resolved(
+        &mut self,
+        player: &trop::audio::player_controller::player_controller::PlayerController,
+        url: &str,
+        video_id: Option<&str>,
+        loudness: Option<f64>,
+    ) -> Option<String> {
+        if let Some(song) = self.player.queue.song() {
+            let show = is_episode(song)
+                .then(|| self.services.episode_shows().remove(&song.video_id))
+                .flatten();
+            player.set_speed(self.speed.select(&song.video_id, show));
+        }
+        let mut resume_at = self.player.resume_at;
+        if std::mem::take(&mut self.player.keeps_time) {
+            let length = self.player.song().map_or(0.0, |s| s.duration as f64);
+            let time = player.active_deck().position().or(resume_at);
+            resume_at = time.filter(|time| *time < length);
+        }
+        let error = player
+            .play(url, video_id, resume_at, loudness)
+            .err()
+            .map(|error| error.to_string());
+        // A Listen Together guest waits for the room to say play.
+        let holds = video_id.is_some_and(|id| self.together.holds(id));
+        if std::mem::take(&mut self.player.starts_paused) || holds {
+            player.set_paused(true);
+        }
+        if error.is_none() {
+            self.player.failures_in_a_row = 0;
+        }
+        error
     }
 
     pub(crate) fn handle_toggle_play(&mut self, message: Message) -> Task<Message> {

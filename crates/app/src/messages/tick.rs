@@ -5,40 +5,7 @@ use crate::*;
 impl App {
     pub(crate) fn handle_dismiss(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Dismiss => {
-                if self.welcome.as_ref().is_some_and(welcome::Welcome::is_open) {
-                    self.update(Message::Welcome(welcome::Msg::Back))
-                } else if self.looks.cover_open() {
-                    self.update(Message::FullscreenCover(false))
-                } else if self.speed_dial.is_some_and(|dial| dial.open) {
-                    self.update(Message::SpeedDial(false))
-                } else if self.studio.is_some() {
-                    self.update(Message::Studio(share_card::Msg::Back))
-                } else if self.profile.is_open() {
-                    self.update(Message::Profile(profile::Msg::Close))
-                } else if self.playlist_edit.crop.take().is_some() {
-                    Task::none()
-                } else if self.popovers.open.is_some() {
-                    self.show_popover(None)
-                } else if self.lyrics_extras.close_sheet() {
-                    Task::none()
-                } else if self.menu.is_some() {
-                    self.menu = None;
-                    Task::none()
-                } else if self.now_playing {
-                    self.close_now_playing()
-                } else if self.board.editing() {
-                    self.board.stop_editing();
-                    Task::none()
-                } else if self.panels.open.is_some() {
-                    self.show_panel(None)
-                } else if self.stack.len() > 1 {
-                    // Back to the page this one opened over.
-                    self.update(Message::Back)
-                } else {
-                    Task::none()
-                }
-            }
+            Message::Dismiss => self.dismiss(),
             Message::Previous => {
                 self.skip.start(true);
                 let previous = self.player.previous_index();
@@ -59,6 +26,65 @@ impl App {
                 }
             }
             _ => unreachable!("`handle` sends only these here"),
+        }
+    }
+
+    /// Escape closes the topmost thing open, or goes back a page.
+    fn dismiss(&mut self) -> Task<Message> {
+        self.dismiss_overlay()
+            .or_else(|| self.dismiss_sheet())
+            .or_else(|| self.dismiss_page())
+            .unwrap_or_else(Task::none)
+    }
+
+    /// Closes the welcome, full-screen cover, speed dial, share studio or profile.
+    fn dismiss_overlay(&mut self) -> Option<Task<Message>> {
+        let message = if self.welcome.as_ref().is_some_and(welcome::Welcome::is_open) {
+            Message::Welcome(welcome::Msg::Back)
+        } else if self.looks.cover_open() {
+            Message::FullscreenCover(false)
+        } else if self.speed_dial.is_some_and(|dial| dial.open) {
+            Message::SpeedDial(false)
+        } else if self.studio.is_some() {
+            Message::Studio(share_card::Msg::Back)
+        } else if self.profile.is_open() {
+            Message::Profile(profile::Msg::Close)
+        } else {
+            return None;
+        };
+        Some(self.update(message))
+    }
+
+    /// Closes the crop, a popover, the lyrics sheet or a menu.
+    fn dismiss_sheet(&mut self) -> Option<Task<Message>> {
+        if self.playlist_edit.crop.take().is_some() {
+            Some(Task::none())
+        } else if self.popovers.open.is_some() {
+            Some(self.show_popover(None))
+        } else if self.lyrics_extras.close_sheet() {
+            Some(Task::none())
+        } else if self.menu.is_some() {
+            self.menu = None;
+            Some(Task::none())
+        } else {
+            None
+        }
+    }
+
+    /// Closes Now Playing, board editing or a panel, or goes back a page.
+    fn dismiss_page(&mut self) -> Option<Task<Message>> {
+        if self.now_playing {
+            Some(self.close_now_playing())
+        } else if self.board.editing() {
+            self.board.stop_editing();
+            Some(Task::none())
+        } else if self.panels.open.is_some() {
+            Some(self.show_panel(None))
+        } else if self.stack.len() > 1 {
+            // Back to the page this one opened over.
+            Some(self.update(Message::Back))
+        } else {
+            None
         }
     }
 

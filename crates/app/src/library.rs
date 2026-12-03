@@ -387,15 +387,7 @@ impl App {
         let small = self.dock().small;
         let mut layers = stack![content];
         if is_liked && !small {
-            let count = if wide { FAN_TILTS.len() } else { 2 };
-            let covers = &card.urls[..card.urls.len().min(count)];
-            let end = width - size.padding - FAN_END;
-            let start = end - FAN - FAN_STEP * covers.len().saturating_sub(1) as f32;
-            for (index, (url, tilt)) in covers.iter().zip(FAN_TILTS).enumerate() {
-                let x = start + FAN_STEP * index as f32;
-                let at = Point::new(x, (size.height - FAN) / 2.0);
-                layers = layers.extend(self.fan_cover(url, at, tilt.to_radians()));
-            }
+            layers = layers.extend(self.fan(card.urls, size, width, wide));
         }
         let route = card.route;
         let play = card.has_songs && !small && (is_liked || wide);
@@ -410,17 +402,32 @@ impl App {
         let card = button(layers)
             .padding(0)
             .on_press(Message::Navigate(route))
-            .style(move |_, status| button::Style {
-                background: Some(Background::Color(if status != button::Status::Active {
-                    under
-                } else {
-                    fill
-                })),
-                border: Border::default().rounded(CARD_RADIUS),
-                text_color: theme::text(),
-                ..button::Style::default()
-            });
+            .style(card_style(fill, under));
         stack![card].push(play).into()
+    }
+
+    /// Liked Songs' first covers fanned out at the card's end, with their shadows.
+    fn fan<'a>(
+        &'a self,
+        urls: &[String],
+        size: &CardSize,
+        width: f32,
+        wide: bool,
+    ) -> Vec<Element<'a, Message>> {
+        let count = if wide { FAN_TILTS.len() } else { 2 };
+        let covers = &urls[..urls.len().min(count)];
+        let end = width - size.padding - FAN_END;
+        let start = end - FAN - FAN_STEP * covers.len().saturating_sub(1) as f32;
+        covers
+            .iter()
+            .zip(FAN_TILTS)
+            .enumerate()
+            .flat_map(|(index, (url, tilt))| {
+                let x = start + FAN_STEP * index as f32;
+                let at = Point::new(x, (size.height - FAN) / 2.0);
+                self.fan_cover(url, at, tilt.to_radians())
+            })
+            .collect()
     }
 
     /// A cover turned by `tilt` radians with its corner at `at`, over its
@@ -668,6 +675,20 @@ fn circle<'a>(
             }
         })
         .into()
+}
+
+/// A library card's tint, `under` while hovered or pressed.
+fn card_style(fill: Color, under: Color) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: Some(Background::Color(if status != button::Status::Active {
+            under
+        } else {
+            fill
+        })),
+        border: Border::default().rounded(CARD_RADIUS),
+        text_color: theme::text(),
+        ..button::Style::default()
+    }
 }
 
 #[cfg(test)]

@@ -21,7 +21,6 @@ use crate::{
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let saved = &app.downloads.listed;
     let shortcuts = match &app.library {
         Some(Load::Loaded(library)) => Some(app.side_shortcuts(library)),
         _ => None,
@@ -32,53 +31,45 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     let mut page = vec![crate_dig::card(app, width)];
     page.extend(downloads::failed_files());
-    if !saved.playlists.is_empty() {
-        let no_songs = std::sync::Arc::new(Vec::new());
-        let tiles = saved.playlists.iter().map(|(playlist, count)| {
-            ui::tile(
-                &app.covers,
-                playlist,
-                count.clone(),
-                &no_songs,
-                false,
-                true,
-                ui::TILE,
-            )
-        });
-        let tiles = Row::with_children(tiles).spacing(4);
-        page.push(
-            column![ui::section_title("Saved Playlists"), ui::sideways(tiles)]
-                .spacing(14)
-                .into(),
-        );
+    page.extend(saved_playlists(app));
+    page.extend(saved_songs(app));
+    Row::new()
+        .push(shortcuts)
+        .push(ui::scroll_page(page))
+        .into()
+}
+
+/// The saved playlists' tiles in a row, when there are some.
+fn saved_playlists(app: &App) -> Option<Element<'_, Message>> {
+    let saved = &app.downloads.listed;
+    if saved.playlists.is_empty() {
+        return None;
     }
-    let songs = &saved.songs;
-    if !songs.is_empty() {
-        let playing = app.player.song().map(|song| song.video_id.as_str());
-        let is_playing = |song: &SongItem| playing == Some(song.video_id.as_str());
-        let rows = songs
-            .iter()
-            .enumerate()
-            .map(|(index, song)| ui::saved_row(&app.covers, songs, index, is_playing(song)));
-        let shuffle = Message::Download(downloads::Msg::Shuffle);
-        let play = Message::PlayQueue(songs.clone(), 0);
-        let header = row![
-            ui::section_title("Saved Songs"),
-            Space::new().width(Length::Fill),
-            pill(
-                "Shuffle",
-                Some(crate::song_menu::icons::SHUFFLE),
-                Some(shuffle),
-                false
-            ),
-            pill("Play", Some(crate::icons::PLAY), Some(play), false),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let rows = column(rows).spacing(2);
-        page.push(column![header, rows].spacing(14).into());
-    } else if app.downloads.is_loaded {
-        page.push(
+    let no_songs = std::sync::Arc::new(Vec::new());
+    let tiles = saved.playlists.iter().map(|(playlist, count)| {
+        ui::tile(
+            &app.covers,
+            playlist,
+            count.clone(),
+            &no_songs,
+            false,
+            true,
+            ui::TILE,
+        )
+    });
+    let tiles = Row::with_children(tiles).spacing(4);
+    Some(
+        column![ui::section_title("Saved Playlists"), ui::sideways(tiles)]
+            .spacing(14)
+            .into(),
+    )
+}
+
+/// The saved songs with Shuffle and Play, or what to do while there are none.
+fn saved_songs(app: &App) -> Option<Element<'_, Message>> {
+    let songs = &app.downloads.listed.songs;
+    if songs.is_empty() {
+        return app.downloads.is_loaded.then(|| {
             container(woof_look::empty(
                 woof_look::Page::Downloads,
                 "Nothing Saved Yet",
@@ -87,13 +78,32 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 Some(downloads::add_files_button()),
             ))
             .center_x(Length::Fill)
-            .into(),
-        );
+            .into()
+        });
     }
-    Row::new()
-        .push(shortcuts)
-        .push(ui::scroll_page(page))
-        .into()
+    let playing = app.player.song().map(|song| song.video_id.as_str());
+    let is_playing = |song: &SongItem| playing == Some(song.video_id.as_str());
+    let rows = songs
+        .iter()
+        .enumerate()
+        .map(|(index, song)| ui::saved_row(&app.covers, songs, index, is_playing(song)));
+    let shuffle = Message::Download(downloads::Msg::Shuffle);
+    let play = Message::PlayQueue(songs.clone(), 0);
+    let header = row![
+        ui::section_title("Saved Songs"),
+        Space::new().width(Length::Fill),
+        pill(
+            "Shuffle",
+            Some(crate::song_menu::icons::SHUFFLE),
+            Some(shuffle),
+            false
+        ),
+        pill("Play", Some(crate::icons::PLAY), Some(play), false),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let rows = column(rows).spacing(2);
+    Some(column![header, rows].spacing(14).into())
 }
 
 // MARK: - Title

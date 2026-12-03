@@ -72,33 +72,42 @@ impl Transitions {
 
     /// Swift `Crossfade.tick`, every app tick while a song is loaded.
     pub fn tick(&mut self, np: &NowPlayingState, services: &Arc<Services>) -> Task<Message> {
-        let shared = &self.shared;
-        let events = shared.player.take_deck_events();
-        let (action, failed) = {
-            let mut state = lock(&shared.state);
-            if events.spare_loaded
-                && state.deck_loaded()
-                && let Some(spare) = shared.player.spare()
-            {
-                let _ = spare.set("start", "none");
-            }
-            let failed = if events.spare_failed {
-                state.deck_failed()
-            } else {
-                None
-            };
-            // `outgoing_ended` marks the mix promoted itself: swap the decks here.
-            if events.outgoing_ended
-                && let Some(plan) = state.plan().cloned()
-                && state.outgoing_ended()
-            {
-                promoted(shared, &plan);
-            }
-            (state.tick(np, &self.settings), failed)
-        };
+        let (action, failed) = self.step_state(np);
         if let Some(was) = failed {
             self.restore(was);
         }
+        self.run_action(action, services)
+    }
+
+    /// Feeds the player's deck events to the state and ticks it: the action to
+    /// run, and the phase to restore if the spare deck failed.
+    fn step_state(&self, np: &NowPlayingState) -> (Action, Option<Phase>) {
+        let shared = &self.shared;
+        let events = shared.player.take_deck_events();
+        let mut state = lock(&shared.state);
+        if events.spare_loaded
+            && state.deck_loaded()
+            && let Some(spare) = shared.player.spare()
+        {
+            let _ = spare.set("start", "none");
+        }
+        let failed = if events.spare_failed {
+            state.deck_failed()
+        } else {
+            None
+        };
+        // `outgoing_ended` marks the mix promoted itself: swap the decks here.
+        if events.outgoing_ended
+            && let Some(plan) = state.plan().cloned()
+            && state.outgoing_ended()
+        {
+            promoted(shared, &plan);
+        }
+        (state.tick(np, &self.settings), failed)
+    }
+
+    /// Runs what the state's tick asked for.
+    fn run_action(&mut self, action: Action, services: &Arc<Services>) -> Task<Message> {
         match action {
             Action::None => Task::none(),
             Action::Reset { was, .. } => {
@@ -361,20 +370,7 @@ async fn beat_mix(
             player.has_effect_filters(),
             strength,
         );
-        set_volumes(
-            outgoing,
-            incoming,
-            step.outgoing_volume,
-            step.incoming_volume,
-            player.volume(),
-        );
-        apply(&step.effects, outgoing, incoming);
-        if let Some(speed) = step.speed {
-            let _ = incoming.set("speed", &fmt(speed));
-        }
-        if let Some(speed) = step.outgoing_speed {
-            let _ = outgoing.set("speed", &fmt(base_speed * speed));
-        }
+        apply_step(&step, player, base_speed, outgoing, incoming);
         if step.t >= 0.5 {
             promote_now(shared, plan);
         }
@@ -484,6 +480,30 @@ fn apply(effects: &[Effect], outgoing: &MpvDeck, incoming: &MpvDeck) {
             Deck::Incoming => incoming,
         };
         let _ = deck.command("af-command", &effect.args());
+    }
+}
+
+/// Sets one AutoMix step on the decks: volumes, effects and speeds.
+fn apply_step(
+    step: &crossfade::BeatStep,
+    player: &PlayerController,
+    base_speed: f64,
+    outgoing: &MpvDeck,
+    incoming: &MpvDeck,
+) {
+    set_volumes(
+        outgoing,
+        incoming,
+        step.outgoing_volume,
+        step.incoming_volume,
+        player.volume(),
+    );
+    apply(&step.effects, outgoing, incoming);
+    if let Some(speed) = step.speed {
+        let _ = incoming.set("speed", &fmt(speed));
+    }
+    if let Some(speed) = step.outgoing_speed {
+        let _ = outgoing.set("speed", &fmt(base_speed * speed));
     }
 }
 

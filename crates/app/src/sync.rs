@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::font::Weight;
-use iced::widget::{Space, button, column, row, svg, text, text_input};
+use iced::widget::{Row, Space, button, column, row, svg, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Subscription, Task};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -696,24 +696,7 @@ impl State {
     /// gold of the pup's name tag (Swift `SyncCodeCard`).
     pub fn card(&self) -> Element<'_, Message> {
         let code = self.code();
-        let (status, is_problem) = match &self.code {
-            None => ("Opening the password store…".to_owned(), false),
-            Some(Err(_)) => ("The code can't be read.".to_owned(), true),
-            Some(Ok(None)) => (
-                "Make a code, or use the one from another Woof app.".to_owned(),
-                false,
-            ),
-            _ if self.saved.stopped => (
-                "This code no longer works. Click to replace it.".to_owned(),
-                true,
-            ),
-            _ if self.syncing || self.plays.running => ("Syncing…".to_owned(), false),
-            _ if self.problem().is_some() => ("Not synced".to_owned(), true),
-            _ => match self.saved.last_sync.and_then(date) {
-                Some(date) => (format!("Synced on {date}"), false),
-                None => ("Not synced yet".to_owned(), false),
-            },
-        };
+        let (status, is_problem) = self.card_status();
         let ink = |_: &iced::Theme, _| svg::Style {
             color: Some(hex(pup::NOSE)),
         };
@@ -746,23 +729,30 @@ impl State {
             .width(Length::Fill)
             .padding([16, 18])
             .on_press(Message::Navigate(Route::SettingsTab(Tab::Sync)))
-            .style(|_, state| {
-                let gold = hex(pup::GOLD);
-                let lit = matches!(state, button::Status::Hovered | button::Status::Pressed);
-                let shade = if lit { 0.94 } else { 1.0 };
-                button::Style {
-                    background: Some(Background::Color(Color {
-                        r: gold.r * shade,
-                        g: gold.g * shade,
-                        b: gold.b * shade,
-                        a: 1.0,
-                    })),
-                    border: Border::default().rounded(GROUP_RADIUS),
-                    text_color: hex(pup::NOSE),
-                    ..button::Style::default()
-                }
-            })
+            .style(gold_card_style)
             .into()
+    }
+
+    /// The code card's status line, and whether it reports a problem.
+    fn card_status(&self) -> (String, bool) {
+        match &self.code {
+            None => ("Opening the password store…".to_owned(), false),
+            Some(Err(_)) => ("The code can't be read.".to_owned(), true),
+            Some(Ok(None)) => (
+                "Make a code, or use the one from another Woof app.".to_owned(),
+                false,
+            ),
+            _ if self.saved.stopped => (
+                "This code no longer works. Click to replace it.".to_owned(),
+                true,
+            ),
+            _ if self.syncing || self.plays.running => ("Syncing…".to_owned(), false),
+            _ if self.problem().is_some() => ("Not synced".to_owned(), true),
+            _ => match self.saved.last_sync.and_then(date) {
+                Some(date) => (format!("Synced on {date}"), false),
+                None => ("Not synced yet".to_owned(), false),
+            },
+        }
     }
 
     // MARK: - The Settings Sync page
@@ -869,7 +859,17 @@ impl State {
             );
         }
         let syncing = self.syncing || self.plays.running;
-        let detail = if syncing {
+        let idle = self.work.is_none() && !syncing;
+        card(
+            title("Settings and Plays"),
+            self.status_detail(syncing),
+            self.status_buttons(idle).wrap(),
+        )
+    }
+
+    /// The status card's text: syncing, stopped, the problem, or the last sync.
+    fn status_detail(&self, syncing: bool) -> Element<'_, Message> {
+        if syncing {
             caption("Syncing…")
         } else if self.saved.stopped {
             self.or_error(
@@ -884,8 +884,11 @@ impl State {
                 Some(date) => format!("Last synced on {date}."),
                 None => "Not synced yet.".to_owned(),
             })
-        };
-        let idle = self.work.is_none() && !syncing;
+        }
+    }
+
+    /// Sync Now, or Try Again and Make a New Code once the code stopped working.
+    fn status_buttons(&self, idle: bool) -> Row<'_, Message> {
         let mut buttons = row![pill(
             if self.saved.stopped {
                 "Try Again"
@@ -906,7 +909,7 @@ impl State {
                 idle.then_some(send(Msg::Ask(Work::Make))),
             ));
         }
-        card(title("Settings and Plays"), detail, buttons.wrap())
+        buttons
     }
 
     fn entry(&self) -> Element<'_, Message> {
@@ -994,6 +997,24 @@ fn card<'a>(
             .width(Length::Fill)
             .into(),
     ])
+}
+
+/// The code card's gold, a little darker under the pointer.
+fn gold_card_style(_: &iced::Theme, state: button::Status) -> button::Style {
+    let gold = hex(pup::GOLD);
+    let lit = matches!(state, button::Status::Hovered | button::Status::Pressed);
+    let shade = if lit { 0.94 } else { 1.0 };
+    button::Style {
+        background: Some(Background::Color(Color {
+            r: gold.r * shade,
+            g: gold.g * shade,
+            b: gold.b * shade,
+            a: 1.0,
+        })),
+        border: Border::default().rounded(GROUP_RADIUS),
+        text_color: hex(pup::NOSE),
+        ..button::Style::default()
+    }
 }
 
 #[cfg(test)]

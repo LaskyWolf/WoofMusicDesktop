@@ -79,6 +79,18 @@ impl App {
                 scroll_page_to(offset),
                 Task::done(Message::PageScrolled(offset)),
             ]),
+            m @ (Message::SignIn
+            | Message::CookieInput(_)
+            | Message::ImportCookies
+            | Message::SignOut
+            | Message::SignedOut(_)) => self.handle_sign_in(m),
+            _ => unreachable!("`handle` sends only these here"),
+        }
+    }
+
+    /// Signing in with Google or pasted cookies, and signing out.
+    fn handle_sign_in(&mut self, message: Message) -> Task<Message> {
+        match message {
             Message::SignIn => {
                 self.session = Session::SigningIn;
                 self.sign_in_error = None;
@@ -116,7 +128,7 @@ impl App {
                 self.profiles = Registry::load();
                 self.update(Message::SessionReady(false))
             }
-            _ => unreachable!("`handle` sends only these here"),
+            _ => unreachable!("`handle_back` sends only these here"),
         }
     }
 

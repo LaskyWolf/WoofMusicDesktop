@@ -5,40 +5,67 @@ use crate::*;
 impl App {
     pub(crate) fn handle_liked(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Liked(song, liked, result) => match result {
-                Ok(()) => {
-                    // Liked Songs reads the database: open it fresh.
-                    let page = self.reload_page(Route::LikedSongs);
-                    if LocalSong::is_local(&song.video_id) {
-                        Task::batch([page, self.reload_library()])
-                    } else if liked
-                        && self.liked.contains(&song.video_id)
-                        && self.settings.prefs.auto_download_on_like
-                    {
-                        // Swift `LikeStore`: only once YouTube has taken the like.
-                        Task::batch([
-                            page,
-                            Task::done(Message::Download(downloads::Msg::Start(song))),
-                        ])
-                    } else {
-                        page
-                    }
-                }
-                Err(error) => {
-                    log::warn!("Like failed: {error}");
-                    if liked {
-                        self.liked.remove(&song.video_id);
-                    } else {
-                        self.liked.insert(song.video_id.clone());
-                    }
-                    self.notify(if liked {
-                        "Could not like the song."
-                    } else {
-                        "Could not remove the like."
-                    })
-                }
-            },
+            m @ Message::Liked(..) => self.handle_like_result(m),
             Message::Radio(video_id, result) => self.radio_loaded(video_id, result),
+            m @ Message::PlayWithRadio(_) => self.handle_play_with_radio(m),
+            Message::RadioAdded(id, Ok((songs, _))) if songs.len() > 1 => {
+                self.follow_with_radio(&id, songs);
+                Task::none()
+            }
+            Message::RadioAdded(_, result) => {
+                if let Err(error) = result {
+                    log::warn!("Radio failed: {error}");
+                }
+                Task::none()
+            }
+            _ => unreachable!("`handle` sends only these here"),
+        }
+    }
+
+    /// YouTube took a like, or turned it down: the heart goes back.
+    fn handle_like_result(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Liked(song, liked, Ok(())) => self.like_taken(song, liked),
+            Message::Liked(song, liked, Err(error)) => {
+                log::warn!("Like failed: {error}");
+                if liked {
+                    self.liked.remove(&song.video_id);
+                } else {
+                    self.liked.insert(song.video_id.clone());
+                }
+                self.notify(if liked {
+                    "Could not like the song."
+                } else {
+                    "Could not remove the like."
+                })
+            }
+            _ => unreachable!("`handle_liked` sends only these here"),
+        }
+    }
+
+    /// Opens Liked Songs fresh, and downloads a newly liked song when set to.
+    fn like_taken(&mut self, song: Box<SongItem>, liked: bool) -> Task<Message> {
+        // Liked Songs reads the database: open it fresh.
+        let page = self.reload_page(Route::LikedSongs);
+        if LocalSong::is_local(&song.video_id) {
+            Task::batch([page, self.reload_library()])
+        } else if liked
+            && self.liked.contains(&song.video_id)
+            && self.settings.prefs.auto_download_on_like
+        {
+            // Swift `LikeStore`: only once YouTube has taken the like.
+            Task::batch([
+                page,
+                Task::done(Message::Download(downloads::Msg::Start(song))),
+            ])
+        } else {
+            page
+        }
+    }
+
+    /// Plays a song, then follows it with its radio.
+    fn handle_play_with_radio(&mut self, message: Message) -> Task<Message> {
+        match message {
             Message::PlayWithRadio(song) => {
                 if !downloads::is_playable(&song) {
                     return self.play(Arc::new(vec![*song]), 0);
@@ -53,17 +80,7 @@ impl App {
                 );
                 Task::batch([play, radio])
             }
-            Message::RadioAdded(id, Ok((songs, _))) if songs.len() > 1 => {
-                self.follow_with_radio(&id, songs);
-                Task::none()
-            }
-            Message::RadioAdded(_, result) => {
-                if let Err(error) = result {
-                    log::warn!("Radio failed: {error}");
-                }
-                Task::none()
-            }
-            _ => unreachable!("`handle` sends only these here"),
+            _ => unreachable!("`handle_liked` sends only these here"),
         }
     }
 

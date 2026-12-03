@@ -405,17 +405,24 @@ pub fn artist<'a>(
             covers, title, items, shape, &songs, playing, cx.likes,
         ));
     }
-    if let Some(about) = artist.description_text.as_deref().filter(|d| !d.is_empty()) {
-        page.push(
-            column![
-                ui::section_title("About"),
-                container(text(about).size(14).color(theme::secondary())).max_width(720),
-            ]
-            .spacing(14)
-            .into(),
-        );
-    }
+    page.extend(artist_about(artist));
     ui::scroll_page(page)
+}
+
+/// The artist's description under About, when YouTube has one.
+fn artist_about(artist: &ArtistDetailInfo) -> Option<Element<'_, Message>> {
+    let about = artist
+        .description_text
+        .as_deref()
+        .filter(|d| !d.is_empty())?;
+    Some(
+        column![
+            ui::section_title("About"),
+            container(text(about).size(14).color(theme::secondary())).max_width(720),
+        ]
+        .spacing(14)
+        .into(),
+    )
 }
 
 /// A podcast: header, `current` (see `home::episode_card`), description, then
@@ -672,12 +679,7 @@ pub fn songs<'a>(
         Route::Similar(_) => ("Similar Songs", "No similar tracks. Try again later."),
         _ => ("My Top 100", "The songs you play most show up here."),
     };
-    let length: i64 = songs.iter().map(|song| song.duration).sum();
-    let line = [count(songs.len() as i64, "song"), ui::total_length(length)]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" • ");
+    let line = songs_line(songs);
     // Swift shows Similar Songs in a sheet without them.
     let is_saved = !matches!(route, Route::Similar(_));
     let key = route.key().filter(|_| is_saved);
@@ -707,28 +709,7 @@ pub fn songs<'a>(
         key.and_then(|key| crate::downloads::confirm(&key, songs)),
     )];
     if is_saved {
-        let chips: Vec<Element<'a, Message>> = if *route == Route::LikedSongs {
-            let chip = |sort: LibrarySongSort| {
-                let picked = SongOrder { sort, ..order };
-                ui::chip(
-                    sort.display_name(),
-                    sort == order.sort,
-                    Message::SongOrder(picked),
-                )
-            };
-            LibrarySongSort::ALL.map(chip).into()
-        } else {
-            let chip = |period: TopPeriod| {
-                let picked = SongOrder { period, ..order };
-                ui::chip(
-                    period.display_name(),
-                    period == order.period,
-                    Message::SongOrder(picked),
-                )
-            };
-            TopPeriod::ALL.map(chip).into()
-        };
-        page.push(iced::widget::Row::from_vec(chips).spacing(8).into());
+        page.push(order_chips(route, order));
     }
     if songs.is_empty() {
         page.push(text(empty).size(15).color(theme::secondary()).into());
@@ -745,6 +726,42 @@ pub fn songs<'a>(
         page.push(tracks(covers, songs, true, playing));
     }
     ui::scroll_page(page)
+}
+
+/// The song count and total length, joined.
+fn songs_line(songs: &[SongItem]) -> String {
+    let length: i64 = songs.iter().map(|song| song.duration).sum();
+    [count(songs.len() as i64, "song"), ui::total_length(length)]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" • ")
+}
+
+/// Liked Songs' sort chips, or My Top 100's period chips.
+fn order_chips<'a>(route: &Route, order: SongOrder) -> Element<'a, Message> {
+    let chips: Vec<Element<'a, Message>> = if *route == Route::LikedSongs {
+        let chip = |sort: LibrarySongSort| {
+            let picked = SongOrder { sort, ..order };
+            ui::chip(
+                sort.display_name(),
+                sort == order.sort,
+                Message::SongOrder(picked),
+            )
+        };
+        LibrarySongSort::ALL.map(chip).into()
+    } else {
+        let chip = |period: TopPeriod| {
+            let picked = SongOrder { period, ..order };
+            ui::chip(
+                period.display_name(),
+                period == order.period,
+                Message::SongOrder(picked),
+            )
+        };
+        TopPeriod::ALL.map(chip).into()
+    };
+    iced::widget::Row::from_vec(chips).spacing(8).into()
 }
 
 /// Swift `ActivityView`: new releases from followed artists, newest first.

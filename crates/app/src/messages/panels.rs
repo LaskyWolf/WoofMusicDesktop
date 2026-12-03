@@ -28,6 +28,35 @@ impl App {
                 let route = self.route().clone();
                 self.reload_page(route)
             }
+            m @ (Message::Volume(_)
+            | Message::Repeat
+            | Message::Equalizer(_)
+            | Message::SkipNonMusic(_)) => self.handle_player_defaults(m),
+            Message::Segments(video_id, segments) => {
+                self.sponsor.found(&video_id, segments);
+                Task::none()
+            }
+            // Measured just before the last change.
+            Message::Measured { zoom, .. } if zoom != self.zoom => self.measure(),
+            Message::Measured {
+                size,
+                maximized,
+                zoom,
+            } => {
+                let full = size * zoom;
+                self.maximized = maximized;
+                self.zoom = zoom_for(full, maximized);
+                self.window = full / self.zoom;
+                backdrop::shape(full, maximized);
+                Task::none()
+            }
+            _ => unreachable!("`handle` sends only these here"),
+        }
+    }
+
+    /// Volume, repeat, the equalizer and skipping non-music: saved defaults.
+    fn handle_player_defaults(&mut self, message: Message) -> Task<Message> {
+        match message {
             Message::Volume(volume) => {
                 if let Some(player) = &self.services.player {
                     player.set_volume(volume);
@@ -47,29 +76,11 @@ impl App {
                 }
                 self.save_defaults()
             }
-            Message::Segments(video_id, segments) => {
-                self.sponsor.found(&video_id, segments);
-                Task::none()
-            }
             Message::SkipNonMusic(on) => {
                 self.defaults.skip_non_music = on;
                 self.save_defaults()
             }
-            // Measured just before the last change.
-            Message::Measured { zoom, .. } if zoom != self.zoom => self.measure(),
-            Message::Measured {
-                size,
-                maximized,
-                zoom,
-            } => {
-                let full = size * zoom;
-                self.maximized = maximized;
-                self.zoom = zoom_for(full, maximized);
-                self.window = full / self.zoom;
-                backdrop::shape(full, maximized);
-                Task::none()
-            }
-            _ => unreachable!("`handle` sends only these here"),
+            _ => unreachable!("`handle_shuffle` sends only these here"),
         }
     }
 

@@ -509,76 +509,29 @@ fn field(app: &App, width: f32) -> Element<'_, Message> {
         width: SCENE.width * scale,
         height: SCENE.height * scale,
     };
-    // Where something in the scene goes on the card.
-    let on_card = |rect: Rectangle| Rectangle {
-        x: scene.x + rect.x * scale,
-        y: scene.y + rect.y * scale,
-        width: rect.width * scale,
-        height: rect.height * scale,
-    };
-    let floor = container(Space::new().width(Length::Fill).height(Length::Fill)).style(|_| {
-        container::Style {
-            background: Some(Background::Color(FLOOR_COLOR)),
-            border: Border::default().rounded(border::bottom(RADIUS)),
-            ..container::Style::default()
-        }
-    });
-    let wall = container(
-        container(floor)
-            .height((SCENE.height - FLOOR) * scale)
-            .width(Length::Fill),
-    )
-    .align_bottom(Length::Fill)
-    .width(Length::Fill)
-    .style(|_| container::Style {
-        background: Some(Background::Color(WALL)),
-        border: Border::default().rounded(RADIUS),
-        ..container::Style::default()
-    });
-    let mut layers = stack![wall, at(scene, svg(BACK.clone()))]
+    let mut layers = stack![wall(scale), at(scene, svg(BACK.clone()))]
         .width(size.width)
-        .height(size.height);
-    if let Some(clue) = (game.round.as_ref()).and_then(|round| game.records.get(round.target)) {
-        let side = CLUE_SIDE * pop(game.clue_at);
-        let rect = Rectangle::new(
-            BUBBLE - Vector::new(side / 2.0, side / 2.0),
-            Size::new(side, side),
-        );
-        let picture = image(clue.clue.clone())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .border_radius(side * scale / 2.0);
-        layers = layers.push(at(on_card(rect), picture));
-    }
+        .height(size.height)
+        .push(clue(game, scene, scale));
     for (index, record) in game.records.iter().enumerate().rev() {
         let (rect, opacity) = place(index as f32 - game.position.value(), game.lift(index));
-        if opacity <= 0.0 {
-            continue;
+        if opacity > 0.0 {
+            layers = layers.push(cover(record, on_card(scene, scale, rect), opacity, scale));
         }
-        let rect = on_card(rect);
-        let cover = image(record.cover.clone())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .content_fit(ContentFit::Fill)
-            .opacity(opacity);
-        let cover = container(cover)
-            .padding([rect.height * EDGE_PART, rect.width * EDGE_PART])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color::WHITE.scale_alpha(opacity))),
-                border: Border::default().rounded(5.0 * scale),
-                ..container::Style::default()
-            });
-        layers = layers.push(at(rect, cover));
     }
     layers = layers.push(at(scene, svg(FRONT.clone())));
     if let Some(round) = &game.round {
         let dig = Dig {
-            front: on_card(Rectangle {
-                x: RECORD.x - RECORD_SIDE / 2.0,
-                y: RECORD.y,
-                width: RECORD_SIDE,
-                height: CRATE_HEIGHT,
-            }),
+            front: on_card(
+                scene,
+                scale,
+                Rectangle {
+                    x: RECORD.x - RECORD_SIDE / 2.0,
+                    y: RECORD.y,
+                    width: RECORD_SIDE,
+                    height: CRATE_HEIGHT,
+                },
+            ),
             scale,
             place: game.front() as f32,
         };
@@ -590,6 +543,72 @@ fn field(app: &App, width: f32) -> Element<'_, Message> {
         layers = layers.push(menu(game, app.defaults.crate_dig_best, menu_shown));
     }
     layers.into()
+}
+
+/// Where `rect`, in the scene, goes on the card.
+fn on_card(scene: Rectangle, scale: f32, rect: Rectangle) -> Rectangle {
+    Rectangle {
+        x: scene.x + rect.x * scale,
+        y: scene.y + rect.y * scale,
+        width: rect.width * scale,
+        height: rect.height * scale,
+    }
+}
+
+/// The card's wall, with the floor at its bottom.
+fn wall<'a>(scale: f32) -> Element<'a, Message> {
+    let floor = container(Space::new().width(Length::Fill).height(Length::Fill)).style(|_| {
+        container::Style {
+            background: Some(Background::Color(FLOOR_COLOR)),
+            border: Border::default().rounded(border::bottom(RADIUS)),
+            ..container::Style::default()
+        }
+    });
+    container(
+        container(floor)
+            .height((SCENE.height - FLOOR) * scale)
+            .width(Length::Fill),
+    )
+    .align_bottom(Length::Fill)
+    .width(Length::Fill)
+    .style(|_| container::Style {
+        background: Some(Background::Color(WALL)),
+        border: Border::default().rounded(RADIUS),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// The round's clue in the speech bubble, popping in.
+fn clue<'a>(game: &Game, scene: Rectangle, scale: f32) -> Option<Element<'a, Message>> {
+    let clue = (game.round.as_ref()).and_then(|round| game.records.get(round.target))?;
+    let side = CLUE_SIDE * pop(game.clue_at);
+    let rect = Rectangle::new(
+        BUBBLE - Vector::new(side / 2.0, side / 2.0),
+        Size::new(side, side),
+    );
+    let picture = image(clue.clue.clone())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .border_radius(side * scale / 2.0);
+    Some(at(on_card(scene, scale, rect), picture))
+}
+
+/// A record's cover in its white sleeve edge, at `rect` on the card.
+fn cover<'a>(record: &Record, rect: Rectangle, opacity: f32, scale: f32) -> Element<'a, Message> {
+    let cover = image(record.cover.clone())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .content_fit(ContentFit::Fill)
+        .opacity(opacity);
+    let cover = container(cover)
+        .padding([rect.height * EDGE_PART, rect.width * EDGE_PART])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::WHITE.scale_alpha(opacity))),
+            border: Border::default().rounded(5.0 * scale),
+            ..container::Style::default()
+        });
+    at(rect, cover)
 }
 
 /// How big something is that pops at `at`.

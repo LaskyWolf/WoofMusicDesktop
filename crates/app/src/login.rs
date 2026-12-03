@@ -15,9 +15,22 @@ use swiftytube::auth::login_webview_harvest as harvest;
 use swiftytube::auth::session_token_refresher as refresher;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::WindowBuilder;
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Window, WindowBuilder};
 use wry::{WebView, WebViewBuilder};
+
+/// The sign-in webview and what its polling has seen so far.
+struct Login {
+    webview: WebView,
+    /// The saved session being renewed (`--refresh`), or none for a sign-in.
+    base: Option<AuthState>,
+    refresh: bool,
+    proxy: EventLoopProxy<String>,
+    started: Instant,
+    landed_at: Option<Instant>,
+    attempt: u32,
+    session: Option<(BTreeMap<String, String>, String)>,
+}
 
 pub fn run(refresh: bool) -> ! {
     let base: Option<AuthState> = refresh
@@ -29,6 +42,42 @@ pub fn run(refresh: bool) -> ! {
         .with_visible(!refresh)
         .build(&event_loop)
         .unwrap_or_else(|error| fail(&error));
+    let webview = webview(&window);
+    open(&webview, base.as_ref());
+
+    let started = Instant::now();
+    let mut next_tick = started + Duration::from_secs(1);
+    let mut login = Login {
+        webview,
+        base,
+        refresh,
+        proxy: event_loop.create_proxy(),
+        started,
+        landed_at: None,
+        attempt: 0,
+        session: None,
+    };
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::WaitUntil(next_tick);
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => exit(1),
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) if login.session.is_none() => {
+                next_tick += Duration::from_secs(1);
+                *flow = ControlFlow::WaitUntil(next_tick);
+                login.tick();
+            }
+            // The page answered with the data sync id: the session is whole.
+            Event::UserEvent(result) => login.finish(&result),
+            _ => {}
+        }
+    })
+}
+
+/// The incognito webview inside `window`.
+fn webview(window: &Window) -> WebView {
     // Incognito: nothing of the sign-in stays on disk, and the next sign-in
     // asks for an account again.
     let builder = WebViewBuilder::new()
@@ -41,103 +90,100 @@ pub fn run(refresh: bool) -> ! {
         builder.build_gtk(window.default_vbox().expect("tao windows have a vbox"))
     };
     #[cfg(not(target_os = "linux"))]
-    let webview = builder.build(&window);
-    let webview = webview.unwrap_or_else(|error| fail(&error));
+    let webview = builder.build(window);
+    webview.unwrap_or_else(|error| fail(&error))
+}
 
-    if let Some(base) = &base {
-        for (name, value) in &base.cookies {
-            let cookie = wry::cookie::Cookie::build((name.as_str(), value.as_str()))
-                .domain(refresher::seed_domain(name))
-                .path("/")
-                .secure(true)
-                .build();
-            let _ = webview.set_cookie(&cookie);
+/// Opens Google's sign-in, or, to renew `base`, its entry page with `base`'s cookies set.
+fn open(webview: &WebView, base: Option<&AuthState>) {
+    let Some(base) = base else {
+        return load(webview, harvest::LOGIN_URL);
+    };
+    for (name, value) in &base.cookies {
+        let cookie = wry::cookie::Cookie::build((name.as_str(), value.as_str()))
+            .domain(refresher::seed_domain(name))
+            .path("/")
+            .secure(true)
+            .build();
+        let _ = webview.set_cookie(&cookie);
+    }
+    load(webview, refresher::LOGIN_ENTRY_URL);
+}
+
+impl Login {
+    /// Once a second until the session is whole.
+    fn tick(&mut self) {
+        if !self.landed() {
+            return;
         }
-        load(&webview, refresher::LOGIN_ENTRY_URL);
-    } else {
-        load(&webview, harvest::LOGIN_URL);
+        let store = cookies(&self.webview);
+        if let Some(base) = &self.base {
+            return refreshed(base, &store, self.landed_at);
+        }
+        self.attempt += 1;
+        let (cookies, sapisid) = cookie_harvest::select(&store);
+        if harvest::is_complete(self.attempt, &cookies, sapisid.as_deref()) {
+            self.session = sapisid.map(|sapisid| (cookies, sapisid));
+            let proxy = self.proxy.clone();
+            let _ = self.webview.evaluate_script_with_callback(
+                harvest::DATA_SYNC_ID_SCRIPT,
+                move |result| {
+                    let _ = proxy.send_event(result);
+                },
+            );
+        } else if self.attempt >= harvest::MAX_ATTEMPTS {
+            exit(1);
+        }
     }
 
-    let proxy = event_loop.create_proxy();
-    let started = Instant::now();
-    let mut next_tick = started + Duration::from_secs(1);
-    let mut landed_at: Option<Instant> = None;
-    let mut attempt = 0;
-    let mut session: Option<(BTreeMap<String, String>, String)> = None;
-    event_loop.run(move |event, _, flow| {
-        *flow = ControlFlow::WaitUntil(next_tick);
-        match event {
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => exit(1),
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) if session.is_none() => {
-                next_tick += Duration::from_secs(1);
-                *flow = ControlFlow::WaitUntil(next_tick);
-                if landed_at.is_none() {
-                    if webview.url().is_ok_and(|url| harvest::landed(&url)) {
-                        landed_at = Some(Instant::now());
-                    } else if refresh
-                        && started.elapsed().as_secs() >= u64::from(refresher::POLL_SECONDS)
-                    {
-                        // Google did not accept the session: a real sign-in is needed.
-                        exit(1);
-                    } else {
-                        // Signing in takes the user as long as it takes.
-                        return;
-                    }
-                }
-                let store = cookies(&webview);
-                if let Some(base) = &base {
-                    if landed_at.is_some_and(|at| {
-                        at.elapsed().as_secs() >= u64::from(refresher::SETTLE_SECONDS)
-                    }) {
-                        let cookies = refresher::reissued(&base.cookies, &store);
-                        if cookies.is_empty() {
-                            exit(1);
-                        }
-                        print(AuthState {
-                            visitor_data: cookies.get("visitor_data").cloned(),
-                            cookies,
-                            ..base.clone()
-                        });
-                    }
-                    return;
-                }
-                attempt += 1;
-                let (cookies, sapisid) = cookie_harvest::select(&store);
-                if harvest::is_complete(attempt, &cookies, sapisid.as_deref()) {
-                    session = sapisid.map(|sapisid| (cookies, sapisid));
-                    let proxy = proxy.clone();
-                    let _ = webview.evaluate_script_with_callback(
-                        harvest::DATA_SYNC_ID_SCRIPT,
-                        move |result| {
-                            let _ = proxy.send_event(result);
-                        },
-                    );
-                } else if attempt >= harvest::MAX_ATTEMPTS {
-                    exit(1);
-                }
-            }
-            // The page answered with the data sync id: the session is whole.
-            Event::UserEvent(result) => {
-                let Some((cookies, sapisid)) = session.take() else {
-                    return;
-                };
-                // The script's value comes back as JSON: `"id"` or `""`.
-                let data_sync_id = serde_json::from_str::<String>(&result)
-                    .ok()
-                    .filter(|id| !id.is_empty());
-                print(AuthState {
-                    visitor_data: cookies.get("visitor_data").cloned(),
-                    cookies,
-                    sapisid: Some(sapisid),
-                    data_sync_id,
-                });
-            }
-            _ => {}
+    /// True once the webview reached YouTube Music.
+    fn landed(&mut self) -> bool {
+        if self.landed_at.is_some() {
+            return true;
         }
-    })
+        if self.webview.url().is_ok_and(|url| harvest::landed(&url)) {
+            self.landed_at = Some(Instant::now());
+            return true;
+        }
+        if self.refresh && self.started.elapsed().as_secs() >= u64::from(refresher::POLL_SECONDS) {
+            // Google did not accept the session: a real sign-in is needed.
+            exit(1);
+        }
+        // Signing in takes the user as long as it takes.
+        false
+    }
+
+    /// Prints the session with the data sync id the page sent back.
+    fn finish(&mut self, result: &str) {
+        let Some((cookies, sapisid)) = self.session.take() else {
+            return;
+        };
+        // The script's value comes back as JSON: `"id"` or `""`.
+        let data_sync_id = serde_json::from_str::<String>(result)
+            .ok()
+            .filter(|id| !id.is_empty());
+        print(AuthState {
+            visitor_data: cookies.get("visitor_data").cloned(),
+            cookies,
+            sapisid: Some(sapisid),
+            data_sync_id,
+        });
+    }
+}
+
+/// Prints `base` with the cookies Google reissued, once the page settled.
+fn refreshed(base: &AuthState, store: &[Cookie], landed_at: Option<Instant>) {
+    if landed_at.is_some_and(|at| at.elapsed().as_secs() >= u64::from(refresher::SETTLE_SECONDS)) {
+        let cookies = refresher::reissued(&base.cookies, store);
+        if cookies.is_empty() {
+            exit(1);
+        }
+        print(AuthState {
+            visitor_data: cookies.get("visitor_data").cloned(),
+            cookies,
+            ..base.clone()
+        });
+    }
 }
 
 fn load(webview: &WebView, url: &str) {
