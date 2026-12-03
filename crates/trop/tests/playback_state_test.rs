@@ -21,6 +21,7 @@ fn banks_chunks_and_records_history_once() {
         state.tick(secs(t, 16)),
         [PlayRecord::PlayTime {
             video_id: "a".into(),
+            event: Default::default(),
             ms: 6_000
         }]
     );
@@ -34,10 +35,12 @@ fn banks_chunks_and_records_history_once() {
         [
             PlayRecord::PlayTime {
                 video_id: "a".into(),
+                event: Default::default(),
                 ms: 36_000 - 6_000
             },
             PlayRecord::Playback {
                 video_id: "a".into(),
+                event: Default::default(),
                 ms: 36_000
             },
         ]
@@ -47,6 +50,7 @@ fn banks_chunks_and_records_history_once() {
         state.stop_tracking(secs(t, 128)),
         [PlayRecord::PlayTime {
             video_id: "a".into(),
+            event: Default::default(),
             ms: 2_000
         }]
     );
@@ -63,6 +67,7 @@ fn stop_counts_short_plays_and_history_past_the_threshold() {
         state.stop_tracking(secs(t, 3)),
         [PlayRecord::PlayTime {
             video_id: "short".into(),
+            event: Default::default(),
             ms: 3_000
         }]
     );
@@ -74,10 +79,12 @@ fn stop_counts_short_plays_and_history_past_the_threshold() {
         [
             PlayRecord::PlayTime {
                 video_id: "long".into(),
+                event: Default::default(),
                 ms: 31_000
             },
             PlayRecord::Playback {
                 video_id: "long".into(),
+                event: Default::default(),
                 ms: 31_000
             },
         ]
@@ -96,10 +103,12 @@ fn save_creates_the_song_and_fills_top_songs() {
     let records = [
         PlayRecord::PlayTime {
             video_id: "v1".into(),
+            event: Default::default(),
             ms: 40_000,
         },
         PlayRecord::Playback {
             video_id: "v1".into(),
+            event: Default::default(),
             ms: 30_000,
         },
     ];
@@ -109,6 +118,7 @@ fn save_creates_the_song_and_fills_top_songs() {
         None,
         &[PlayRecord::PlayTime {
             video_id: "v1".into(),
+            event: Default::default(),
             ms: 5_000,
         }],
     )
@@ -118,4 +128,33 @@ fn save_creates_the_song_and_fills_top_songs() {
     assert_eq!(top[0].title, "Song");
     assert_eq!(top[0].total_play_time, 45_000);
     assert_eq!(db.fetch_history(None).unwrap().len(), 1);
+}
+
+/// Listening past 30 s is added to the play, once.
+#[test]
+fn a_play_keeps_its_full_listening_time() {
+    let db = DatabaseService::open_in_memory();
+    let t = Instant::now();
+    let mut state = PlaybackStateService::default();
+    state.start_tracking("v1");
+    state.set_playing(true, t);
+    // The threshold comes 3 s after a chunk was banked.
+    for at in [27, 30, 41] {
+        save(&db, None, &state.tick(secs(t, at))).unwrap();
+    }
+    save(&db, None, &state.stop_tracking(secs(t, 44))).unwrap();
+    // The next song's play has its own time.
+    state.start_tracking("v2");
+    state.set_playing(true, t);
+    save(&db, None, &state.stop_tracking(secs(t, 31))).unwrap();
+
+    let times: Vec<i64> = db
+        .read(|db| {
+            db.prepare("SELECT play_time FROM event ORDER BY id")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(times, [44_000, 31_000]);
+    assert_eq!(db.fetch_top_songs(1).unwrap()[0].total_play_time, 44_000);
 }

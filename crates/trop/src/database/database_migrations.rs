@@ -212,3 +212,12 @@ pub fn v11(db: &Connection) -> Result {
         )
     })
 }
+
+pub fn v12(db: &Connection) -> Result {
+    logged("v12", db, |db| {
+        // Plays deleted here, so play sync deletes them on the other devices.
+        db.execute_batch(
+            r#"CREATE TABLE "deleted_play" ("song_id" TEXT NOT NULL, "timestamp" TEXT NOT NULL, PRIMARY KEY ("song_id", "timestamp"))"#,
+        )
+    })
+}

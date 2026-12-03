@@ -1,5 +1,6 @@
 //! Colours and sizes, taken from the WoofMusic identity (same values as the Flutter build).
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -71,11 +72,11 @@ pub fn background() -> Color {
 pub fn text() -> Color {
     pick(Color::WHITE, Color::BLACK)
 }
-/// iOS `secondaryLabel` in light mode.
+/// iOS `secondaryLabel` in light mode, dark enough to read on `background`.
 pub fn secondary() -> Color {
     pick(
         Color::from_rgba(1.0, 1.0, 1.0, 0.70),
-        Color::from_rgba(0.24, 0.24, 0.26, 0.70),
+        Color::from_rgba(0.24, 0.24, 0.26, 0.78),
     )
 }
 pub fn hover() -> Color {
@@ -103,6 +104,18 @@ pub fn platter() -> Color {
 pub fn field() -> Color {
     pick(rgb(0x1E, 0x1E, 0x22), rgb(0xFF, 0xFF, 0xFF))
 }
+/// A text box in a `menu` panel.
+pub fn editor() -> Color {
+    pick(rgb(0x2A, 0x2A, 0x2D), rgb(0xF2, 0xF2, 0xF7))
+}
+/// iOS `systemGray4`: the empty place of a sticker.
+pub fn missing() -> Color {
+    pick(rgb(0x3A, 0x3A, 0x3C), rgb(0xD1, 0xD1, 0xD6))
+}
+/// iOS `systemGray5`: the badge behind the Offline title.
+pub fn badge() -> Color {
+    pick(rgb(0x2C, 0x2C, 0x2E), rgb(0xE5, 0xE5, 0xEA))
+}
 /// A popup menu's solid fill (iOS `secondarySystemBackground`, dark).
 pub fn menu() -> Color {
     pick(rgb(0x1C, 0x1C, 0x1E), rgb(0xFF, 0xFF, 0xFF))
@@ -127,7 +140,7 @@ pub const WARNING: Color = rgb(0xFF, 0x95, 0x00);
 pub const CLOSE: Color = rgb(0xE5, 0x48, 0x4D);
 pub const CLOSE_PRESSED: Color = rgb(0xC4, 0x36, 0x3B);
 /// Swift `AccentPreset.all`, with WoofMusic teal as the default in place of
-/// Swift's Default Blue (which stays as Blue).
+/// Swift's Default Blue (which stays as Blue). The names are `ACCENT_NAMES`.
 pub const ACCENTS: [(&str, Color); 13] = [
     ("Default", rgb(0x45, 0xBF, 0xB3)),
     ("Blue", Color::from_rgb(0.0, 0.48, 1.0)),
@@ -152,26 +165,17 @@ pub fn accent() -> Color {
     ACCENTS[ACCENT_INDEX.load(Ordering::Relaxed)].1
 }
 
-/// The account photo's most vibrant colour, once it has loaded.
-static TINT: Mutex<Option<Color>> = Mutex::new(None);
+/// Text and icons on the accent.
+pub const ON_ACCENT: Color = Color::BLACK;
 
-/// The account photo's colour, for the background wash; `None` uses the accent.
-pub fn set_tint(tint: Option<Color>) {
-    *TINT.lock().unwrap_or_else(|e| e.into_inner()) = tint;
+/// `color` for text and icons, dark enough to read on the light pages.
+pub fn readable(color: Color) -> Color {
+    pick(color, crate::tiles::readable_on(color, background()))
 }
 
-/// The background wash's two colours: the account photo's colour (or the
-/// accent without one) deepened, then lightened.
-pub fn wash() -> (Color, Color) {
-    let c = TINT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .unwrap_or_else(accent);
-    let toward = |target: f32, amount: f32| {
-        let mix = |v: f32| v + (target - v) * amount;
-        Color::from_rgb(mix(c.r), mix(c.g), mix(c.b))
-    };
-    (toward(0.0, 0.25), toward(1.0, 0.35))
+/// The accent for text and icons.
+pub fn accent_text() -> Color {
+    readable(accent())
 }
 
 /// The accent a little lighter, under the pointer.
@@ -206,17 +210,33 @@ pub const INSET: f32 = 12.0;
 /// A radius that rounds a button's ends fully: iced caps a quad's radius at
 /// half its shorter side, so any button becomes a pill or a circle.
 pub const PILL: f32 = 1000.0;
-/// The sidebar open, and folded down to its icons.
-pub const SIDEBAR_WIDTH: f32 = 264.0;
-pub const SIDEBAR_FOLDED: f32 = 76.0;
-/// Space between the sidebar and a page's content.
+/// Space beside a page's content.
 pub const GUTTER: f32 = 28.0;
-/// Height of a top-level page's title, under the top bar.
-pub const TITLE_HEIGHT: f32 = 52.0;
-pub const CONTENT_RIGHT: f32 = 32.0;
-/// The player panel right of the page.
-/// The round search button at the page's bottom right.
-pub const FAB: f32 = 60.0;
+/// Space at a page's end, so its last row scrolls clear of the dock.
+pub const DOCK_ROOM: f32 = 132.0;
+
+const INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
+
+/// Inter at each weight. cosmic-text only takes a font whose own weight is
+/// the one it's asked for, or else another family, and draws any weight of
+/// a variable one. So each copy says another weight.
+pub fn inter() -> impl Iterator<Item = Cow<'static, [u8]>> {
+    let heavier = [500_u16, 600, 700, 800, 900].into_iter().map(|weight| {
+        let mut font = INTER.to_vec();
+        // The table directory has 16 bytes a table: its name, its checksum,
+        // where it is and its length. `usWeightClass` is at 4 in OS/2.
+        let table = INTER[12..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|it| it.starts_with(b"OS/2"));
+        let place = table.expect("every font has OS/2")[8..12].try_into();
+        let place = u32::from_be_bytes(place.expect("it's 4 bytes")) as usize;
+        font[place + 4..place + 6].copy_from_slice(&weight.to_be_bytes());
+        Cow::Owned(font)
+    });
+    std::iter::once(Cow::Borrowed(INTER)).chain(heavier)
+}
 
 pub const FONT: Font = Font {
     family: Family::Name("Inter Variable"),
@@ -226,16 +246,12 @@ pub const fn weight(weight: Weight) -> Font {
     Font { weight, ..FONT }
 }
 
-/// Placeholder cover gradients until real covers load.
-pub const PALETTES: [(Color, Color); 7] = [
-    (rgb(0x5B, 0x3F, 0xC4), rgb(0xE0, 0x60, 0x9A)),
-    (rgb(0xB3, 0x32, 0x4A), rgb(0xF5, 0x8A, 0x5C)),
-    (rgb(0x5E, 0x5F, 0x6E), rgb(0xC9, 0xCB, 0xDA)),
-    (rgb(0xE2, 0x70, 0x3A), rgb(0xF7, 0xC3, 0x5E)),
-    (rgb(0x2F, 0x5F, 0xC9), rgb(0x7F, 0xD3, 0xF2)),
-    (rgb(0x1F, 0x7A, 0x6A), rgb(0x7B, 0xE0, 0xA8)),
-    (rgb(0x6F, 0xA4, 0x3A), rgb(0xD7, 0xE8, 0x6A)),
-];
+/// Bricolage Grotesque at its heaviest, the Woof website's heading font.
+pub const BRICOLAGE: Font = Font {
+    family: Family::Name("Bricolage Grotesque 96pt ExtraBold"),
+    weight: Weight::ExtraBold,
+    ..Font::DEFAULT
+};
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb8(r, g, b)
@@ -249,6 +265,11 @@ pub fn scrollbar() -> scrollable::Direction {
             .scroller_width(6)
             .margin(8),
     )
+}
+
+/// No scrollbar: wheel and touchpad still scroll. Only the page shows one.
+pub fn no_scrollbar() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::hidden())
 }
 
 pub fn scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
@@ -317,26 +338,28 @@ pub fn page_scroll_style(theme: &Theme, status: scrollable::Status) -> scrollabl
     style
 }
 
-/// Window x where the area right of the sidebar begins.
-pub const fn sidebar_edge(folded: bool) -> f32 {
-    INSET
-        + if folded {
-            SIDEBAR_FOLDED
-        } else {
-            SIDEBAR_WIDTH
-        }
-}
-
 /// `content` drawn with the dark colours whatever the theme: the styles of
 /// iced widgets are read while they draw, so the flag is set around that.
 fn always_dark<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     Element::new(AlwaysDark {
         content: content.into(),
+        on: true,
     })
+}
+
+/// `dark` when `on`, else as built. The wrapper stays either way, so
+/// flipping `on` keeps what's inside (a field's focus, a press).
+pub fn dark_if<'a, Message: 'a>(
+    on: bool,
+    build: impl FnOnce() -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let content = if on { dark_view(build) } else { build() };
+    Element::new(AlwaysDark { content, on })
 }
 
 struct AlwaysDark<'a, Message> {
     content: Element<'a, Message>,
+    on: bool,
 }
 
 impl<Message> Widget<Message, Theme, iced::Renderer> for AlwaysDark<'_, Message> {
@@ -420,11 +443,23 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for AlwaysDark<'_, Message>
         tree: &Tree,
         renderer: &mut iced::Renderer,
         theme: &Theme,
-        _: &renderer::Style,
+        style: &renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        if !self.on {
+            let content = self.content.as_widget();
+            return content.draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                viewport,
+            );
+        }
         let style = renderer::Style {
             text_color: Color::WHITE,
         };
@@ -464,6 +499,42 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for AlwaysDark<'_, Message>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_knows_every_accent() {
+        let names = ACCENTS.map(|(name, _)| name);
+        assert_eq!(names, trop::settings::settings_store::ACCENT_NAMES);
+    }
+
+    #[test]
+    fn inter_has_every_weight() {
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap();
+        inter().for_each(|font| fonts.load_font(font));
+        for weight in [400, 500, 600, 700, 800, 900] {
+            let found = fonts
+                .raw()
+                .db()
+                .faces()
+                .any(|face| face.weight.0 == weight && face.families[0].0 == "Inter Variable");
+            assert!(found, "{weight}");
+        }
+    }
+
+    #[test]
+    fn the_accents_are_readable() {
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (a.relative_luminance() + 0.05, b.relative_luminance() + 0.05);
+            a.max(b) / a.min(b)
+        };
+        let page = rgb(0xF2, 0xF2, 0xF7);
+        for (name, accent) in ACCENTS {
+            assert!(contrast(ON_ACCENT, accent) >= 4.5, "text on {name}");
+            let text = crate::tiles::readable_on(accent, page);
+            assert!(contrast(text, page) >= 4.5, "{name} on the page");
+        }
+    }
 
     #[test]
     fn system_follows_the_desktop_and_the_others_do_not() {

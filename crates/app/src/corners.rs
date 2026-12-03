@@ -162,21 +162,34 @@ impl shader::Primitive for Primitive {
     }
 }
 
-/// The rows of a rounded rectangle as rectangles `(x, y, width, height)`, for
-/// a blur region that ends where the corners do. One row per px in a corner.
+/// Bands of the blur region, in logical px: 4 is a whole number of screen px
+/// at every 25% scale (5 at 125%), so no band edge falls inside a screen px.
+/// Edges that do leave lines behind in KWin when the window moves.
+#[cfg(any(target_os = "linux", test))]
+const BAND: i32 = 4;
+
+/// A rounded rectangle as rectangles `(x, y, width, height)`, for a blur
+/// region that stays inside the corners. Corners are cut in `BAND` steps.
 #[cfg(any(target_os = "linux", test))]
 pub fn region(width: i32, height: i32, radius: i32) -> Vec<(i32, i32, i32, i32)> {
     let radius = radius.min(width / 2).min(height / 2).max(0);
-    let mut rows = Vec::with_capacity(2 * radius as usize + 1);
-    for y in 0..radius {
-        // Distance from the corner's centre to this row's middle.
-        let dy = radius as f32 - y as f32 - 0.5;
-        let inset =
-            (radius as f32 - (radius as f32 * radius as f32 - dy * dy).sqrt()).round() as i32;
-        rows.push((inset, y, width - 2 * inset, 1));
-        rows.push((inset, height - 1 - y, width - 2 * inset, 1));
+    // Whole bands, so the middle starts on a band edge too.
+    let corner = (radius + BAND - 1) / BAND * BAND;
+    if corner == 0 || 2 * corner > height {
+        return vec![(0, 0, width, height)];
     }
-    rows.push((0, radius, width, height - 2 * radius));
+    let mut rows = Vec::with_capacity((2 * corner / BAND + 1) as usize);
+    for y in (0..corner).step_by(BAND as usize) {
+        // The band's outer row is inset the most; the band keeps that inset,
+        // rounded up to a band.
+        let dy = (radius as f32 - y as f32 - 0.5).max(0.0);
+        let inset = (radius as f32 - (radius as f32 * radius as f32 - dy * dy).max(0.0).sqrt())
+            .ceil() as i32;
+        let inset = (inset + BAND - 1) / BAND * BAND;
+        rows.push((inset, y, width - 2 * inset, BAND));
+        rows.push((inset, height - y - BAND, width - 2 * inset, BAND));
+    }
+    rows.push((0, corner, width, height - 2 * corner));
     rows
 }
 
@@ -187,11 +200,22 @@ mod tests {
     #[test]
     fn the_blur_region_is_a_rounded_rectangle() {
         let rows = region(100, 50, 12);
-        // The top row is inset the most, the last corner row hardly at all.
-        assert_eq!(rows[0], (9, 0, 82, 1));
-        assert_eq!(rows[1], (9, 49, 82, 1));
-        assert!(rows[22].0 <= 1);
+        // The top band is inset the most, the last corner band the least.
+        assert_eq!(rows[0], (12, 0, 76, 4));
+        assert_eq!(rows[1], (12, 46, 76, 4));
+        assert_eq!(rows[4], (4, 8, 92, 4));
         assert_eq!(*rows.last().unwrap(), (0, 12, 100, 26));
+        // Every edge is whole bands from the window's nearest edge, so on a
+        // whole screen px at 125%.
+        for (x, y, width, height) in rows {
+            let near = [
+                x,
+                y.min(50 - y),
+                100 - x - width,
+                (50 - y - height).min(y + height),
+            ];
+            assert!(near.iter().all(|v| v % BAND == 0), "{near:?}");
+        }
         // A square window keeps one rectangle.
         assert_eq!(region(100, 50, 0), [(0, 0, 100, 50)]);
     }

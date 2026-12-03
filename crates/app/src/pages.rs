@@ -5,115 +5,149 @@ use std::sync::Arc;
 use iced::font::Weight;
 use iced::widget::{Space, button, column, container, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
+use trop::activity::activity_store::ActivityItem;
+use trop::database::database_service::{LibrarySongSort, TopPeriod};
 use trop::detail::detail_models::{
     AlbumDetailInfo, ArtistDetailInfo, PlaylistDetailInfo, PodcastDetailInfo,
 };
 use trop::explore::mood_card::{MoodFamily, MoodFamilyEntry};
 use trop::networking::models::home_page::{ExploreSection, ExploreSectionKind, MoodItem};
-use trop::networking::models::yt_item::{SongItem, YTItem};
+use trop::networking::models::yt_item::{SongItem, YTArtist, YTItem};
 use trop::playback::episode_playback_store::EpisodePlaybackStore;
 
 use crate::collections::{self, Caps, Ctx};
 use crate::playlist_edit;
-use crate::settings;
-use crate::ui::{self, Covers};
-use crate::{Message, Route, theme};
+use crate::services::SongOrder;
+use crate::ui::{self, Covers, Shelf};
+use crate::{Message, Route, theme, tiles};
 
 /// Explore feed, or a mood's page: shelves of rows and cards, mood chips.
+#[allow(clippy::too_many_arguments)]
 pub fn explore<'a>(
     covers: &'a Covers,
     sections: &'a [ExploreSection],
     playing: Option<&str>,
+    likes: ui::Likes<'a>,
     family: Option<&str>,
     lead: Option<Element<'a, Message>>,
+    hide_videos: bool,
+    mut new_releases: Option<(u64, Element<'a, Message>)>,
 ) -> Element<'a, Message> {
     let shelves = sections
         .iter()
-        .filter(|section| !section.items.is_empty() || !section.moods.is_empty())
+        .filter(|section| !section.items.is_empty())
         .map(|section| match section.kind {
-            ExploreSectionKind::Moods => family_chips(&section.title, &section.moods, family),
-            _ if section.title.to_lowercase().contains("new albums") => {
-                new_releases(covers, section)
+            _ if let Some((_, shelf)) = new_releases.take_if(|(id, _)| *id == section.id) => shelf,
+            kind => {
+                let shape = if kind == ExploreSectionKind::Rows && section.items.iter().all(is_song)
+                {
+                    Shelf::Rows
+                } else if !hide_videos && YTItem::are_all_videos(&section.items) {
+                    Shelf::Videos
+                } else {
+                    Shelf::Cards
+                };
+                // Swift `openItem`: a song here plays with its radio.
+                let no_songs = Arc::default();
+                ui::shelf(
+                    covers,
+                    &section.title,
+                    &section.items,
+                    shape,
+                    &no_songs,
+                    playing,
+                    likes,
+                )
             }
-            ExploreSectionKind::Rows => {
-                ui::section(covers, &section.title, &section.items, 12, playing)
-            }
-            _ => ui::section(covers, &section.title, &section.items, 10, playing),
         });
-    ui::scroll_page(lead.into_iter().chain(shelves).collect())
+    let genres = family.map(|family| family_genres(sections, family));
+    ui::scroll_page(lead.into_iter().chain(genres).chain(shelves).collect())
 }
 
-/// Swift `FilterChipBar` of `MoodFamily.entries`: a family with several genres
-/// is one chip, and the chosen family's genres show as cards under the chips.
-fn family_chips<'a>(
-    title: &'a str,
-    all: &'a [MoodItem],
+/// The moods and genres among `sections`.
+fn all_moods(sections: &[ExploreSection]) -> impl Iterator<Item = &MoodItem> {
+    sections
+        .iter()
+        .filter(|section| section.kind == ExploreSectionKind::Moods)
+        .flat_map(|section| &section.moods)
+}
+
+/// Swift `FilterChipBar` of `MoodFamily.entries`, in the top bar: a family
+/// with several genres is one chip, and the chosen family's genres show as
+/// cards on the page. A single genre opens its page; `mood` is the one open,
+/// and its chip goes back.
+pub fn genre_chips<'a>(
+    sections: &[ExploreSection],
     family: Option<&str>,
-) -> Element<'a, Message> {
-    let chips = MoodFamily::entries(all)
+    mood: Option<&MoodItem>,
+) -> Vec<Element<'a, Message>> {
+    let all: Vec<MoodItem> = all_moods(sections).cloned().collect();
+    let family = match mood {
+        Some(mood) => MoodFamily::family(&mood.title),
+        None => family,
+    };
+    MoodFamily::entries(&all)
         .into_iter()
         .map(|entry| match entry {
             MoodFamilyEntry::Group { family: name, .. } => {
                 let chosen = family == Some(name.as_str());
-                let message = Message::ExploreFamily((!chosen).then(|| name.clone()));
-                settings::chip(name, chosen, message)
+                let message = if mood.is_some() {
+                    Message::ExplorePath(name.clone())
+                } else {
+                    Message::ExploreFamily((!chosen).then(|| name.clone()))
+                };
+                ui::chip(name, chosen, message)
             }
-            MoodFamilyEntry::Mood(mood) => settings::chip(
-                mood.title.clone(),
-                false,
-                Message::Navigate(Route::Mood(mood)),
-            ),
-        });
-    let mut page = column![
-        ui::section_title(title),
-        iced::widget::Row::with_children(chips)
-            .spacing(8)
-            .wrap()
-            .vertical_spacing(8),
-    ]
-    .spacing(14);
-    if let Some(family) = family {
-        let genres: Vec<MoodItem> = all
-            .iter()
-            .filter(|mood| MoodFamily::family(&mood.title) == Some(family))
-            .cloned()
-            .collect();
-        page = page.push(moods(format!("{family} sub-genres"), genres));
-    }
-    page.into()
+            MoodFamilyEntry::Mood(entry) => {
+                let chosen = mood == Some(&entry);
+                let message = if chosen {
+                    Message::Tab(Route::Explore)
+                } else {
+                    Message::OpenMood(entry.clone())
+                };
+                ui::chip(entry.title, chosen, message)
+            }
+        })
+        .collect()
 }
 
-/// Swift `NewReleasesSection`: the shelf on a rounded backdrop, the cards in one row.
-// ponytail: Swift tints each card with its cover's colours, spins a vinyl disc and adds
-// Play and Save to the card; the cards here are the plain tiles.
-fn new_releases<'a>(covers: &'a Covers, section: &'a ExploreSection) -> Element<'a, Message> {
-    let songs = ui::songs_of(&section.items);
-    let cards = iced::widget::Row::with_children(section.items.iter().map(|item| {
-        ui::tile(
-            covers,
-            item,
-            ui::subtitle(item),
-            &songs,
-            false,
-            ui::lifts(&section.items),
-        )
-    }))
-    .spacing(10);
-    container(
-        column![
-            ui::section_title(section.title.as_str()),
-            ui::sideways(cards),
-        ]
-        .spacing(12),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(|_| container::Style {
-        background: Some(Background::Color(theme::placeholder())),
-        border: Border::default().rounded(22),
-        ..container::Style::default()
-    })
-    .into()
+/// The chosen family's genres, as cards.
+fn family_genres<'a>(sections: &[ExploreSection], family: &str) -> Element<'a, Message> {
+    let genres = all_moods(sections)
+        .filter(|mood| MoodFamily::family(&mood.title) == Some(family))
+        .cloned()
+        .collect();
+    moods(format!("{family} sub-genres"), genres)
+}
+
+/// Every family of genres and every single genre as a coloured card.
+pub(crate) fn genre_cards<'a>(sections: &[ExploreSection]) -> Vec<tiles::Card<'a>> {
+    let all: Vec<MoodItem> = all_moods(sections).cloned().collect();
+    MoodFamily::entries(&all)
+        .into_iter()
+        .map(|entry| {
+            let (title, color, message) = match entry {
+                MoodFamilyEntry::Group { family, members } => (
+                    family.clone(),
+                    members.iter().find_map(|mood| mood.color),
+                    Message::ExplorePath(family),
+                ),
+                MoodFamilyEntry::Mood(mood) => {
+                    (mood.title.clone(), mood.color, Message::OpenMood(mood))
+                }
+            };
+            tiles::Card {
+                title,
+                detail: String::new(),
+                color: color.map_or_else(theme::accent, |rgb| {
+                    let [_, r, g, b] = rgb.to_be_bytes();
+                    Color::from_rgb8(r, g, b)
+                }),
+                cover: None,
+                message,
+            }
+        })
+        .collect()
 }
 
 /// "Pop › Brazilian Pop ✕" on a sub-genre's page: the family chip and the ✕ both
@@ -210,7 +244,6 @@ pub fn album<'a>(
     cx: Ctx<'a>,
 ) -> Element<'a, Message> {
     let line = [
-        ui::artists(&album.artists),
         album.year.map(|y| y.to_string()).unwrap_or_default(),
         count(album.song_count.max(album.songs.len() as i64), "song"),
         ui::total_length(album.duration),
@@ -223,27 +256,20 @@ pub fn album<'a>(
         &Route::Album(album.browse_id.clone()),
         album.playlist_id.as_deref(),
     );
+    let labels = [
+        ("Save", crate::song_menu::icons::BOOKMARK),
+        ("Saved", crate::song_menu::icons::BOOKMARK_FILL),
+    ];
+    let menu = collections::page_menu(cx, songs, link, labels, Some(&album.browse_id));
     let mut page = vec![ui::header_with(
         ui::cover(covers, album.thumbnail_url.as_deref(), 220.0, 14.0),
         &album.title,
-        vec![line],
-        (!songs.is_empty()).then(|| Message::PlayQueue(songs.clone(), 0)),
-        Some(collections::actions(
-            cx,
-            songs,
-            link,
-            [
-                ("Save", crate::song_menu::icons::BOOKMARK),
-                ("Saved", crate::song_menu::icons::BOOKMARK_FILL),
-            ],
-            true,
-            true,
-        )),
+        &album.artists,
+        vec![line, crate::downloads::summary(songs)],
+        None,
+        Some(collections::header_buttons(cx, songs, menu, true, true)),
+        crate::downloads::confirm(&album.browse_id, songs),
     )];
-    page.push(crate::downloads::collection_actions(
-        &album.browse_id,
-        songs,
-    ));
     page.extend(selectable(
         covers,
         songs,
@@ -261,11 +287,10 @@ pub fn playlist<'a>(
     songs: &Arc<Vec<SongItem>>,
     playing: Option<&str>,
     edit: &'a playlist_edit::State,
-    in_library: bool,
+    removal: Option<bool>,
     cx: Ctx<'a>,
 ) -> Element<'a, Message> {
     let line = [
-        playlist.author_name.clone().unwrap_or_default(),
         count(playlist.song_count.max(playlist.songs.len() as i64), "song"),
         ui::total_length(playlist.duration),
     ]
@@ -273,6 +298,18 @@ pub fn playlist<'a>(
     .filter(|part| !part.is_empty())
     .collect::<Vec<_>>()
     .join(" • ");
+    let author: Vec<_> = playlist
+        .author_name
+        .iter()
+        .map(|name| YTArtist {
+            name: name.clone(),
+            // A shared one shows its people instead.
+            id: playlist
+                .author_browse_id
+                .clone()
+                .filter(|_| playlist.collaborators_panel_params.is_none()),
+        })
+        .collect();
     let description = playlist
         .description_text
         .as_deref()
@@ -284,32 +321,26 @@ pub fn playlist<'a>(
         Some(_) => ui::cover(covers, playlist.thumbnail_url.as_deref(), 220.0, 14.0),
         None => collections::mosaic(covers, songs, 220.0),
     };
+    let id = &playlist.playlist_id;
+    let mut menu = collections::page_menu(cx, songs, link, [("", &[]); 2], Some(id));
+    playlist_edit::menu_entries(&mut menu, edit, playlist, removal);
     let mut page = vec![ui::header_with(
         art,
         &playlist.title,
-        vec![line, description],
-        (!songs.is_empty()).then(|| Message::PlayQueue(songs.clone(), 0)),
-        Some(collections::actions(
-            cx,
-            songs,
-            link,
-            [("", &[]); 2],
-            true,
-            true,
-        )),
+        &author,
+        vec![line, crate::downloads::summary(songs), description],
+        None,
+        Some(collections::header_buttons(cx, songs, menu, true, true)),
+        crate::downloads::confirm(id, songs),
     )];
-    page.push(crate::downloads::collection_actions(
-        &playlist.playlist_id,
-        songs,
-    ));
-    page.push(playlist_edit::actions(covers, edit, playlist, in_library));
+    page.extend(playlist_edit::actions(covers, edit, playlist, removal));
     if edit.editing(&playlist.playlist_id) {
         page.push(playlist_edit::edit_tracks(
             covers, edit, playlist, songs, playing,
         ));
     } else {
         let caps = Caps {
-            remove: playlist.is_editable,
+            remove: playlist.is_editable || playlist.is_collaborative,
             delete: false,
         };
         page.extend(selectable(covers, songs, true, playing, cx, caps));
@@ -324,11 +355,13 @@ pub fn artist<'a>(
     related: &'a [YTItem],
     playing: Option<&str>,
     cx: Ctx<'a>,
+    hide_videos: bool,
 ) -> Element<'a, Message> {
     let link = collections::share_url(&Route::Artist(artist.browse_id.clone()), None);
     let mut page = vec![ui::header_with(
         ui::cover(covers, artist.thumbnail_url.as_deref(), 220.0, 110.0),
         &artist.name,
+        &[],
         vec![
             artist
                 .subscriber_count_text
@@ -337,6 +370,7 @@ pub fn artist<'a>(
                 .unwrap_or_default(),
         ],
         (!songs.is_empty()).then(|| Message::PlayQueue(songs.clone(), 0)),
+        None,
         Some(collections::actions(
             cx,
             songs,
@@ -359,9 +393,17 @@ pub fn artist<'a>(
             .into(),
         );
     }
-    // Shelves of albums, singles, playlists and related artists, kept as YTItems.
+    // Its other shelves, kept as YTItems. Their only songs are the videos.
     for (title, items) in shelves(related) {
-        page.push(ui::section(covers, title, items, 10, playing));
+        let shape = if !hide_videos && is_song(&items[0]) {
+            Shelf::Videos
+        } else {
+            Shelf::Cards
+        };
+        let songs = ui::songs_of(items);
+        page.push(ui::shelf(
+            covers, title, items, shape, &songs, playing, cx.likes,
+        ));
     }
     if let Some(about) = artist.description_text.as_deref().filter(|d| !d.is_empty()) {
         page.push(
@@ -376,7 +418,8 @@ pub fn artist<'a>(
     ui::scroll_page(page)
 }
 
-/// A podcast: header, description, then its episodes, newest first as YouTube sends them.
+/// A podcast: header, `current` (see `home::episode_card`), description, then
+/// its episodes, newest first as YouTube sends them.
 pub fn podcast<'a>(
     covers: &'a Covers,
     podcast: &'a PodcastDetailInfo,
@@ -384,31 +427,27 @@ pub fn podcast<'a>(
     playing: Option<&str>,
     cx: Ctx<'a>,
     positions: &EpisodePlaybackStore,
+    current: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let link = collections::share_url(&Route::Podcast(podcast.browse_id.clone()), None);
+    let labels = [
+        ("Subscribe", crate::song_menu::icons::BOOKMARK),
+        ("Subscribed", crate::song_menu::icons::BOOKMARK_FILL),
+    ];
+    let menu = collections::page_menu(cx, songs, link, labels, Some(&podcast.browse_id));
     let mut page = vec![ui::header_with(
         ui::cover(covers, podcast.thumbnail_url.as_deref(), 220.0, 14.0),
         &podcast.title,
+        &[],
         vec![
             podcast.author.clone().unwrap_or_default(),
             count(podcast.episodes.len() as i64, "episode"),
         ],
-        (!songs.is_empty()).then(|| Message::PlayQueue(songs.clone(), 0)),
-        Some(collections::actions(
-            cx,
-            songs,
-            link,
-            [
-                ("Subscribe", crate::song_menu::icons::BOOKMARK),
-                ("Subscribed", crate::song_menu::icons::BOOKMARK_FILL),
-            ],
-            false,
-            false,
-        )),
+        None,
+        Some(collections::header_buttons(cx, songs, menu, false, false)),
+        crate::downloads::confirm(&podcast.browse_id, songs),
     )];
-    if let Some((index, saved)) = collections::latest_in_progress(&podcast.episodes, positions) {
-        page.push(collections::resume_card(covers, songs, index, saved));
-    }
+    page.extend(current);
     if let Some(about) = podcast
         .description_text
         .as_deref()
@@ -444,13 +483,14 @@ pub fn podcast<'a>(
 }
 
 /// The artist page's item shelves, as (title, items) slices of one list built
-/// by `artist_items`: albums, singles, playlists, related artists.
+/// by `artist_items`: albums, singles, videos, playlists, related artists.
 fn shelves(items: &[YTItem]) -> Vec<(&'static str, &[YTItem])> {
     let mut out = Vec::new();
     let mut start = 0;
     for (title, is) in [
         ("Albums", is_album as fn(&YTItem) -> bool),
         ("Singles & EPs", is_single),
+        ("Videos", is_song),
         ("Playlists", |i| matches!(i, YTItem::Playlist(_))),
         ("Fans also like", |i| matches!(i, YTItem::Artist(_))),
     ] {
@@ -471,6 +511,10 @@ fn is_single(item: &YTItem) -> bool {
     matches!(item, YTItem::Album(album) if album.playlist_id.as_deref() == Some("single"))
 }
 
+pub fn is_song(item: &YTItem) -> bool {
+    matches!(item, YTItem::Song(_))
+}
+
 /// The artist's shelves flattened in `shelves` order. Singles are marked with
 /// a `playlist_id` of "single" so the two album shelves stay apart.
 pub fn artist_items(artist: &ArtistDetailInfo) -> Vec<YTItem> {
@@ -479,6 +523,7 @@ pub fn artist_items(artist: &ArtistDetailInfo) -> Vec<YTItem> {
         single.playlist_id = Some("single".to_owned());
         YTItem::Album(single)
     }));
+    items.extend(artist.videos.iter().cloned().map(YTItem::Song));
     items.extend(artist.playlists.iter().cloned().map(YTItem::Playlist));
     items.extend(artist.related_artists.iter().cloned().map(YTItem::Artist));
     items
@@ -510,9 +555,9 @@ fn selectable<'a>(
     cx: Ctx<'a>,
     caps: Caps,
 ) -> Vec<Element<'a, Message>> {
-    if cx.state.selecting {
+    if cx.state.on_page() {
         vec![
-            collections::bulk_bar(cx, songs.len(), caps),
+            collections::bulk_bar(cx, songs, caps),
             collections::pick_rows(covers, songs, cx.state),
         ]
     } else {
@@ -521,7 +566,7 @@ fn selectable<'a>(
 }
 
 /// Swift `ArtistDetailView.subscriberLabel`: "63.5M" becomes "63.5M subscribers".
-fn subscriber_label(count: &str) -> String {
+pub(crate) fn subscriber_label(count: &str) -> String {
     if count.is_empty() || count.to_lowercase().contains("subscriber") {
         count.to_owned()
     } else {
@@ -569,7 +614,7 @@ pub fn sign_in<'a>(
     .align_x(Alignment::Center)
     .max_width(520);
     if let Some(error) = error {
-        prompt = prompt.push(text(error).size(13).color(theme::CLOSE));
+        prompt = prompt.push(text(error).size(13).color(theme::readable(theme::CLOSE)));
     }
     let paste = row![
         text_input("Cookie header", cookie_header)
@@ -613,12 +658,14 @@ impl LibraryFilter {
     ];
 }
 
-/// Liked Songs or My Top 100, from the database.
+/// Liked Songs or My Top 100, from the database, or similar songs.
 pub fn songs<'a>(
     covers: &'a Covers,
     route: &Route,
     songs: &Arc<Vec<SongItem>>,
     playing: Option<&str>,
+    order: SongOrder,
+    cx: Ctx<'a>,
 ) -> Element<'a, Message> {
     let (title, empty) = match route {
         Route::LikedSongs => ("Liked Songs", "Songs you like show up here."),
@@ -631,206 +678,117 @@ pub fn songs<'a>(
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" • ");
-    let mut page = vec![ui::header(
-        covers,
-        songs.first().and_then(|song| song.thumbnail_url.as_deref()),
-        false,
+    // Swift shows Similar Songs in a sheet without them.
+    let is_saved = !matches!(route, Route::Similar(_));
+    let key = route.key().filter(|_| is_saved);
+    let menu = match &key {
+        Some(key) => collections::page_menu(cx, songs, None, [("", &[]); 2], Some(key)),
+        None => Default::default(),
+    };
+    let mut page = vec![ui::header_with(
+        ui::cover(
+            covers,
+            songs.first().and_then(|song| song.thumbnail_url.as_deref()),
+            ui::HEADER_COVER,
+            14.0,
+        ),
         title,
-        vec![line],
-        (!songs.is_empty()).then(|| Message::PlayQueue(songs.clone(), 0)),
+        &[],
+        vec![
+            line,
+            key.as_ref()
+                .map(|_| crate::downloads::summary(songs))
+                .unwrap_or_default(),
+        ],
+        None,
+        Some(collections::header_buttons(
+            cx, songs, menu, is_saved, is_saved,
+        )),
+        key.and_then(|key| crate::downloads::confirm(&key, songs)),
     )];
-    page.push(if songs.is_empty() {
-        text(empty).size(15).color(theme::secondary()).into()
-    } else {
-        tracks(covers, songs, true, playing)
-    });
-    ui::scroll_page(page)
-}
-
-/// Swift `HistoryScreenView`: plays by day, newest first, with a search field.
-/// Plays from this app can be deleted; YouTube Music's own rows only play.
-pub fn history<'a>(
-    covers: &'a Covers,
-    feeds: &'a crate::feeds::Feeds,
-    playing: Option<&str>,
-    cx: Ctx<'a>,
-) -> Element<'a, Message> {
-    use crate::downloads::{hint, icon_button, icons};
-    use crate::feeds::Msg;
-
-    let field = text_input("Search your history", &feeds.query)
-        .on_input(|query| Message::Feeds(Msg::Query(query)))
-        .size(16)
-        .padding([12, 16])
-        .style(ui::field_style);
-    let mut page = vec![container(field).max_width(640).into()];
-    let selecting = cx.state.selecting;
-    let history = &feeds.history;
-    let days = history.filtered(&feeds.query);
-    if history.is_loading {
-        page.push(text("Loading…").color(theme::secondary()).into());
-    } else if days.is_empty() {
-        page.push(empty_note(
-            if feeds.query.trim().is_empty() {
-                "No History"
-            } else {
-                "No Results"
-            },
-            if feeds.query.trim().is_empty() {
-                "Songs you play will appear here."
-            } else {
-                "Check the spelling or try another search."
-            },
-        ));
-    }
-    // One queue for the whole list, so a play goes on through the days below it.
-    // ponytail: filtered and cloned on every redraw; cache it in `Feeds` if a long history stutters.
-    let songs: Arc<Vec<SongItem>> = Arc::new(
-        days.iter()
-            .flat_map(|day| day.rows.iter().map(|row| row.song.clone()))
-            .collect(),
-    );
-    if !songs.is_empty() {
-        page.push(
-            iced::widget::row![ui::pill_button(
-                if selecting { "Done" } else { "Select" },
-                Message::Pages(collections::Msg::Select(!selecting)),
-            )]
-            .into(),
-        );
-    }
-    if selecting {
-        let caps = Caps {
-            remove: false,
-            delete: true,
-        };
-        page.push(collections::bulk_bar(cx, songs.len(), caps));
-    }
-    let mut index = 0;
-    for day in &days {
-        let rows = day.rows.iter().map(|row| {
-            if selecting {
-                let pick = collections::pick_row(
-                    covers,
-                    &row.song,
-                    index,
-                    cx.state.picked.contains(&index),
-                );
-                index += 1;
-                return pick;
-            }
-            let is_playing = playing == Some(row.song.video_id.as_str());
-            let subtitle = ui::artists(&row.song.artists);
-            let track = ui::track_row(covers, &songs, index, true, is_playing, subtitle, None);
-            index += 1;
-            let delete: Element<'a, Message> = match row.event.as_ref().and_then(|e| e.id) {
-                Some(id) => hint(
-                    icon_button(icons::TRASH, Message::Feeds(Msg::Delete(vec![id]))),
-                    "Delete from History".to_owned(),
-                ),
-                // From YouTube Music only: nothing here to delete.
-                None => Space::new().width(34).into(),
+    if is_saved {
+        let chips: Vec<Element<'a, Message>> = if *route == Route::LikedSongs {
+            let chip = |sort: LibrarySongSort| {
+                let picked = SongOrder { sort, ..order };
+                ui::chip(
+                    sort.display_name(),
+                    sort == order.sort,
+                    Message::SongOrder(picked),
+                )
             };
-            row![container(track).width(Length::Fill), delete]
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .into()
-        });
-        page.push(
-            column![
-                text(day.title.clone())
-                    .size(22)
-                    .font(theme::weight(Weight::Bold)),
-                column(rows.collect::<Vec<_>>()).spacing(2)
-            ]
-            .spacing(10)
-            .into(),
-        );
+            LibrarySongSort::ALL.map(chip).into()
+        } else {
+            let chip = |period: TopPeriod| {
+                let picked = SongOrder { period, ..order };
+                ui::chip(
+                    period.display_name(),
+                    period == order.period,
+                    Message::SongOrder(picked),
+                )
+            };
+            TopPeriod::ALL.map(chip).into()
+        };
+        page.push(iced::widget::Row::from_vec(chips).spacing(8).into());
     }
-    // YouTube Music's own history has no next page: only this app's plays load more.
-    if history.has_more_local && feeds.query.trim().is_empty() {
-        page.push(ui::pill_button(
-            "Show older plays",
-            Message::Feeds(Msg::More),
+    if songs.is_empty() {
+        page.push(text(empty).size(15).color(theme::secondary()).into());
+    } else if is_saved {
+        page.extend(selectable(
+            covers,
+            songs,
+            true,
+            playing,
+            cx,
+            Caps::default(),
         ));
+    } else {
+        page.push(tracks(covers, songs, true, playing));
     }
     ui::scroll_page(page)
 }
 
 /// Swift `ActivityView`: new releases from followed artists, newest first.
-/// A dot marks the ones not seen yet; `None` while the first load runs.
+/// A dot marks the ones that are new on this visit.
 pub fn activity<'a>(
     covers: &'a Covers,
-    items: Option<&'a [trop::activity::activity_store::ActivityItem]>,
+    feeds: &'a crate::feeds::Feeds,
+    items: &'a [ActivityItem],
 ) -> Element<'a, Message> {
-    let mut page = Vec::new();
-    match items {
-        None => page.push(
-            text("Checking the artists you follow…")
-                .color(theme::secondary())
-                .into(),
-        ),
-        Some([]) => page.push(empty_note(
-            "No New Releases",
-            "Albums and singles from artists you follow, out in the last 60 days, appear here.",
-        )),
-        Some(items) => page.push(
-            column(items.iter().map(|item| {
-                let mut lines = column![
-                    text(&item.message)
-                        .size(14)
-                        .font(theme::weight(Weight::Medium))
-                ]
-                .spacing(2)
-                .width(Length::Fill);
-                if let Some(time) = &item.time {
-                    lines = lines.push(text(time).size(13).color(theme::secondary()));
-                }
-                let dot: Element<'a, Message> = if item.is_read {
-                    Space::new().width(10).into()
-                } else {
-                    container(Space::new())
-                        .width(10)
-                        .height(10)
-                        .style(|_| container::Style {
-                            background: Some(Background::Color(theme::accent())),
-                            border: Border::default().rounded(5),
-                            ..container::Style::default()
-                        })
-                        .into()
-                };
-                let content = row![
-                    ui::cover(
-                        covers,
-                        item.thumbnail.as_deref(),
-                        ui::ROW_COVER,
-                        ui::ROW_RADIUS
-                    ),
-                    lines,
-                    dot
-                ]
-                .spacing(14)
-                .align_y(Alignment::Center);
-                let open = item
-                    .album_id
-                    .clone()
-                    .map(|album| Message::Feeds(crate::feeds::Msg::Open(item.id.clone(), album)));
-                ui::clickable(container(content).padding([6, 8]), open, 0.0)
-            }))
-            .spacing(2)
-            .into(),
-        ),
-    }
-    ui::scroll_page(page)
-}
-
-/// What an empty list says: a title and one line under it.
-fn empty_note<'a>(title: &'a str, line: &'a str) -> Element<'a, Message> {
-    column![
-        text(title).size(18).font(theme::weight(Weight::Bold)),
-        text(line).size(14).color(theme::secondary()),
-    ]
-    .spacing(6)
+    column(items.iter().map(|item| {
+        let mut lines = column![
+            text(&item.message)
+                .size(14)
+                .font(theme::weight(Weight::Medium))
+        ]
+        .spacing(2)
+        .width(Length::Fill);
+        if let Some(time) = &item.time {
+            lines = lines.push(text(time).size(13).color(theme::secondary()));
+        }
+        let dot = feeds.is_new(&item.id).then(|| {
+            container(Space::new())
+                .width(10)
+                .height(10)
+                .style(|_| crate::dock::fill(theme::accent(), 5.0))
+        });
+        let content = row![
+            ui::cover(
+                covers,
+                item.thumbnail.as_deref(),
+                ui::ROW_COVER,
+                ui::ROW_RADIUS
+            ),
+            lines,
+        ]
+        .push(dot)
+        .spacing(14)
+        .align_y(Alignment::Center);
+        let open = item
+            .album_id
+            .clone()
+            .map(|album| Message::Feeds(crate::feeds::Msg::Open(item.id.clone(), album)));
+        ui::clickable(container(content).padding([6, 8]), open, 0.0)
+    }))
     .into()
 }
 

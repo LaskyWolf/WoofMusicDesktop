@@ -1,19 +1,21 @@
+use std::collections::HashSet;
+
 use serde_json::Value;
 use swiftytube::formatting::duration_format::DurationFormat;
 use swiftytube::networking::inner_tube_decode::{
     InnerTubeDecode, JsonDict, as_dict, as_dict_list, as_string,
 };
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
+use swiftytube::streaming::video_availability::VideoAvailability;
 
-use crate::networking::models::home_page::next_id;
 use crate::networking::models::yt_item::{
     AlbumItem, ArtistItem, PlaylistItem, PodcastItem, SongItem, YTArtist, YTItem,
 };
+use crate::utilities::video_match::{Track, VideoMatch};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchSection {
-    /// Stands in for Swift's `UUID()`: unique per instance.
-    pub id: u64,
+    /// Each title is listed once, so it's also Swift's `id`.
     pub title: String,
     pub items: Vec<YTItem>,
     /// The top result card's subtitle after its kind word, such as
@@ -24,7 +26,6 @@ pub struct SearchSection {
 impl SearchSection {
     pub fn new(title: impl Into<String>, items: Vec<YTItem>, subtitle: Option<String>) -> Self {
         Self {
-            id: next_id(),
             title: title.into(),
             items,
             subtitle,
@@ -33,11 +34,15 @@ impl SearchSection {
 }
 
 /// Shelves the app can't play or open; their results are dropped.
-const UNSUPPORTED_SECTIONS: &[&str] = &["Videos", "Episodes"];
+const UNSUPPORTED_SECTIONS: &[&str] = &["Episodes"];
+
+pub const TOP_RESULT_TITLE: &str = "Top result";
+pub const VIDEOS_TITLE: &str = "Videos";
 
 const SECTION_ORDER: &[&str] = &[
-    "Top result",
+    TOP_RESULT_TITLE,
     "Songs",
+    VIDEOS_TITLE,
     "Albums",
     "Artists",
     "Playlists",
@@ -45,7 +50,7 @@ const SECTION_ORDER: &[&str] = &[
     "Profiles",
 ];
 
-fn responsive_items(contents: Option<&Value>) -> Vec<YTItem> {
+pub(super) fn responsive_items(contents: Option<&Value>) -> Vec<YTItem> {
     as_dict_list(contents)
         .unwrap_or_default()
         .into_iter()
@@ -85,7 +90,7 @@ impl SearchParser {
                     card_shelf,
                 );
                 let title = Self::runs_text(basic_header.and_then(|h| h.get("title")))
-                    .unwrap_or("Top result");
+                    .unwrap_or(TOP_RESULT_TITLE);
                 let mut items: Vec<YTItem> = Vec::new();
                 items.extend(Self::parse_top_result(card_shelf));
                 // The songs under an artist card leave their own artist out
@@ -140,10 +145,8 @@ impl SearchParser {
         // Swift groups through a Dictionary (unordered) and then sorts by the
         // fixed order; titles outside it keep first-seen order here.
         let mut grouped: Vec<(String, Vec<SearchSection>)> = Vec::new();
-        for section in all_sections
-            .into_iter()
-            .filter(|s| !UNSUPPORTED_SECTIONS.contains(&s.title.as_str()))
-        {
+        all_sections.retain(|s| !UNSUPPORTED_SECTIONS.contains(&s.title.as_str()));
+        for section in Self::moving_videos(all_sections) {
             match grouped
                 .iter_mut()
                 .find(|(title, _)| *title == section.title)
@@ -170,6 +173,50 @@ impl SearchParser {
         merged
     }
 
+    /// Moves the videos to their own section, once each. A video that is the
+    /// top result also stays there, unless its song is in the results.
+    pub fn moving_videos(sections: Vec<SearchSection>) -> Vec<SearchSection> {
+        let songs: Vec<Track> = sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .filter_map(|item| match item {
+                YTItem::Song(song) if !song.is_music_video() => Some(song.match_track()),
+                _ => None,
+            })
+            .collect();
+        let mut videos: Vec<YTItem> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut others = Vec::new();
+        for mut section in sections {
+            let top = (section.title == TOP_RESULT_TITLE)
+                .then(|| section.items.first().map(|item| item.id().to_owned()))
+                .flatten();
+            section.items.retain(|item| {
+                let YTItem::Song(video) = item else {
+                    return true;
+                };
+                if !video.is_music_video() {
+                    return true;
+                }
+                if seen.insert(video.video_id.clone()) {
+                    videos.push(item.clone());
+                }
+                let track = video.match_track();
+                top.as_deref() == Some(item.id())
+                    && !songs
+                        .iter()
+                        .any(|song| VideoMatch::is_same_song(song, &track))
+            });
+            if !section.items.is_empty() {
+                others.push(section);
+            }
+        }
+        if !videos.is_empty() {
+            others.push(SearchSection::new(VIDEOS_TITLE, videos, None));
+        }
+        others
+    }
+
     // MARK: - Private
 
     fn group_items_by_type(items: Vec<YTItem>) -> Vec<SearchSection> {
@@ -177,7 +224,6 @@ impl SearchParser {
         let mut groups: Vec<Vec<YTItem>> = vec![Vec::new(); NAMES.len()];
         for item in items {
             let key = match &item {
-                YTItem::Song(s) if s.is_music_video() => continue, // "Videos"
                 YTItem::Song(_) => 0,
                 YTItem::Album(_) => 1,
                 YTItem::Artist(_) => 2,
@@ -212,9 +258,12 @@ impl SearchParser {
                 DurationFormat::parse_renderer_duration(card_shelf),
                 as_string(watch.and_then(|w| w.get("playlistId"))).map(str::to_string),
             );
+            let endpoint = nav.cloned().unwrap_or_default();
+            let row = JsonDict::from_iter([("navigationEndpoint".to_owned(), endpoint.into())]);
             return Some(YTItem::Song(SongItem {
                 title,
                 thumbnail_url,
+                music_video_type: VideoAvailability::row_music_video_type(&row),
                 ..song
             }));
         }

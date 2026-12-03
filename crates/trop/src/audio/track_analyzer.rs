@@ -128,7 +128,11 @@ pub fn analyze(samples: &[f32], sample_rate: usize) -> Option<TrackAnalysis> {
     // A one-pole low-pass at ~150 Hz keeps the kick drum, which usually marks
     // beat 1 of the bar. The 200 Hz–4 kHz band (voice) is the difference of
     // two more one-poles, for the vocal estimate.
-    let pole = |hz: f64| (2.0 * std::f64::consts::PI * hz / sample_rate as f64) as f32;
+    // The exact one-pole coefficient: between 0 and 1 at any frequency. The
+    // short form 2π·f/rate passes 2 above ~3.5 kHz here, and the filter then
+    // grows without end.
+    let pole =
+        |hz: f64| (1.0 - (-2.0 * std::f64::consts::PI * hz / sample_rate as f64).exp()) as f32;
     let (low_pass, voice_low, voice_high) = (pole(150.0), pole(200.0), pole(4000.0));
     let (mut low, mut under, mut upto) = (0f32, 0f32, 0f32);
     let mut rms = vec![0f32; frame_count];
@@ -448,4 +452,93 @@ fn beat_grid(onset: &[f32], frame_seconds: f64) -> Option<(f64, f64, f32)> {
         }
     }
     Some((best_period, best_phase, prominence))
+}
+
+/// How many seconds into `video` the song in `song` starts: a music video's
+/// intro makes it positive. Both are mono at `sample_rate`. Their loudness,
+/// 50 ms at a time, is slid over each other and the closest fit wins.
+/// `None` when nothing fits well: another mix, or too little audio.
+pub fn version_offset(song: &[f32], video: &[f32], sample_rate: usize) -> Option<f64> {
+    const STEP: f64 = 0.05;
+    /// How much of the song is compared, and how far either way it may sit.
+    const COMPARED: f64 = 40.0;
+    const EARLIER: f64 = 10.0;
+    const LATER: f64 = 75.0;
+    /// The fit needed to trust it (1 is identical).
+    const FIT: f64 = 0.6;
+    let hop = (sample_rate as f64 * STEP) as usize;
+    let loudness = |samples: &[f32]| -> Vec<f64> {
+        samples
+            .chunks_exact(hop)
+            .map(|chunk| {
+                let sum: f32 = chunk.iter().map(|s| s * s).sum();
+                (f64::from(rms_of(sum, chunk.len())) + 1e-4).ln()
+            })
+            .collect()
+    };
+    let (song, video) = (loudness(song), loudness(video));
+    let length = ((COMPARED / STEP) as usize).min(song.len());
+    if length < (10.0 / STEP) as usize {
+        return None;
+    }
+    let part = &song[..length];
+    let fit = |lag: isize| -> Option<f64> {
+        // `lag` frames: song frame i lines up with video frame i + lag.
+        let pairs: Vec<(f64, f64)> = (0..length)
+            .filter_map(|i| {
+                let j = i as isize + lag;
+                (j >= 0).then(|| video.get(j as usize).map(|v| (part[i], *v)))?
+            })
+            .collect();
+        if pairs.len() < length * 3 / 4 {
+            return None;
+        }
+        let n = pairs.len() as f64;
+        let (ma, mb) = pairs
+            .iter()
+            .fold((0.0, 0.0), |(a, b), (x, y)| (a + x / n, b + y / n));
+        let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+        for (x, y) in &pairs {
+            ab += (x - ma) * (y - mb);
+            aa += (x - ma) * (x - ma);
+            bb += (y - mb) * (y - mb);
+        }
+        (aa > 0.0 && bb > 0.0).then(|| ab / (aa * bb).sqrt())
+    };
+    let lags = -((EARLIER / STEP) as isize)..=(LATER / STEP) as isize;
+    // ponytail: every lag checked, ~2.7k × 800 steps; an FFT if this shows up in a profile.
+    let (lag, best) = lags
+        .filter_map(|lag| fit(lag).map(|f| (lag, f)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (best >= FIT).then_some(lag as f64 * STEP)
+}
+
+#[cfg(test)]
+mod version_offset_tests {
+    use super::*;
+
+    /// Bursts of noise of varied loudness, like a song's sections.
+    fn song(seconds: usize) -> Vec<f32> {
+        let mut seed = 7u32;
+        (0..seconds * SAMPLE_RATE)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                let beat = ((i / (SAMPLE_RATE / 3)) * 2_654_435_761 % 97) as f32 / 97.0;
+                noise * (0.1 + beat)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finds_a_videos_intro() {
+        let song = song(60);
+        let intro = vec![0.001f32; SAMPLE_RATE * 7 + SAMPLE_RATE / 2];
+        let video: Vec<f32> = intro.iter().chain(&song).copied().collect();
+        let offset = version_offset(&song, &video, SAMPLE_RATE).unwrap();
+        assert!((offset - 7.5).abs() < 0.06, "{offset}");
+        assert_eq!(version_offset(&song, &song, SAMPLE_RATE), Some(0.0));
+        let other: Vec<f32> = song.iter().rev().copied().collect();
+        assert_eq!(version_offset(&song, &other, SAMPLE_RATE), None);
+    }
 }

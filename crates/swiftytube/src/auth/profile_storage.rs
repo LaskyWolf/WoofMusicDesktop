@@ -113,6 +113,17 @@ impl Registry {
         storage
     }
 
+    /// No account owns the active storage.
+    pub fn is_free(&self) -> bool {
+        !self.owners.values().any(|storage| *storage == self.active)
+    }
+
+    /// Whether this run uses the data of the account that's signed in.
+    pub fn is_open(&self) -> bool {
+        let storage = self.current.as_ref().and_then(|id| self.owners.get(id));
+        storage.is_some_and(|storage| storage == active())
+    }
+
     /// The account seen before under any of `ids` (Google doesn't always send
     /// the same identifier).
     pub fn claimed<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {

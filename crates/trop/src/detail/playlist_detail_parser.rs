@@ -1,7 +1,8 @@
 // Parsing half of Trop/Detail/PlaylistDetailView.swift. The Swift file mixes
 // the SwiftUI view, its view model and this parser; only the parser and the
-// network path of `PlaylistDetailViewModel.load()` are translated. Local and
-// auto playlists, saving rows to the database and the header cache land with R5.
+// network path of `PlaylistDetailViewModel.load()` are translated here.
+// `saved_playlist` has the copy in the database. Local playlists and the
+// header cache aren't translated.
 
 use std::collections::HashMap;
 

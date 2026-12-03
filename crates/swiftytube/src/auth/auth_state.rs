@@ -23,4 +23,11 @@ impl AuthState {
     pub fn guest() -> Self {
         Self::default()
     }
+
+    /// Swift `CookieStore.dataSyncId`: the last part of `DATASYNC_ID` that
+    /// isn't empty names the account. This app saves it as it came.
+    pub fn account_id(&self) -> Option<&str> {
+        let parts = self.data_sync_id.as_deref()?.split("||");
+        parts.filter(|part| !part.is_empty()).last()
+    }
 }

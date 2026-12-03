@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::networking::models::yt_item::SongItem;
+use crate::settings::settings_store::{load_keeping_valid_keys, write_whole};
 
 #[derive(Debug, Default, Clone)]
 pub struct Queue {
@@ -24,16 +25,15 @@ impl Queue {
         self.songs.get(self.index)
     }
 
-    pub fn has_next(&self) -> bool {
-        self.index + 1 < self.songs.len()
+    /// The first song after the current one that can play (Swift `playableIndex`).
+    pub fn next_index(&self, can_play: impl Fn(&SongItem) -> bool) -> Option<usize> {
+        (self.index + 1..self.songs.len()).find(|index| can_play(&self.songs[*index]))
     }
 
-    pub fn has_previous(&self) -> bool {
-        self.index > 0
-    }
-
-    pub fn next_song(&self) -> Option<&SongItem> {
-        self.songs.get(self.index + 1)
+    /// The last song before the current one that can play.
+    pub fn previous_index(&self, can_play: impl Fn(&SongItem) -> bool) -> Option<usize> {
+        let before = &self.songs[..self.index.min(self.songs.len())];
+        before.iter().rposition(can_play)
     }
 
     /// Swift `PlaybackQueue.play` + `setQueue`: the songs without the
@@ -105,6 +105,20 @@ impl Queue {
         self.index = index;
     }
 
+    /// Puts another version of the current song in its place: its video, or a
+    /// video's song.
+    pub fn replace_current(&mut self, other: SongItem) {
+        let Some(current) = Arc::make_mut(&mut self.songs).get_mut(self.index) else {
+            return;
+        };
+        let old = std::mem::replace(current, other.clone());
+        if let Some(original) = &mut self.original
+            && let Some(song) = original.iter_mut().find(|s| s.video_id == old.video_id)
+        {
+            *song = other;
+        }
+    }
+
     /// Removes an upcoming or past song; the current one stays.
     pub fn remove(&mut self, index: usize) {
         if index >= self.songs.len() || index == self.index {
@@ -165,22 +179,26 @@ impl Queue {
         }
     }
 
-    /// Restores the order from before shuffle, still on the current song.
+    /// Restores the order from before shuffle, still on the current song. One
+    /// that order doesn't have, from Play Next, goes in where it is.
     pub fn unshuffle(&mut self) {
         let pending = self.pending_play_next();
         self.play_next_end = None;
         self.is_shuffle_on = false;
-        let Some(original) = self.original.take() else {
+        let Some(mut original) = self.original.take() else {
             return;
         };
-        let Some(current) = self.song().map(|song| song.video_id.clone()) else {
+        let Some(current) = self.song().cloned() else {
             return;
         };
-        self.index = original
+        let place = original
             .iter()
-            .position(|song| song.video_id == current)
-            .unwrap_or(self.index)
-            .min(original.len().saturating_sub(1));
+            .position(|song| song.video_id == current.video_id);
+        self.index = place.unwrap_or_else(|| {
+            let index = self.index.min(original.len());
+            original.insert(index, current);
+            index
+        });
         self.songs = Arc::new(original);
         self.reinsert_play_next(pending);
     }
@@ -254,10 +272,7 @@ impl SavedQueue {
                 _ => Ok(()),
             };
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_vec(self)?)
+        crate::settings::settings_store::write_whole(path, &serde_json::to_vec(self)?)
     }
 }
 
@@ -278,15 +293,22 @@ pub struct PlayerDefaults {
     /// A preset's id, or `equalizer::CUSTOM`.
     #[serde(rename = "settings.equalizerPresetID")]
     pub equalizer_preset: String,
-    /// The speed last picked for a podcast episode.
-    #[serde(rename = "playback.podcastSpeed")]
-    pub podcast_speed: f64,
+    /// The speed last picked for each podcast, by its id.
+    #[serde(rename = "playback.podcastSpeeds")]
+    pub podcast_speeds: std::collections::HashMap<String, f64>,
+    /// The length of the last sleep timer.
+    #[serde(rename = "sleepTimerLastMinutes")]
+    pub sleep_minutes: u64,
     /// Skip the talking and skits of music videos with SponsorBlock.
     #[serde(rename = "settings.skipNonMusic")]
     pub skip_non_music: bool,
-    /// Desktop only: the sidebar shows its icons only.
-    #[serde(rename = "desktop.sidebarFolded")]
-    pub sidebar_folded: bool,
+    /// Desktop only: the board's tiles in order, each with its shape.
+    /// `None` until it's edited.
+    #[serde(rename = "desktop.board")]
+    pub board: Option<Vec<(String, String)>>,
+    /// Crate Dig's best score.
+    #[serde(rename = "crateDig.best")]
+    pub crate_dig_best: u32,
 }
 
 impl Default for PlayerDefaults {
@@ -297,9 +319,11 @@ impl Default for PlayerDefaults {
             equalizer_enabled: false,
             equalizer_gains: vec![0.0; crate::audio::equalizer::FREQUENCIES.len()],
             equalizer_preset: "flat".into(),
-            podcast_speed: 1.0,
+            podcast_speeds: Default::default(),
+            sleep_minutes: 15,
             skip_non_music: true,
-            sidebar_folded: false,
+            board: None,
+            crate_dig_best: 0,
         }
     }
 }
@@ -317,16 +341,10 @@ impl PlayerDefaults {
 
     /// A missing or unreadable file reads as the defaults.
     pub fn load(path: &std::path::Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        load_keeping_valid_keys(path)
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_vec(self)?)
+        write_whole(path, &serde_json::to_vec(self)?)
     }
 }

@@ -1,35 +1,44 @@
 //! `Trop/Audio/Lyrics/ShareCardStudio.swift`: the 9:16 share card (a
 //! background, a framed cover, the picked lyric lines, stickers, the time and
-//! a QR code) and the studio that styles it and saves it as a PNG. Lyric
-//! cards and the song menu's Share Card both open it.
+//! a QR code) and the studio that styles it and saves it as a picture or a
+//! looping video. Lyric cards and the song menu's Share Card both open it.
 
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use iced::advanced::widget::Id;
+use iced::advanced::graphics::Mesh;
+use iced::advanced::graphics::color::pack;
+use iced::advanced::graphics::mesh::{Indexed, Renderer as _, SolidVertex2D};
+use iced::advanced::layout::{Layout, Limits, Node};
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::widget::{Tree, Widget};
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::canvas::{self, Frame, LineDash, Path, Stroke};
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, pin, responsive, row, scrollable, stack,
-    text,
+    Space, button, column, container, image, mouse_area, pin, progress_bar, responsive, row,
+    scrollable, stack, text,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Font, Gradient, Length, Point, Radians,
-    Rectangle, Shadow, Size, Subscription, Task, Vector, mouse, window,
+    Rectangle, Shadow, Size, Subscription, Task, Transformation, Vector, mouse,
 };
 use serde::{Deserialize, Serialize};
 use trop::audio::now_playing::PlayerDefaults;
+use trop::services::download_covers::LocalSong;
+use trop::settings::settings_store::write_whole;
 use trop::utilities::ui_image_color_extraction::Rgb;
 
+use crate::picture::{self, Painter};
 use crate::{Message, theme, ui};
 
 pub const WIDTH: f32 = 360.0;
 pub const HEIGHT: f32 = 640.0;
-const CARD_ID: &str = "share-card";
 /// One loop of the moving parts (Swift `ShareCardVideo.seconds`).
-const LOOP_SECONDS: f32 = 4.0;
+const LOOP_SECONDS: u32 = 4;
 const PAPER: Color = Color::from_rgb(1.0, 0.98, 0.94);
 const INK: Color = Color::from_rgb(0.11, 0.08, 0.13);
 const STICKERS: [&str; 10] = ["🐾", "✨", "🎧", "🌙", "💖", "🔥", "🐶", "🐺", "⭐", "🎤"];
@@ -130,7 +139,7 @@ impl Style {
         };
         Task::future(tokio::task::spawn_blocking(move || {
             if let Ok(json) = serde_json::to_vec(&self)
-                && let Err(error) = std::fs::write(&path, json)
+                && let Err(error) = write_whole(&path, &json)
             {
                 log::warn!("Share card look not saved: {error}");
             }
@@ -155,7 +164,10 @@ pub struct Content {
 impl Content {
     /// The song link; with `at_line`, it starts playback at the first picked line.
     fn link(&self, at_line: bool) -> Option<String> {
-        let id = self.video_id.as_ref()?;
+        let id = self
+            .video_id
+            .as_ref()
+            .filter(|id| !LocalSong::is_local(id))?;
         let mut address = format!("https://music.youtube.com/watch?v={id}");
         if at_line && let Some(start) = self.start_time.filter(|s| *s >= 1.0) {
             address += &format!("&t={}", start as i64);
@@ -208,12 +220,24 @@ pub struct Studio {
     started: Instant,
     phase: f32,
     code: Option<image::Handle>,
-    saving: bool,
-    saved: Option<Result<PathBuf, String>>,
+    making: Option<Output>,
+    made: Option<(Output, Made)>,
+    /// How many of the video's pictures are ready.
+    drawn: Arc<AtomicU32>,
     copied: bool,
     /// Back returns to the lyric picker.
     pub from_lyrics: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Image,
+    Video,
+    Copy,
+}
+
+/// The saved file, unless it's only copied.
+type Made = Result<Option<PathBuf>, String>;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -235,9 +259,9 @@ pub enum Msg {
     Shuffle,
     Tick,
     CopyLink,
-    Save,
-    Shot(window::Screenshot, Option<Rectangle>),
-    Saved(Result<PathBuf, String>),
+    Make(Output),
+    /// For the studio that started then: it can be another by now.
+    Made(Instant, Made),
     /// Back to the lyric picker, or closes a song card.
     Back,
     Done,
@@ -261,8 +285,9 @@ impl Studio {
             started: Instant::now(),
             phase: 0.3,
             code: None,
-            saving: false,
-            saved: None,
+            making: None,
+            made: None,
+            drawn: Arc::default(),
             copied: false,
             from_lyrics,
         };
@@ -281,6 +306,29 @@ impl Studio {
 
     /// `Back` and `Done` are the app's: they close the studio.
     pub fn update(&mut self, message: Msg) -> Task<Message> {
+        match message {
+            message @ (Msg::Background(..)
+            | Msg::Frame(..)
+            | Msg::Text(..)
+            | Msg::Palette(..)
+            | Msg::Timestamp(..)
+            | Msg::Code(..)
+            | Msg::Shuffle
+            | Msg::AddSticker(..)
+            | Msg::ClearStickers) => self.update_background(message),
+            message @ (Msg::Grab(..)
+            | Msg::Move(..)
+            | Msg::Release
+            | Msg::Resize(..)
+            | Msg::Tick
+            | Msg::CopyLink) => self.update_grab(message),
+            message @ (Msg::Make(..) | Msg::Made(..) | Msg::Back | Msg::Done) => {
+                self.update_make(message)
+            }
+        }
+    }
+
+    fn update_background(&mut self, message: Msg) -> Task<Message> {
         let restyled = match message {
             Msg::Background(kind) => {
                 self.style.background = kind;
@@ -331,6 +379,17 @@ impl Studio {
                 self.stickers.clear();
                 false
             }
+            _ => unreachable!("`update` sends only these here"),
+        };
+        if restyled {
+            self.made = None;
+            return self.style.save();
+        }
+        Task::none()
+    }
+
+    fn update_grab(&mut self, message: Msg) -> Task<Message> {
+        let restyled = match message {
             Msg::Grab(index) => {
                 self.drag = Some(Drag {
                     index,
@@ -365,8 +424,10 @@ impl Studio {
                 false
             }
             Msg::Tick => {
-                let seconds = self.started.elapsed().as_secs_f32();
-                self.phase = (seconds % LOOP_SECONDS) / LOOP_SECONDS;
+                // It holds still while it's made, as in Swift.
+                if self.making.is_none() {
+                    self.phase = (self.started.elapsed().as_secs_f32() / LOOP_SECONDS as f32) % 1.0;
+                }
                 false
             }
             Msg::CopyLink => {
@@ -376,45 +437,65 @@ impl Studio {
                     None => Task::none(),
                 };
             }
-            Msg::Save => {
-                self.saving = true;
-                self.saved = None;
-                // What is on screen is what is saved: a screenshot cut to the card.
-                return window::latest().and_then(window::screenshot).then(|shot| {
-                    iced::advanced::widget::operate(crate::lyrics::find_bounds(Id::new(CARD_ID)))
-                        .map(Some)
-                        .chain(Task::done(None))
-                        .collect()
-                        .map(move |found| {
-                            Message::Studio(Msg::Shot(
-                                shot.clone(),
-                                found.into_iter().flatten().next(),
-                            ))
-                        })
-                });
-            }
-            Msg::Shot(shot, bounds) => {
-                let name = format!("{} – {}", self.content.title, self.content.artist);
+            _ => unreachable!("`update` sends only these here"),
+        };
+        if restyled {
+            self.made = None;
+            return self.style.save();
+        }
+        Task::none()
+    }
+
+    fn update_make(&mut self, message: Msg) -> Task<Message> {
+        let restyled = match message {
+            Msg::Make(output) => {
+                if self.making.is_some() {
+                    return Task::none();
+                }
+                self.making = Some(output);
+                self.made = None;
+                self.drawn.store(0, Ordering::Relaxed);
+                let (content, style) = (self.content.clone(), self.style);
+                let (stickers, phase) = (self.stickers.clone(), self.phase);
+                let (code, drawn) = (self.code.clone(), self.drawn.clone());
+                let id = self.started;
                 return Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            crate::lyrics::save_card(&shot, bounds, &name)
-                        })
-                        .await
-                        .map_err(|error| error.to_string())?
+                    tokio::task::spawn_blocking(move || {
+                        let mut painter = Painter::new(content.cover.iter().chain(&code))?;
+                        let mut draw = |phase| {
+                            let card =
+                                card(&content, style, &stickers, phase, code.as_ref(), false);
+                            painter.draw(card, Size::new(WIDTH, HEIGHT))
+                        };
+                        let name = format!("{} – {}", content.title, content.artist);
+                        match output {
+                            Output::Image => picture::save(&draw(phase), &name).map(Some),
+                            Output::Video => picture::save_video(LOOP_SECONDS, &name, &drawn, draw),
+                            Output::Copy => picture::copy(draw(phase)).map(|()| None),
+                        }
+                    }),
+                    move |made| {
+                        let made = made.unwrap_or_else(|error| Err(error.to_string()));
+                        Message::Studio(Msg::Made(id, made))
                     },
-                    |result| Message::Studio(Msg::Saved(result)),
                 );
             }
-            Msg::Saved(result) => {
-                self.saving = false;
-                self.saved = Some(result);
+            Msg::Made(id, made) => {
+                if id == self.started
+                    && let Some(output) = self.making.take()
+                {
+                    if let Err(error) = &made {
+                        log::warn!("Share card not made ({output:?}): {error}");
+                    }
+                    self.made = Some((output, made));
+                }
                 false
             }
             Msg::Back | Msg::Done => false,
+            _ => unreachable!("`update` sends only these here"),
         };
         if restyled {
-            self.saved = None;
+            self.made = None;
             return self.style.save();
         }
         Task::none()
@@ -423,11 +504,7 @@ impl Studio {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut list = Vec::new();
         // ponytail: 30 fps while the studio is open; Swift pauses with Reduce Motion.
-        if !self.saving {
-            list.push(
-                iced::time::every(Duration::from_millis(33)).map(|_| Message::Studio(Msg::Tick)),
-            );
-        }
+        list.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::Studio(Msg::Tick)));
         if self.drag.is_some() {
             list.push(iced::event::listen_with(|event, _, _| match event {
                 iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -471,7 +548,7 @@ impl Studio {
             ..container::Style::default()
         });
         let card: Element<'_, Message> = if height < HEIGHT + 48.0 {
-            scrollable(card).into()
+            scrollable(card).direction(theme::no_scrollbar()).into()
         } else {
             card.into()
         };
@@ -576,11 +653,14 @@ impl Studio {
         if !self.stickers.is_empty() {
             stickers.insert(
                 0,
-                button(container(text("Clear").size(12).color(theme::CLOSE)).center_y(34))
-                    .padding([0, 10])
-                    .on_press(Message::Studio(Msg::ClearStickers))
-                    .style(round_button)
-                    .into(),
+                button(
+                    container(text("Clear").size(12).color(theme::readable(theme::CLOSE)))
+                        .center_y(34),
+                )
+                .padding([0, 10])
+                .on_press(Message::Studio(Msg::ClearStickers))
+                .style(round_button)
+                .into(),
             );
         }
         tray = tray
@@ -604,7 +684,7 @@ impl Studio {
                 Message::Studio(Msg::Timestamp(!style.shows_timestamp)),
             ));
         }
-        if self.content.video_id.is_some() {
+        if self.content.link(false).is_some() {
             toggles = toggles.push(chip(
                 "QR Code".into(),
                 style.shows_code,
@@ -612,29 +692,37 @@ impl Studio {
             ));
         }
         tray = tray.push(Space::new().height(4)).push(toggles);
-        let status: Element<'_, Message> = match &self.saved {
-            Some(Ok(path)) => text(format!("Saved to {}", path.display()))
-                .size(12)
-                .color(theme::secondary())
-                .into(),
-            Some(Err(error)) => text(format!("The image was not saved: {error}"))
-                .size(12)
-                .color(theme::CLOSE)
-                .into(),
-            None => Space::new().into(),
+        let make = |output| {
+            let idle = self.making.is_none();
+            idle.then_some(Message::Studio(Msg::Make(output)))
         };
-        let mut actions = row![ui::accent_button(
-            if self.saving {
-                "Saving…"
+        let label = |output, idle, making| {
+            if self.making == Some(output) {
+                making
             } else {
-                "Save Image"
-            },
-            None,
-            (!self.saving).then_some(Message::Studio(Msg::Save)),
+                idle
+            }
+        };
+        let save = row![
+            ui::accent_button(
+                label(Output::Image, "Save Image", "Saving…"),
+                None,
+                make(Output::Image),
+            ),
+            ui::pill_button(
+                label(Output::Video, "Save Video", "Saving…"),
+                make(Output::Video),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut copy = row![ui::pill_button(
+            label(Output::Copy, "Copy Image", "Copying…"),
+            make(Output::Copy),
         )]
         .spacing(8);
-        if self.content.video_id.is_some() {
-            actions = actions.push(ui::pill_button(
+        if self.content.link(false).is_some() {
+            copy = copy.push(ui::pill_button(
                 if self.copied {
                     "Link Copied"
                 } else {
@@ -644,10 +732,13 @@ impl Studio {
             ));
         }
         column![
-            scrollable(tray).height(Length::Fill),
+            scrollable(tray)
+                .direction(theme::no_scrollbar())
+                .height(Length::Fill),
             column![
-                status,
-                actions,
+                self.status(),
+                save,
+                copy,
                 row![
                     ui::pill_button(
                         if self.from_lyrics { "Back" } else { "Cancel" },
@@ -663,6 +754,50 @@ impl Studio {
         .width(Length::Fixed(TRAY))
         .height(Length::Fixed(height))
         .into()
+    }
+
+    /// How far along the video is, or how the last thing made went.
+    fn status(&self) -> Option<Element<'_, Message>> {
+        if self.making == Some(Output::Video) {
+            let drawn = self.drawn.load(Ordering::Relaxed) as f32;
+            let all = picture::frames(LOOP_SECONDS) as f32;
+            return Some(
+                column![
+                    text(if drawn < all {
+                        "Drawing the video…"
+                    } else {
+                        "Finishing the video…"
+                    })
+                    .size(12)
+                    .color(theme::secondary()),
+                    progress_bar(0.0..=all, drawn).girth(4).style(|_| {
+                        progress_bar::Style {
+                            background: theme::hover().into(),
+                            bar: theme::accent().into(),
+                            border: Border::default().rounded(2),
+                        }
+                    }),
+                ]
+                .spacing(6)
+                .into(),
+            );
+        }
+        let line = match self.made.as_ref()? {
+            (_, Ok(Some(path))) => format!("Saved to {}", path.display()),
+            (Output::Copy, Ok(None)) => "The image is copied.".to_owned(),
+            // Only closing the studio stops a video.
+            (_, Ok(None)) => return None,
+            (Output::Image, Err(error)) => format!("The image was not saved: {error}"),
+            (Output::Copy, Err(error)) => format!("The image was not copied: {error}"),
+            (Output::Video, Err(error)) => format!("The video was not saved: {error}"),
+        };
+        let failed = matches!(self.made, Some((_, Err(_))));
+        let color = if failed {
+            theme::readable(theme::CLOSE)
+        } else {
+            theme::secondary()
+        };
+        Some(text(line).size(12).color(color).into())
     }
 }
 
@@ -691,7 +826,7 @@ fn chip<'a>(label: String, selected: bool, message: Message) -> Element<'a, Mess
             })),
             border: Border::default().rounded(crate::theme::PILL),
             text_color: if selected {
-                theme::background()
+                theme::ON_ACCENT
             } else {
                 theme::text()
             },
@@ -766,6 +901,12 @@ fn card<'a>(
         }),
         layout,
     ];
+    if style.background == Backdrop::Glow {
+        layers = layers.push_under(Element::new(Glow {
+            ground: colors[0],
+            lights: Light::glows(colors, phase),
+        }));
+    }
     for (index, sticker) in stickers.iter().enumerate() {
         let side = 52.0 * sticker.scale;
         let mut emoji: Element<'_, Message> = container(text(sticker.emoji).size(side))
@@ -791,7 +932,6 @@ fn card<'a>(
         );
     }
     container(layers)
-        .id(CARD_ID)
         .width(WIDTH)
         .height(HEIGHT)
         .clip(true)
@@ -1244,7 +1384,7 @@ fn lines_view<'a>(lines: &'a [String], kind: TextKind, colors: [Color; 3]) -> El
 // MARK: - Drawing
 
 /// A canvas that runs `draw` on a `width` × `height` frame.
-fn paint<'a>(
+pub fn paint<'a>(
     width: f32,
     height: f32,
     draw: impl Fn(&mut Frame, Size) + 'a,
@@ -1279,14 +1419,96 @@ fn noise(index: usize, salt: usize) -> f32 {
     (value - value.floor()) as f32
 }
 
-/// A soft round light: rings of `color` that add up toward the centre.
-// ponytail: stacked rings stand in for SwiftUI's RadialGradient, which iced's canvas lacks.
-fn radial(frame: &mut Frame, center: Point, radius: f32, color: Color) {
-    const RINGS: usize = 24;
-    let each = 1.0 - (1.0 - color.a).powf(1.0 / RINGS as f32);
-    for ring in 0..RINGS {
-        let r = radius * (1.0 - ring as f32 / RINGS as f32);
-        frame.fill(&Path::circle(center, r), alpha(color, each));
+/// A soft round light.
+struct Light {
+    center: Point,
+    radius: f32,
+    color: Color,
+}
+
+impl Light {
+    /// Two glows circling in opposite directions and breathing twice per loop.
+    fn glows(colors: [Color; 3], phase: f32) -> [Self; 2] {
+        let angle = phase * TAU;
+        let breath = 40.0 * (2.0 * angle).sin();
+        let (x, y) = (0.18 * angle.cos(), 0.12 * angle.sin());
+        [
+            Self {
+                center: Point::new(WIDTH * (0.3 + x), HEIGHT * (0.25 + y)),
+                radius: 340.0 + breath,
+                color: colors[1],
+            },
+            Self {
+                center: Point::new(WIDTH * (0.75 - x), HEIGHT * (0.72 - y)),
+                radius: 300.0 - breath,
+                color: alpha(colors[2], 0.85),
+            },
+        ]
+    }
+
+    /// A fan of triangles that fade from the centre to nothing at the edge:
+    /// SwiftUI's RadialGradient, which iced's canvas lacks.
+    fn mesh(&self) -> Indexed<SolidVertex2D> {
+        const EDGES: u32 = 96;
+        let (edge, middle) = (pack(alpha(self.color, 0.0)), pack(self.color));
+        let mut vertices = vec![SolidVertex2D {
+            position: [self.center.x, self.center.y],
+            color: middle,
+        }];
+        vertices.extend((0..EDGES).map(|n| {
+            let (sin, cos) = (TAU * n as f32 / EDGES as f32).sin_cos();
+            let Point { x, y } = self.center;
+            SolidVertex2D {
+                position: [x + self.radius * cos, y + self.radius * sin],
+                color: edge,
+            }
+        }));
+        let indices = (0..EDGES).flat_map(|n| [0, n + 1, (n + 1) % EDGES + 1]);
+        Indexed {
+            vertices,
+            indices: indices.collect(),
+        }
+    }
+}
+
+/// [`Backdrop::Glow`].
+struct Glow {
+    ground: Color,
+    lights: [Light; 2],
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Glow {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &iced::Renderer, limits: &Limits) -> Node {
+        iced::advanced::layout::atomic(limits, Length::Fill, Length::Fill)
+    }
+
+    fn draw(
+        &self,
+        _: &Tree,
+        renderer: &mut iced::Renderer,
+        _: &iced::Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let quad = renderer::Quad {
+            bounds,
+            ..renderer::Quad::default()
+        };
+        renderer.fill_quad(quad, self.ground);
+        for light in &self.lights {
+            renderer.draw_mesh(Mesh::Solid {
+                buffers: light.mesh(),
+                transformation: Transformation::translate(bounds.x, bounds.y),
+                clip_bounds: Rectangle::with_size(bounds.size()),
+            });
+        }
     }
 }
 
@@ -1294,30 +1516,8 @@ fn backdrop(frame: &mut Frame, size: Size, kind: Backdrop, colors: [Color; 3], p
     let full = Path::rectangle(Point::ORIGIN, size);
     let (w, h) = (size.width, size.height);
     match kind {
-        // Two glows circling in opposite directions and breathing twice per loop.
-        Backdrop::Glow => {
-            let angle = phase * TAU;
-            let breath = 40.0 * (2.0 * angle).sin();
-            frame.fill(&full, colors[0]);
-            radial(
-                frame,
-                Point::new(
-                    w * (0.3 + 0.18 * angle.cos()),
-                    h * (0.25 + 0.12 * angle.sin()),
-                ),
-                340.0 + breath,
-                colors[1],
-            );
-            radial(
-                frame,
-                Point::new(
-                    w * (0.75 - 0.18 * angle.cos()),
-                    h * (0.72 - 0.12 * angle.sin()),
-                ),
-                300.0 - breath,
-                alpha(colors[2], 0.85),
-            );
-        }
+        // A layer of its own, below.
+        Backdrop::Glow => {}
         // Bars along the bottom; each bounces a whole number of times per loop.
         Backdrop::Equalizer => {
             frame.fill(
@@ -1509,7 +1709,7 @@ fn reel(frame: &mut Frame, center: Point, turn: f32) {
 }
 
 /// Two soft wedges of light, turned by `turn`: Swift's angular sheen.
-fn sheen(frame: &mut Frame, center: Point, radius: f32, turn: f32, colors: [Color; 2]) {
+pub(crate) fn sheen(frame: &mut Frame, center: Point, radius: f32, turn: f32, colors: [Color; 2]) {
     for (index, color) in colors.into_iter().enumerate() {
         let start = turn + index as f32 * PI + 0.3;
         frame.fill(
@@ -1613,5 +1813,37 @@ mod tests {
         assert_ne!(content.palette(0)[0], content.palette(1)[0]);
         assert_eq!(content.palette(0)[1], content.palette(2)[2]);
         assert!(qr_code("https://music.youtube.com/watch?v=abc").is_some());
+    }
+
+    #[test]
+    fn a_saved_card_is_full_size_and_has_its_cover_and_code() {
+        let red = [200, 30, 30, 255];
+        let content = Content {
+            lines: vec!["Howling at the moon tonight".into(), "With you".into()],
+            title: "Moonlit Paws".into(),
+            artist: "The Pack".into(),
+            cover: Some(image::Handle::from_rgba(2, 2, red.repeat(4))),
+            colors: [[0.1, 0.2, 0.7], [0.9, 0.5, 0.2]],
+            start_time: Some(61.7),
+            video_id: Some("abc".into()),
+        };
+        let code = qr_code(&content.link(true).unwrap()).unwrap();
+        let stickers = [Sticker {
+            emoji: "🐶",
+            x: 0.8,
+            y: 0.5,
+            scale: 1.5,
+        }];
+        let images = content.cover.iter().chain([&code]);
+        let mut painter = Painter::new(images).unwrap();
+        for phase in [0.0, 0.5] {
+            let style = Style::default();
+            let view = card(&content, style, &stickers, phase, Some(&code), false);
+            let picture = painter.draw(view, Size::new(WIDTH, HEIGHT));
+            assert_eq!(picture.dimensions(), (1080, 1920));
+            let count = |color: [u8; 4]| picture.pixels().filter(|it| it.0 == color).count();
+            assert!(count(red) > 100_000);
+            assert!(count([0, 0, 0, 255]) > 1_000);
+        }
     }
 }

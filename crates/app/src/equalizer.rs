@@ -9,6 +9,9 @@ use trop::audio::now_playing::PlayerDefaults;
 use crate::settings::{caption, group, setting, toggle};
 use crate::{Message, theme, ui};
 
+/// A slider's height.
+const HEIGHT: f32 = 180.0;
+
 #[derive(Clone, Debug)]
 pub enum Msg {
     Enabled(bool),
@@ -48,20 +51,29 @@ pub fn view(defaults: &PlayerDefaults) -> Element<'_, Message> {
         caption("Changes apply when you let go of a band."),
         Some(toggle(on, |on| Message::Equalizer(Msg::Enabled(on)))),
     );
-    let bands = row(FREQUENCIES.iter().enumerate().map(|(index, frequency)| {
+    let bands = FREQUENCIES.iter().enumerate().map(|(index, frequency)| {
         let gain = defaults.equalizer_gains.get(index).copied().unwrap_or(0.0);
         band(index, *frequency, gain, on)
-    }))
-    .spacing(4)
-    .padding([18, 12]);
-    let scale = row![
-        caption(format!("{} dB", MIN_GAIN as i64)),
-        Space::new().width(Length::Fill),
-        caption("0 dB"),
-        Space::new().width(Length::Fill),
-        caption(format!("+{} dB", MAX_GAIN as i64)),
+    });
+    let label = |label: String| text(label).size(12).color(theme::secondary());
+    // Beside the sliders, between the lines of their gains and frequencies.
+    let scale = column![
+        label(" ".to_owned()),
+        column![
+            label(format!("+{MAX_GAIN} dB")),
+            Space::new().height(Length::Fill),
+            label("0 dB".to_owned()),
+            Space::new().height(Length::Fill),
+            label(format!("{MIN_GAIN} dB")),
+        ]
+        .align_x(Alignment::End)
+        .height(HEIGHT),
+        label(" ".to_owned()),
     ]
-    .padding([0, 18]);
+    .spacing(8);
+    let bands = row![scale, row(bands).spacing(4)]
+        .spacing(8)
+        .padding([18, 12]);
     let mut presets: Vec<Element<'_, Message>> = Vec::new();
     if defaults.equalizer_preset == CUSTOM {
         presets.push(preset_row("Custom", true, None));
@@ -75,8 +87,6 @@ pub fn view(defaults: &PlayerDefaults) -> Element<'_, Message> {
     }));
     let page = column![
         group(vec![switch, bands.into()]),
-        Space::new().height(6),
-        scale,
         Space::new().height(28),
         ui::section_title("Presets"),
         Space::new().height(14),
@@ -108,7 +118,7 @@ fn band<'a>(index: usize, frequency: f64, gain: f64, on: bool) -> Element<'a, Me
         })
         .on_release(Message::Equalizer(Msg::BandReleased))
         .step(0.5)
-        .height(180)
+        .height(HEIGHT)
         .style(crate::seek_style),
         text(label).size(12).color(theme::secondary()),
     ]
@@ -122,7 +132,7 @@ fn preset_row<'a>(name: &'a str, selected: bool, message: Option<Message>) -> El
     let check: Element<'a, Message> = if selected {
         ui::icon(crate::song_menu::icons::CHECK, 18.0)
             .style(|_, _| svg::Style {
-                color: Some(theme::accent()),
+                color: Some(theme::accent_text()),
             })
             .into()
     } else {

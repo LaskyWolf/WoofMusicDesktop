@@ -14,12 +14,14 @@ use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use trop::database::entities::playlist_entity::PlaylistEntity;
 use trop::networking::models::yt_item::{EpisodeItem, SongItem, YTItem};
 use trop::playback::episode_playback_store::{EpisodePlaybackStore, EpisodePosition};
+use trop::services::download_covers::LocalSong;
 use trop::services::playlist_song_edits::PlaylistSongEdits;
 
 use crate::playlist_edit::pill;
 use crate::song_menu::icons;
 use crate::{
-    App, Detail, Load, Message, Route, Session, feeds, playlist_edit, song_menu, theme, ui,
+    App, Detail, Load, Message, Route, Session, downloads, feeds, playlist_edit, song_menu, theme,
+    ui,
 };
 
 /// What a page action does with songs.
@@ -30,8 +32,11 @@ pub enum Do {
     PlayNext,
     Queue,
     Like,
+    Unlike,
     AddToPlaylist,
-    /// Own playlists only.
+    Download,
+    RemoveDownloads,
+    /// Playlists whose songs the user can change.
     Remove,
     /// History only.
     Delete,
@@ -41,7 +46,10 @@ pub enum Do {
 pub enum Msg {
     /// The page's songs, or only the picked ones.
     Run(Do, bool),
+    /// Asks before this is done to the picked songs, or closes the question.
+    Ask(Option<Do>),
     Share(String),
+    Copy(String),
     /// Save the album or subscribe to the artist or podcast on show.
     ToggleSaved,
     Saved(String, bool, Result<(), String>),
@@ -49,20 +57,73 @@ pub enum Msg {
     Pick(usize),
     PickAll,
     Describe,
+    /// The menu of a lyric line, with its place, or of a comment; and its words.
+    Line(Option<usize>, String),
+    ShareLine(usize),
     Card(Box<YTItem>),
+    /// Asks before the card's playlist or its downloads are removed.
+    CardAsk(CardRemoval),
+    CardRemove(CardRemoval),
     CardRun(Do),
     CardSongs(Do, Result<Arc<Detail>, String>),
     Open(Route),
     Playlists(Vec<PlaylistEntity>),
     AddTo(String, String),
+    /// Adds them to a new playlist.
+    NewPlaylist,
+    /// Opens a page's More menu where the mouse was pressed.
+    More(PageMenu),
+    /// A More menu row: closes the menu, then sends its message.
+    Chose(Box<Message>),
     Close,
+}
+
+/// One row of a page's More menu.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub glyph: &'static [u8],
+    pub label: String,
+    pub message: Message,
+    pub red: bool,
+}
+
+impl Entry {
+    pub fn new(glyph: &'static [u8], label: impl Into<String>, message: Message) -> Self {
+        let label = label.into();
+        Self {
+            glyph,
+            label,
+            message,
+            red: false,
+        }
+    }
+
+    pub fn red(glyph: &'static [u8], label: impl Into<String>, message: Message) -> Self {
+        Self {
+            red: true,
+            ..Self::new(glyph, label, message)
+        }
+    }
+}
+
+/// A page's More menu: links, queue, edits, removals. Empty parts don't show.
+pub type PageMenu = [Vec<Entry>; 4];
+
+/// What a playlist's card can remove.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CardRemoval {
+    Downloads,
+    Playlist,
 }
 
 #[derive(Default)]
 pub struct State {
     pub selecting: bool,
-    /// Indices into the page's song list.
+    /// The selection is in the history's panel rather than on the page.
+    in_history: bool,
+    /// Indices into the page's song list, or the history's.
     pub picked: HashSet<usize>,
+    asking: Option<Do>,
     /// Saved or subscribed, by page key, over what the page loaded with.
     saved: HashMap<String, bool>,
     /// Pages whose save or subscribe request has not answered yet.
@@ -78,18 +139,57 @@ struct Overlay {
 }
 
 enum Kind {
-    Card(Box<YTItem>),
+    Line(Option<usize>, String),
+    Card {
+        item: Box<YTItem>,
+        /// A library playlist, and whether it's the account's own.
+        owned: Option<bool>,
+        asking: Option<CardRemoval>,
+    },
     /// The songs to add, and the playlists to pick from.
     Playlists(Vec<SongItem>, Option<Vec<PlaylistEntity>>),
+    More(PageMenu),
 }
 
 impl State {
     /// A new page starts without a selection (the saved marks stay).
     pub fn reset(&mut self) {
+        self.asking = None;
         self.selecting = false;
         self.picked.clear();
         self.described = false;
         self.overlay = None;
+    }
+
+    /// Starts a selection with this song.
+    pub fn select(&mut self, index: usize) {
+        self.selecting = true;
+        self.in_history = false;
+        self.picked = HashSet::from([index]);
+    }
+
+    /// Whether the page's own list is in select mode.
+    pub fn on_page(&self) -> bool {
+        self.selecting && !self.in_history
+    }
+
+    /// Whether the history is in select mode.
+    pub fn in_history(&self) -> bool {
+        self.selecting && self.in_history
+    }
+
+    /// The history's rows changed: the ones picked may be others now.
+    pub fn drop_history_picks(&mut self) {
+        if self.in_history {
+            self.picked.clear();
+        }
+    }
+
+    /// The same for the page's rows.
+    pub fn drop_page_picks(&mut self) {
+        if !self.in_history {
+            self.picked.clear();
+        }
     }
 
     fn toggle(&mut self, index: usize) {
@@ -106,6 +206,7 @@ pub struct Ctx<'a> {
     /// `Some` when the page can be saved or subscribed to, and whether it is.
     pub saved: Option<bool>,
     pub account: bool,
+    pub likes: ui::Likes<'a>,
 }
 
 // ---------------------------------------------------------------- pure helpers
@@ -173,6 +274,7 @@ pub fn route_of(item: &YTItem) -> Option<Route> {
         YTItem::Album(album) => Some(Route::Album(album.browse_id.clone())),
         YTItem::Artist(artist) => Some(Route::Artist(artist.browse_id.clone())),
         YTItem::Playlist(playlist) => Some(Route::Playlist(playlist.id.clone())),
+        YTItem::Podcast(podcast) => Some(Route::Podcast(podcast.browse_id.clone())),
         _ => None,
     }
 }
@@ -192,13 +294,17 @@ pub fn share_url(route: &Route, playlist_id: Option<&str>) -> Option<String> {
 }
 
 fn songs_of(detail: &Detail) -> Vec<SongItem> {
+    list_of(detail).map_or_else(Vec::new, |songs| songs.to_vec())
+}
+
+pub(crate) fn list_of(detail: &Detail) -> Option<&Arc<Vec<SongItem>>> {
     match detail {
         Detail::Album { songs, .. }
         | Detail::Artist { songs, .. }
         | Detail::Playlist { songs, .. }
         | Detail::Podcast { songs, .. }
-        | Detail::Songs(songs) => songs.to_vec(),
-        Detail::Mood(_) => Vec::new(),
+        | Detail::Songs(songs) => Some(songs),
+        Detail::Mood(_) => None,
     }
 }
 
@@ -229,6 +335,34 @@ enum Target {
 impl App {
     pub(crate) fn update_collections(&mut self, message: Msg) -> Task<Message> {
         match message {
+            message @ (Msg::Run(..)
+            | Msg::Ask(..)
+            | Msg::Share(..)
+            | Msg::Copy(..)
+            | Msg::ToggleSaved
+            | Msg::Saved(..)
+            | Msg::Select(..)) => self.update_collections_run(message),
+            message @ (Msg::Pick(..)
+            | Msg::PickAll
+            | Msg::Describe
+            | Msg::Line(..)
+            | Msg::ShareLine(..)) => self.update_collections_pick(message),
+            message @ (Msg::Card(..) | Msg::CardAsk(..) | Msg::CardRemove(..)) => {
+                self.update_collections_card(message)
+            }
+            message @ (Msg::CardRun(..)
+            | Msg::CardSongs(..)
+            | Msg::Open(..)
+            | Msg::Playlists(..)) => self.update_collections_card_run(message),
+            message @ (Msg::AddTo(..) | Msg::NewPlaylist | Msg::More(..) | Msg::Chose(..)) => {
+                self.update_collections_add_to(message)
+            }
+            message @ Msg::Close => self.update_collections_close(message),
+        }
+    }
+
+    fn update_collections_run(&mut self, message: Msg) -> Task<Message> {
+        match message {
             Msg::Run(what, picked) => {
                 let all = self.page_songs();
                 let songs = if picked {
@@ -241,17 +375,26 @@ impl App {
                     (Do::Delete, _) => self.delete_picked(),
                     _ => self.run_songs(what, songs),
                 };
+                self.collections.asking = None;
                 if picked && what != Do::AddToPlaylist {
                     self.collections.selecting = false;
                     self.collections.picked.clear();
                 }
                 task
             }
+            Msg::Ask(what) => {
+                self.collections.asking = what;
+                Task::none()
+            }
             Msg::Share(url) => {
                 self.collections.overlay = None;
                 Task::batch([iced::clipboard::write(url), self.notify("Link copied")])
             }
-            Msg::ToggleSaved => self.toggle_saved(),
+            Msg::Copy(text) => {
+                self.collections.overlay = None;
+                Task::batch([iced::clipboard::write(text), self.notify("Copied")])
+            }
+            Msg::ToggleSaved => self.toggle_saved(&self.route().clone()),
             Msg::Saved(key, on, result) => {
                 self.collections.saving.remove(&key);
                 match result {
@@ -264,9 +407,16 @@ impl App {
             }
             Msg::Select(on) => {
                 self.collections.selecting = on;
+                self.collections.in_history = *self.route() == Route::History;
                 self.collections.picked.clear();
                 Task::none()
             }
+            _ => unreachable!("`update_collections` sends only these here"),
+        }
+    }
+
+    fn update_collections_pick(&mut self, message: Msg) -> Task<Message> {
+        match message {
             Msg::Pick(index) => {
                 self.collections.toggle(index);
                 Task::none()
@@ -285,16 +435,83 @@ impl App {
                 self.collections.described = !self.collections.described;
                 Task::none()
             }
-            Msg::Card(item) => {
+            Msg::Line(index, words) => {
                 self.collections.overlay = Some(Overlay {
                     at: self.right_click,
-                    kind: Kind::Card(item),
+                    kind: Kind::Line(index, words),
                 });
                 Task::none()
             }
+            Msg::ShareLine(index) => {
+                self.collections.overlay = None;
+                let share = crate::lyrics::Message::ShareCard(Some(index));
+                Task::done(Message::Lyrics(share))
+            }
+            _ => unreachable!("`update_collections` sends only these here"),
+        }
+    }
+
+    fn update_collections_card(&mut self, message: Msg) -> Task<Message> {
+        match message {
+            Msg::Card(item) => {
+                let owned = match &self.library {
+                    Some(Load::Loaded(library))
+                        if matches!(self.session, Session::SignedIn(_))
+                            && matches!(*item, YTItem::Playlist(_))
+                            && library.playlists.iter().any(|(it, _)| it.id() == item.id()) =>
+                    {
+                        Some(library.own_playlists.contains(item.id()))
+                    }
+                    _ => None,
+                };
+                self.collections.overlay = Some(Overlay {
+                    at: self.right_click,
+                    kind: Kind::Card {
+                        item,
+                        owned,
+                        asking: None,
+                    },
+                });
+                Task::none()
+            }
+            Msg::CardAsk(what) => {
+                if let Some(Overlay {
+                    kind: Kind::Card { asking, .. },
+                    ..
+                }) = &mut self.collections.overlay
+                {
+                    *asking = Some(what);
+                }
+                Task::none()
+            }
+            Msg::CardRemove(what) => {
+                let Some(Overlay {
+                    kind: Kind::Card { item, owned, .. },
+                    ..
+                }) = self.collections.overlay.take()
+                else {
+                    return Task::none();
+                };
+                let id = item.id().to_owned();
+                match (what, owned) {
+                    (CardRemoval::Downloads, _) => {
+                        self.update_download(downloads::Msg::RemovePlaylist(id))
+                    }
+                    (CardRemoval::Playlist, Some(owned)) => {
+                        playlist_edit::remove(self.services.clone(), id, owned)
+                    }
+                    (CardRemoval::Playlist, None) => Task::none(),
+                }
+            }
+            _ => unreachable!("`update_collections` sends only these here"),
+        }
+    }
+
+    fn update_collections_card_run(&mut self, message: Msg) -> Task<Message> {
+        match message {
             Msg::CardRun(what) => {
                 let Some(Overlay {
-                    kind: Kind::Card(item),
+                    kind: Kind::Card { item, .. },
                     ..
                 }) = self.collections.overlay.take()
                 else {
@@ -303,14 +520,7 @@ impl App {
                 let Some(route) = route_of(&item) else {
                     return Task::none();
                 };
-                let cached = route.key().and_then(|key| self.details.get(&key));
-                if let Some(Load::Loaded(detail)) = cached {
-                    let songs = songs_of(detail);
-                    return self.run_songs(what, songs);
-                }
-                Task::perform(self.services.clone().load_detail(route), move |result| {
-                    Message::Pages(Msg::CardSongs(what, result.map(Arc::new)))
-                })
+                self.run_page(what, route)
             }
             Msg::CardSongs(what, result) => match result {
                 Ok(detail) => self.run_songs(what, songs_of(&detail)),
@@ -330,6 +540,12 @@ impl App {
                 }
                 Task::none()
             }
+            _ => unreachable!("`update_collections` sends only these here"),
+        }
+    }
+
+    fn update_collections_add_to(&mut self, message: Msg) -> Task<Message> {
+        match message {
             Msg::AddTo(playlist_id, name) => {
                 let Some(Overlay {
                     kind: Kind::Playlists(songs, _),
@@ -341,6 +557,7 @@ impl App {
                 self.collections.selecting = false;
                 self.collections.picked.clear();
                 let services = self.services.clone();
+                let id = playlist_id.clone();
                 Task::perform(
                     async move {
                         for song in songs {
@@ -351,20 +568,85 @@ impl App {
                         }
                         Ok(())
                     },
-                    move |result| Message::AddedToPlaylist(name.clone(), result),
+                    move |result| Message::AddedToPlaylist(id.clone(), name.clone(), result),
                 )
             }
+            Msg::NewPlaylist => {
+                let Some(Overlay {
+                    kind: Kind::Playlists(songs, _),
+                    ..
+                }) = self.collections.overlay.take()
+                else {
+                    return Task::none();
+                };
+                self.collections.selecting = false;
+                self.collections.picked.clear();
+                let songs = songs.into_iter().map(|song| song.video_id).collect();
+                self.update_playlist_edit(playlist_edit::Msg::NewPlaylist(songs))
+            }
+            Msg::More(menu) => {
+                self.collections.overlay = Some(Overlay {
+                    at: self.press,
+                    kind: Kind::More(menu),
+                });
+                Task::none()
+            }
+            Msg::Chose(message) => {
+                self.collections.overlay = None;
+                Task::done(*message)
+            }
+            _ => unreachable!("`update_collections` sends only these here"),
+        }
+    }
+
+    fn update_collections_close(&mut self, message: Msg) -> Task<Message> {
+        match message {
             Msg::Close => {
                 self.collections.overlay = None;
                 Task::none()
             }
+            _ => unreachable!("`update_collections` sends only these here"),
         }
+    }
+
+    /// The row at `index` of `songs`, when they are the page's and can be selected.
+    pub(crate) fn page_row(
+        &self,
+        songs: &Arc<Vec<SongItem>>,
+        index: usize,
+    ) -> Option<song_menu::PageRow> {
+        let route = self.route();
+        if !matches!(
+            route,
+            Route::Album(_) | Route::Playlist(_) | Route::LikedSongs | Route::TopSongs
+        ) {
+            return None;
+        }
+        let Some(Load::Loaded(detail)) = self.details.get(&route.key()?) else {
+            return None;
+        };
+        if !list_of(detail).is_some_and(|list| Arc::ptr_eq(list, songs)) {
+            return None;
+        }
+        let is_removable = match detail.as_ref() {
+            Detail::Playlist { info, .. } => {
+                if self.playlist_edit.editing(&info.playlist_id) {
+                    return None;
+                }
+                let row = info.set_video_ids.get(index);
+                (info.is_editable || info.is_collaborative) && row.is_some_and(Option::is_some)
+            }
+            _ => false,
+        };
+        Some(song_menu::PageRow {
+            index,
+            is_removable,
+        })
     }
 
     /// The songs of the page on show, in the order its rows have.
     fn page_songs(&self) -> Vec<SongItem> {
-        let route = self.route();
-        if *route == Route::History {
+        if self.collections.in_history() {
             return self
                 .feeds
                 .history
@@ -373,15 +655,28 @@ impl App {
                 .flat_map(|day| day.rows.iter().map(|row| row.song.clone()))
                 .collect();
         }
-        match route.key().and_then(|key| self.details.get(&key)) {
+        let key = self.route().key();
+        match key.and_then(|key| self.details.get(&key)) {
             Some(Load::Loaded(detail)) => songs_of(detail),
             _ => Vec::new(),
         }
     }
 
+    /// Does it with the songs of `route`'s page, which may have to load first.
+    pub(crate) fn run_page(&mut self, what: Do, route: Route) -> Task<Message> {
+        let cached = route.key().and_then(|key| self.details.get(&key));
+        if let Some(Load::Loaded(detail)) = cached {
+            let songs = songs_of(detail);
+            return self.run_songs(what, songs);
+        }
+        Task::perform(self.services.clone().load_detail(route), move |result| {
+            Message::Pages(Msg::CardSongs(what, result.map(Arc::new)))
+        })
+    }
+
     fn run_songs(&mut self, what: Do, songs: Vec<SongItem>) -> Task<Message> {
         if songs.is_empty() {
-            return Task::none();
+            return self.notify("There are no songs here yet.");
         }
         match what {
             Do::Play => self.play(Arc::new(songs), 0),
@@ -397,23 +692,52 @@ impl App {
                 self.player.queue.append(&songs);
                 self.notify("Added to the queue")
             }
-            Do::Like => Task::batch(songs.into_iter().map(|song| self.like(song, true))),
+            Do::Like | Do::Unlike => {
+                let liked = what == Do::Like;
+                let changed = songs
+                    .into_iter()
+                    .filter(|song| self.liked.contains(&song.video_id) != liked)
+                    .collect::<Vec<_>>();
+                Task::batch(changed.into_iter().map(|song| self.like(song, liked)))
+            }
+            Do::Download => self.update_download(downloads::Msg::StartAll(Arc::new(songs))),
+            Do::RemoveDownloads => {
+                let saved = songs.into_iter().map(|song| song.video_id);
+                let saved = saved.filter(|id| downloads::is_saved(id)).collect();
+                self.update_download(downloads::Msg::RemoveSongs(saved))
+            }
             Do::AddToPlaylist => {
+                // The playlists are all on YouTube Music.
+                let count = songs.len();
+                let songs: Vec<_> = songs
+                    .into_iter()
+                    .filter(|song| !LocalSong::is_local(&song.video_id))
+                    .collect();
+                if songs.is_empty() {
+                    return self.notify("Songs from your files can't join a playlist.");
+                }
+                let notice = if songs.len() < count {
+                    self.notify("Songs from your files can't join. The others can.")
+                } else {
+                    Task::none()
+                };
                 let at = Point::new((self.window.width / 2.0 - 116.0).max(0.0), 96.0);
                 self.collections.overlay = Some(Overlay {
                     at,
                     kind: Kind::Playlists(songs, None),
                 });
-                Task::perform(self.services.clone().playlists(), |list| {
+                let playlists = Task::perform(self.services.clone().playlists(), |list| {
+                    let list = list.into_iter().map(|(playlist, _)| playlist).collect();
                     Message::Pages(Msg::Playlists(list))
-                })
+                });
+                Task::batch([notice, playlists])
             }
             Do::Remove | Do::Delete => Task::none(),
         }
     }
 
     /// Removes the picked songs from the playlist on show.
-    fn remove_picked(&mut self) -> Task<Message> {
+    pub(crate) fn remove_picked(&mut self) -> Task<Message> {
         let Route::Playlist(id) = self.route().clone() else {
             return Task::none();
         };
@@ -470,6 +794,19 @@ impl App {
         Task::done(Message::Feeds(feeds::Msg::Delete(ids)))
     }
 
+    /// Whether the album is saved; `None` for a guest.
+    pub(crate) fn album_saved(&self, id: &str) -> Option<bool> {
+        if !matches!(self.session, Session::SignedIn(_)) {
+            return None;
+        }
+        let key = Route::Album(id.to_owned()).key()?;
+        let changed = self.collections.saved.get(&key).copied();
+        Some(changed.unwrap_or_else(|| {
+            matches!(&self.library, Some(Load::Loaded(library))
+                if library.albums.iter().any(|(item, _)| item.id() == id))
+        }))
+    }
+
     /// Whether the page on show is saved or subscribed to; `None` when it cannot be.
     pub(crate) fn saved(&self, route: &Route) -> Option<bool> {
         if !matches!(self.session, Session::SignedIn(_)) {
@@ -485,7 +822,7 @@ impl App {
                 if items(library).iter().any(|(item, _)| item.id() == id))
         };
         let initial = match detail.as_ref() {
-            Detail::Album { info, .. } => library(&|l| &l.albums, &info.browse_id),
+            Detail::Album { info, .. } => return self.album_saved(&info.browse_id),
             Detail::Artist { info, .. } => {
                 info.is_subscribed || library(&|l| &l.artists, &info.browse_id)
             }
@@ -497,9 +834,9 @@ impl App {
         Some(self.collections.saved.get(&key).copied().unwrap_or(initial))
     }
 
-    fn toggle_saved(&mut self) -> Task<Message> {
-        let route = self.route().clone();
-        let (Some(key), Some(now)) = (route.key(), self.saved(&route)) else {
+    /// Saves the route's album, or subscribes to its artist or podcast; or undoes that.
+    pub(crate) fn toggle_saved(&mut self, route: &Route) -> Task<Message> {
+        let (Some(key), Some(now)) = (route.key(), self.saved(route)) else {
             return Task::none();
         };
         let Some(Load::Loaded(detail)) = self.details.get(&key) else {
@@ -608,6 +945,123 @@ impl App {
 
 // ---------------------------------------------------------------- views
 
+/// Swift's collection header buttons, left to right: More (⋯), Select,
+/// Shuffle, and a bigger accent Play. Everything else lives in `menu`.
+pub fn header_buttons<'a>(
+    cx: Ctx<'a>,
+    songs: &Arc<Vec<SongItem>>,
+    menu: PageMenu,
+    shuffle: bool,
+    select: bool,
+) -> Element<'a, Message> {
+    let any = !songs.is_empty();
+    let mut buttons = row![].spacing(10).align_y(Alignment::Center);
+    if menu.iter().any(|part| !part.is_empty()) {
+        buttons = buttons.push(round_button(
+            icons::MORE,
+            Some(Message::Pages(Msg::More(menu))),
+            false,
+        ));
+    }
+    if select && any {
+        let on = cx.state.on_page();
+        buttons = buttons.push(round_button(
+            icons::CHECK_CIRCLE,
+            Some(Message::Pages(Msg::Select(!on))),
+            on,
+        ));
+    }
+    if shuffle {
+        let run = any.then_some(Message::Pages(Msg::Run(Do::Shuffle, false)));
+        buttons = buttons.push(round_button(icons::SHUFFLE, run, false));
+    }
+    let play = any.then(|| Message::PlayQueue(songs.clone(), 0));
+    buttons.push(play_button(play)).into()
+}
+
+/// A 44 px round glass button; `on` fills it with the text color.
+pub fn round_button<'a>(
+    glyph: &'static [u8],
+    message: Option<Message>,
+    on: bool,
+) -> Element<'a, Message> {
+    let ink = if on {
+        theme::background()
+    } else {
+        theme::text()
+    };
+    let opacity = if message.is_some() { 1.0_f32 } else { 0.4 };
+    let glyph = ui::icon(glyph, 20.0)
+        .opacity(opacity)
+        .style(move |_, _| iced::widget::svg::Style { color: Some(ink) });
+    button(container(glyph).center(44))
+        .padding(0)
+        .on_press_maybe(message)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(match (on, status) {
+                (true, _) => theme::text(),
+                (false, button::Status::Hovered) => theme::pressed(),
+                _ => theme::hover(),
+            })),
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// The 56 px accent Play button.
+fn play_button<'a>(message: Option<Message>) -> Element<'a, Message> {
+    let glyph = ui::icon(crate::icons::PLAY, 24.0).style(|_, _| iced::widget::svg::Style {
+        color: Some(theme::ON_ACCENT),
+    });
+    button(container(glyph).center(56))
+        .padding(0)
+        .on_press_maybe(message)
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered => theme::accent_hover(),
+                button::Status::Disabled => theme::accent().scale_alpha(0.4),
+                _ => theme::accent(),
+            })),
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// The More menu rows every collection shares: Save, Copy Link, Add to Queue,
+/// and the download rows when the page has an `id` to download under.
+pub fn page_menu(
+    cx: Ctx<'_>,
+    songs: &Arc<Vec<SongItem>>,
+    link: Option<String>,
+    labels: [(&'static str, &'static [u8]); 2],
+    download: Option<&str>,
+) -> PageMenu {
+    let mut menu = PageMenu::default();
+    if let Some(on) = cx.saved.filter(|_| !labels[0].0.is_empty()) {
+        let (label, glyph) = labels[on as usize];
+        menu[0].push(Entry::new(glyph, label, Message::Pages(Msg::ToggleSaved)));
+    }
+    if let Some(link) = link {
+        menu[0].push(Entry::new(
+            icons::LINK,
+            "Copy Link",
+            Message::Pages(Msg::Share(link)),
+        ));
+    }
+    if !songs.is_empty() {
+        let queue = Message::Pages(Msg::Run(Do::Queue, false));
+        menu[1].push(Entry::new(icons::ADD_QUEUE, "Add to Queue", queue));
+    }
+    if let Some(id) = download {
+        let (get, remove) = downloads::menu_entries(id, songs);
+        menu[1].extend(get);
+        menu[3].extend(remove);
+    }
+    menu
+}
+
 /// The page's action pills under the Play button.
 pub fn actions<'a>(
     cx: Ctx<'a>,
@@ -655,8 +1109,8 @@ pub fn actions<'a>(
         pills = pills.push(pill(
             "Select",
             Some(icons::CHECK_CIRCLE),
-            Some(Message::Pages(Msg::Select(!cx.state.selecting))),
-            cx.state.selecting,
+            Some(Message::Pages(Msg::Select(!cx.state.on_page()))),
+            cx.state.on_page(),
         ));
     }
     pills.wrap().vertical_spacing(8).into()
@@ -670,9 +1124,42 @@ pub struct Caps {
 }
 
 /// The bar above a list in select mode: count, select all, bulk actions.
-pub fn bulk_bar<'a>(cx: Ctx<'a>, total: usize, caps: Caps) -> Element<'a, Message> {
+pub fn bulk_bar<'a>(cx: Ctx<'a>, songs: &[SongItem], caps: Caps) -> Element<'a, Message> {
+    let total = songs.len();
     let picked = cx.state.picked.len();
+    let chosen = || cx.state.picked.iter().filter_map(|index| songs.get(*index));
+    if let Some(what) = cx.state.asking {
+        let of = |count: usize| format!("{count} song{}", if count == 1 { "" } else { "s" });
+        let (question, button) = match what {
+            Do::Remove => (
+                format!("Remove {} from this playlist?", of(picked)),
+                "Remove",
+            ),
+            Do::Delete => (
+                format!("Delete {} from your history?", of(picked)),
+                "Delete",
+            ),
+            _ => {
+                let saved = chosen().filter(|song| downloads::is_saved(&song.video_id));
+                (
+                    format!("Remove the offline copies of {}?", of(saved.count())),
+                    "Remove",
+                )
+            }
+        };
+        return column![
+            text(question).size(14),
+            iced::widget::row![
+                playlist_edit::danger_button(button, Message::Pages(Msg::Run(what, true))),
+                pill("Cancel", None, Some(Message::Pages(Msg::Ask(None))), false),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8)
+        .into();
+    }
     let run = |what| (picked > 0).then_some(Message::Pages(Msg::Run(what, true)));
+    let ask = |what| (picked > 0).then_some(Message::Pages(Msg::Ask(Some(what))));
     let mut pills = Row::new().spacing(8);
     pills = pills
         .push(pill(
@@ -705,20 +1192,41 @@ pub fn bulk_bar<'a>(cx: Ctx<'a>, total: usize, caps: Caps) -> Element<'a, Messag
             false,
         ));
     if cx.account {
-        pills = pills
-            .push(pill("Like", Some(icons::HEART), run(Do::Like), false))
-            .push(pill(
-                "Add to Playlist",
-                Some(icons::ADD_PLAYLIST),
-                run(Do::AddToPlaylist),
-                false,
-            ));
+        let is_liked = |song: &SongItem| cx.likes.is_some_and(|it| it.contains(&song.video_id));
+        let like = if picked > 0 && chosen().all(is_liked) {
+            pill("Unlike", Some(icons::HEART_FILL), run(Do::Unlike), false)
+        } else {
+            pill("Like", Some(icons::HEART), run(Do::Like), false)
+        };
+        pills = pills.push(like).push(pill(
+            "Add to Playlist",
+            Some(icons::ADD_PLAYLIST),
+            run(Do::AddToPlaylist),
+            false,
+        ));
+    }
+    let is_saved = |song: &SongItem| downloads::is_saved(&song.video_id);
+    if picked == 0 || !chosen().all(is_saved) {
+        pills = pills.push(pill(
+            "Download",
+            Some(icons::DOWNLOAD),
+            run(Do::Download),
+            false,
+        ));
+    }
+    if chosen().any(is_saved) {
+        pills = pills.push(pill(
+            "Remove Downloads",
+            Some(icons::REMOVE),
+            ask(Do::RemoveDownloads),
+            false,
+        ));
     }
     if caps.remove {
-        pills = pills.push(pill("Remove", Some(icons::REMOVE), run(Do::Remove), false));
+        pills = pills.push(pill("Remove", Some(icons::REMOVE), ask(Do::Remove), false));
     }
     if caps.delete {
-        pills = pills.push(pill("Delete", Some(icons::REMOVE), run(Do::Delete), false));
+        pills = pills.push(pill("Delete", Some(icons::REMOVE), ask(Do::Delete), false));
     }
     pills = pills.push(pill(
         "Done",
@@ -746,7 +1254,7 @@ pub fn pick_row<'a>(
     let mark: Element<'a, Message> = if on {
         container(
             ui::icon(icons::CHECK, 14.0).style(|_, _| iced::widget::svg::Style {
-                color: Some(theme::background()),
+                color: Some(theme::ON_ACCENT),
             }),
         )
         .center(22)
@@ -857,7 +1365,7 @@ pub fn description<'a>(state: &State, about: &'a str) -> Element<'a, Message> {
             .padding(0)
             .on_press(Message::Pages(Msg::Describe))
             .style(|_, _| button::Style {
-                text_color: theme::accent(),
+                text_color: theme::accent_text(),
                 ..button::Style::default()
             }),
         );
@@ -882,129 +1390,122 @@ pub fn tag<'a>(label: String) -> Element<'a, Message> {
     .into()
 }
 
-/// The episode to resume: cover, title, minutes left, a progress bar and Resume.
-pub fn resume_card<'a>(
-    covers: &'a ui::Covers,
-    songs: &Arc<Vec<SongItem>>,
-    index: usize,
-    saved: EpisodePosition,
-) -> Element<'a, Message> {
-    let song = &songs[index];
-    let progress = (saved.position / saved.duration.max(1.0)).clamp(0.0, 1.0) as f32;
-    let bar = iced::widget::progress_bar(0.0..=1.0, progress)
-        .girth(4)
-        .style(|_| iced::widget::progress_bar::Style {
-            background: Background::Color(theme::pressed()),
-            bar: Background::Color(theme::accent()),
-            border: Border::default().rounded(2),
-        });
-    let info = column![
-        text("Continue listening")
-            .size(12)
-            .font(theme::weight(Weight::Bold))
-            .color(theme::secondary()),
-        text(ui::fit(&song.title, 420.0, 15.0))
-            .size(15)
-            .font(theme::weight(Weight::Medium))
-            .wrapping(text::Wrapping::None),
-        text(minutes_left(saved.remaining()))
-            .size(12)
-            .color(theme::secondary()),
-        bar,
-    ]
-    .spacing(4)
-    .width(Length::Fill);
-    container(
-        row![
-            ui::cover(covers, song.thumbnail_url.as_deref(), 64.0, 8.0),
-            info,
-            ui::accent_button(
-                "Resume",
-                Some(crate::icons::PLAY),
-                Some(Message::PlayQueue(songs.clone(), index)),
-            ),
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center),
-    )
-    .padding(14)
-    .max_width(720)
-    .style(|_| container::Style {
-        background: Some(Background::Color(theme::hover())),
-        border: Border::default().rounded(14),
-        ..container::Style::default()
-    })
-    .into()
-}
-
 /// The card and bulk-playlist overlay, when one is open.
 pub fn overlay<'a>(state: &'a State, window: iced::Size) -> Option<Element<'a, Message>> {
-    const WIDTH: f32 = 232.0;
+    use song_menu::WIDTH;
     let overlay = state.overlay.as_ref()?;
     let item = |glyph, label: &str, message| song_menu::row_button(glyph, label, message);
-    let items: Vec<Element<'a, Message>> = match &overlay.kind {
-        Kind::Card(card) => {
-            let run = |what| Message::Pages(Msg::CardRun(what));
-            let mut items = vec![
-                item(crate::icons::PLAY, "Play", run(Do::Play)),
-                item(icons::SHUFFLE, "Shuffle", run(Do::Shuffle)),
+    let send = Message::Pages;
+    let sections: Vec<Vec<Element<'a, Message>>> = match &overlay.kind {
+        Kind::Line(index, words) => {
+            let share = index.map(|at| item(icons::QUOTE, "Share Card", send(Msg::ShareLine(at))));
+            let label = match index {
+                Some(_) => "Copy Line",
+                None => "Copy Comment",
+            };
+            let copy = item(icons::COPY, label, send(Msg::Copy(words.clone())));
+            vec![share.into_iter().chain([copy]).collect()]
+        }
+        Kind::Card {
+            item: card,
+            owned,
+            asking: Some(what),
+        } => {
+            let (question, button) = match (what, owned) {
+                (CardRemoval::Downloads, _) => ("Remove its offline copies?", "Remove Downloads"),
+                (_, Some(true)) => ("Delete it? This can't be undone.", "Delete Playlist"),
+                _ => ("Remove it from your library?", "Remove from Library"),
+            };
+            vec![vec![
+                song_menu::note(ui::fit(card.title(), WIDTH - 64.0, 14.0)),
+                song_menu::note(question),
+                song_menu::red_button(icons::REMOVE, button, send(Msg::CardRemove(*what))),
+                item(icons::BACK, "Cancel", send(Msg::Close)),
+            ]]
+        }
+        Kind::Card {
+            item: card, owned, ..
+        } => {
+            let run = |what| send(Msg::CardRun(what));
+            let (glyph, open) = match card.as_ref() {
+                YTItem::Artist(_) => (icons::MIC, "Open Artist"),
+                YTItem::Playlist(_) => (icons::PLAYLIST, "Open Playlist"),
+                _ => (icons::ALBUM, "Open Album"),
+            };
+            let opens = route_of(card).map(|route| item(glyph, open, send(Msg::Open(route))));
+            let mut queues = vec![
                 item(icons::PLAY_NEXT, "Play Next", run(Do::PlayNext)),
                 item(icons::ADD_QUEUE, "Add to Queue", run(Do::Queue)),
             ];
-            if let Some(route) = route_of(card) {
-                let glyph = match card.as_ref() {
-                    YTItem::Artist(_) => icons::MIC,
-                    YTItem::Playlist(_) => icons::PLAYLIST,
-                    _ => icons::ALBUM,
-                };
-                items.push(item(glyph, "Open", Message::Pages(Msg::Open(route))));
+            if !matches!(card.as_ref(), YTItem::Artist(_)) {
+                queues.push(item(icons::DOWNLOAD, "Download", run(Do::Download)));
             }
-            if let YTItem::Album(album) = card.as_ref()
-                && let Some(id) = album.artists.iter().find_map(|a| a.id.clone())
-            {
-                items.push(item(
-                    icons::MIC,
-                    "Go to Artist",
-                    Message::Pages(Msg::Open(Route::Artist(id))),
-                ));
+            let mut links = Vec::new();
+            if let YTItem::Album(album) = card.as_ref() {
+                links.extend(album.artists.iter().filter_map(|artist| {
+                    let route = Route::Artist(artist.id.clone()?);
+                    let label = format!("Go to {}", artist.name);
+                    Some(item(icons::MIC, &label, send(Msg::Open(route))))
+                }));
             }
-            if let Some(url) = card.web_url() {
-                items.push(item(
-                    icons::SHARE,
-                    "Copy Link",
-                    Message::Pages(Msg::Share(url)),
-                ));
+            links.extend(
+                card.web_url()
+                    .map(|url| item(icons::SHARE, "Copy Link", send(Msg::Share(url)))),
+            );
+            let mut removals = Vec::new();
+            let mut removal = |label, what| {
+                let ask = send(Msg::CardAsk(what));
+                removals.push(song_menu::red_button(icons::REMOVE, label, ask));
+            };
+            if owned.is_some() && downloads::has_downloads(card.id()) {
+                removal("Remove Downloads", CardRemoval::Downloads);
             }
-            items
+            match owned {
+                Some(true) => removal("Delete Playlist", CardRemoval::Playlist),
+                Some(false) => removal("Remove from Library", CardRemoval::Playlist),
+                None => {}
+            }
+            vec![
+                opens
+                    .into_iter()
+                    .chain([
+                        item(crate::icons::PLAY, "Play", run(Do::Play)),
+                        item(icons::SHUFFLE, "Shuffle", run(Do::Shuffle)),
+                    ])
+                    .collect(),
+                queues,
+                links,
+                removals,
+            ]
         }
-        Kind::Playlists(_, list) => match list {
-            None => vec![song_menu::note("Loading playlists…")],
-            Some(list) if list.is_empty() => vec![song_menu::note("No playlists")],
-            Some(list) => list
-                .iter()
-                .map(|playlist| {
-                    item(
-                        icons::PLAYLIST,
-                        &playlist.name,
-                        Message::Pages(Msg::AddTo(playlist.id.clone(), playlist.name.clone())),
-                    )
-                })
-                .collect(),
-        },
+        Kind::Playlists(_, list) => {
+            let mut items = vec![item(icons::PLUS, "New Playlist…", send(Msg::NewPlaylist))];
+            match list {
+                None => items.push(song_menu::note("Loading playlists…")),
+                Some(list) => items.extend(list.iter().map(|playlist| {
+                    let add = Msg::AddTo(playlist.id.clone(), playlist.name.clone());
+                    item(icons::PLAYLIST, &playlist.name, send(add))
+                })),
+            }
+            vec![items]
+        }
+        Kind::More(menu) => menu
+            .iter()
+            .map(|part| {
+                part.iter()
+                    .map(|entry| {
+                        let chose = send(Msg::Chose(Box::new(entry.message.clone())));
+                        if entry.red {
+                            song_menu::red_button(entry.glyph, &entry.label, chose)
+                        } else {
+                            item(entry.glyph, &entry.label, chose)
+                        }
+                    })
+                    .collect()
+            })
+            .collect(),
     };
-    let height = (items.len() as f32 * song_menu::ITEM + 2.0 * song_menu::PAD)
-        .min(window.height - 2.0 * theme::INSET);
-    let panel = ui::glass_panel(
-        song_menu::GLASS,
-        14.0,
-        Length::Fixed(WIDTH),
-        Length::Fixed(height),
-        iced::widget::scrollable(column(items).padding(song_menu::PAD)).direction(
-            iced::widget::scrollable::Direction::Vertical(
-                iced::widget::scrollable::Scrollbar::hidden(),
-            ),
-        ),
-    );
+    let (panel, _, height) = song_menu::frame(None, sections, WIDTH, song_menu::GLASS, window);
     let x = overlay
         .at
         .x

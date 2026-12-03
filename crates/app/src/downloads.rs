@@ -1,8 +1,10 @@
-//! Downloads for offline play: the player bar button, the Downloads page and
-//! their messages. `trop::services::download_manager` does the saving.
+//! Downloads for offline play: the Downloads page and its messages.
+//! `trop::services::download_manager` does the saving.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, RwLock};
+use std::time::Instant;
 
 use iced::font::Weight;
 use iced::widget::{
@@ -11,12 +13,15 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::database::entities::downloaded_track_entity::DownloadedTrackEntity;
 use trop::networking::models::yt_item::{SongItem, YTArtist};
+use trop::services::download_covers::LocalSong;
 use trop::services::download_manager::{ActiveDownload, BatchProgress, DownloadState};
 use trop::services::downloaded_collections::DownloadedCollections;
+use trop::services::song_files;
+use trop::utilities::connectivity::Connectivity;
 
-use crate::services::Services;
+use crate::services::{Saved, Services};
 use crate::ui::{self, Covers};
-use crate::{App, Message, Route, theme};
+use crate::{App, Message, Route, collections, theme, woof_look};
 
 /// What the app knows about downloads between two reads of the manager.
 #[derive(Clone, Default)]
@@ -25,30 +30,26 @@ pub struct Downloads {
     pub active: Vec<ActiveDownload>,
     /// Ids of the saved songs.
     pub saved: HashSet<String>,
+    /// The saved songs and playlists as offline Home lists them.
+    pub listed: Saved,
+    /// `saved` is known.
+    pub is_loaded: bool,
+    /// Files are being copied into Downloads.
+    pub is_adding: bool,
+    /// Names of the files that couldn't be added, until they're closed.
+    failed_files: Vec<String>,
     /// The run of several songs the Library card follows.
     pub batch: Option<BatchProgress>,
     /// Which albums and playlists have their songs saved.
     pub collections: DownloadedCollections,
     /// What a pending "Remove downloads?" is for: a page's id, or `ALL`.
     pub confirm: Option<String>,
+    /// When each song saved in this run finished, for its sticker's drop.
+    landed: HashMap<String, Instant>,
 }
 
-/// Auto-Download New Episodes saves at most this many per opened podcast.
-const MAX_NEW_EPISODES: usize = 10;
-
-/// The first episodes of an opened podcast that are not saved or downloading.
-fn new_episodes(episodes: &[SongItem], downloads: &Downloads) -> Vec<SongItem> {
-    episodes
-        .iter()
-        .filter(|song| {
-            song.is_available()
-                && !downloads.saved.contains(&song.video_id)
-                && downloads.state(&song.video_id).is_none()
-        })
-        .take(MAX_NEW_EPISODES)
-        .cloned()
-        .collect()
-}
+/// How long a new sticker takes to drop in.
+const DROP_SECONDS: f32 = 0.45;
 
 /// `Downloads::confirm` of the Downloads page's Remove All Downloads.
 const ALL: &str = "all";
@@ -75,12 +76,60 @@ pub fn is_complete(id: &str) -> bool {
     view(|d| d.collections.is_complete(id))
 }
 
+/// A playlist with at least one saved song.
+pub fn has_downloads(id: &str) -> bool {
+    view(|d| d.collections.has_downloads(id))
+}
+
+/// How far a song's download is, 0...1, while it runs.
+pub fn progress(video_id: &str) -> Option<f32> {
+    view(|d| match d.state(video_id) {
+        Some(DownloadState::Downloading(done)) => Some(done.clamp(0.0, 1.0) as f32),
+        _ => None,
+    })
+}
+
+/// 0...1 through the saved sticker's drop, 1 once it has landed.
+pub fn landing(video_id: &str) -> f32 {
+    view(|d| d.landed.get(video_id).copied()).map_or(1.0, |at| {
+        (at.elapsed().as_secs_f32() / DROP_SECONDS).min(1.0)
+    })
+}
+
+/// A saved song or episode.
+pub fn is_saved(video_id: &str) -> bool {
+    view(|d| d.saved.contains(video_id))
+}
+
+/// Swift `isPlayable`: offline, only saved songs play.
+pub fn is_playable(song: &SongItem) -> bool {
+    song.is_available() && is_reachable(&song.video_id)
+}
+
+/// A song from the user's files plays only while it's in Downloads, online too.
+pub fn is_reachable(video_id: &str) -> bool {
+    if !Connectivity::is_offline() && !LocalSong::is_local(video_id) {
+        return true;
+    }
+    // Until the downloads are known, any song could be one of them.
+    view(|d| !d.is_loaded || d.saved.contains(video_id))
+}
+
+pub fn is_adding() -> bool {
+    view(|d| d.is_adding)
+}
+
 impl Downloads {
-    /// A download is moving: the page and the player bar need `Tick`s.
+    /// A download is moving: the page and the player need `Tick`s.
     pub fn running(&self) -> bool {
         self.active
             .iter()
             .any(|download| matches!(download.state, DownloadState::Downloading(_)))
+    }
+
+    /// A new sticker is still dropping in.
+    pub fn dropping(&self) -> bool {
+        (self.landed.values()).any(|at| at.elapsed().as_secs_f32() < DROP_SECONDS)
     }
 
     /// The song is downloading now.
@@ -104,8 +153,16 @@ pub enum Msg {
     Cancel(String),
     Delete(String),
     Deleted(String, Result<(), String>),
-    /// The saved ids, read at start.
-    Saved(Vec<String>),
+    /// What's saved; `None` when it couldn't be read.
+    Saved(Option<Saved>),
+    /// The missing covers were looked for.
+    CoversFilled,
+    /// Opens the file picker for the user's own music.
+    PickFiles,
+    Picked(Vec<PathBuf>),
+    /// The names of the files that couldn't be added.
+    Added(Vec<String>),
+    CloseFailedFiles,
     Tick,
     /// A page's songs as one run (Swift `download(songs:)`).
     StartAll(Arc<Vec<SongItem>>),
@@ -122,15 +179,43 @@ pub enum Msg {
     RemovePlaylist(String),
     RemoveAll,
     Removed(Result<(), String>),
+    /// Plays the saved songs in a random order.
+    Shuffle,
     /// The Downloads page's Add to Queue.
     QueueAll(Arc<Vec<SongItem>>),
 }
 
-/// Reads which songs are saved, for the player bar.
+/// Reads what's saved, for the player, the menus and offline Home.
 pub fn load(services: &Arc<Services>) -> Task<Message> {
-    Task::perform(services.clone().downloaded_ids(), |ids| {
-        Message::Download(Msg::Saved(ids))
+    Task::perform(services.clone().saved(), |saved| {
+        Message::Download(Msg::Saved(saved))
     })
+}
+
+/// Looks for the covers that downloads don't have yet.
+pub fn fill_covers(services: &Arc<Services>) -> Task<Message> {
+    Task::perform(services.clone().fill_covers(), |()| {
+        Message::Download(Msg::CoversFilled)
+    })
+}
+
+/// The system file picker, for music.
+async fn pick_files() -> Vec<PathBuf> {
+    // Some pickers tell MP3 from mp3.
+    let extensions: Vec<String> = song_files::EXTENSIONS
+        .iter()
+        .flat_map(|extension| [(*extension).to_owned(), extension.to_uppercase()])
+        .collect();
+    let files = rfd::AsyncFileDialog::new()
+        .set_title("Add music to Downloads")
+        .add_filter("Music", &extensions)
+        .pick_files()
+        .await;
+    files
+        .unwrap_or_default()
+        .iter()
+        .map(|file| file.path().to_owned())
+        .collect()
 }
 
 /// A saved song as a queue entry. The row keeps the artists as one name.
@@ -177,8 +262,6 @@ impl App {
         })
     }
 
-    /// Swift `AlbumDetailView`: remembers the album's songs, so its card can
-    /// tell when all of them are saved.
     /// A podcast page loaded: its episodes are remembered, and the new ones
     /// download when Auto-Download New Episodes is on (Swift `PodcastDetailView.load`).
     pub(crate) fn podcast_seen(&self, detail: &crate::Detail) -> Task<Message> {
@@ -200,17 +283,9 @@ impl App {
         )
     }
 
+    /// Swift `AlbumDetailView`: remembers the album's songs, so its card can
+    /// tell when all of them are saved.
     pub(crate) fn album_seen(&self, detail: &crate::Detail) -> Task<Message> {
-        if let crate::Detail::Podcast { songs, .. } = detail
-            && self.settings.prefs.auto_download_new_episodes
-        {
-            let new = Arc::new(new_episodes(songs, &self.downloads));
-            return if new.is_empty() {
-                Task::none()
-            } else {
-                Task::done(Message::Download(Msg::StartAll(new)))
-            };
-        }
         let crate::Detail::Album { info, songs } = detail else {
             return Task::none();
         };
@@ -236,6 +311,8 @@ impl App {
     fn step_download(&mut self, message: Msg) -> Task<Message> {
         let downloads = &self.services.downloads;
         match message {
+            // Songs from the user's files are saved already.
+            Msg::Start(song) if LocalSong::is_local(&song.video_id) => Task::none(),
             Msg::Start(song) => {
                 let song = *song;
                 let id = song.video_id.clone();
@@ -252,11 +329,16 @@ impl App {
                     }),
                 ])
             }
+            Msg::Shuffle => {
+                let songs = crate::collections::shuffled(&self.downloads.listed.songs);
+                self.play(Arc::new(songs), 0)
+            }
             Msg::Finished(id, result) => {
                 self.downloads.active = downloads.downloads();
                 if result == Ok(true) {
+                    self.downloads.landed.insert(id.clone(), Instant::now());
                     self.downloads.saved.insert(id);
-                    return Task::batch([self.reload_downloads(), self.refresh_collections()]);
+                    return Task::batch([load(&self.services), self.reload_downloads()]);
                 }
                 Task::none()
             }
@@ -274,14 +356,46 @@ impl App {
                     eprintln!("Could not delete the download {id}: {error}");
                 }
                 self.downloads.saved.remove(&id);
-                Task::batch([self.reload_downloads(), self.refresh_collections()])
+                self.saved_songs_changed()
             }
-            Msg::Saved(ids) => {
-                self.downloads.saved = ids.into_iter().collect();
-                self.refresh_collections()
+            Msg::Saved(None) => Task::none(),
+            Msg::Saved(Some(saved)) => {
+                let ids = saved.songs.iter().map(|song| song.video_id.clone());
+                self.downloads.saved = ids.collect();
+                self.downloads.listed = saved;
+                self.downloads.is_loaded = true;
+                Task::batch([
+                    self.refresh_collections(),
+                    self.fetch_saved_covers(),
+                    fill_covers(&self.services),
+                ])
+            }
+            Msg::CoversFilled => self.retry_covers(),
+            Msg::PickFiles => {
+                Task::perform(pick_files(), |files| Message::Download(Msg::Picked(files)))
+            }
+            Msg::Picked(files) if files.is_empty() || self.changing_account() => Task::none(),
+            Msg::Picked(files) => {
+                self.downloads.is_adding = true;
+                self.downloads.failed_files.clear();
+                Task::perform(self.services.clone().add_files(files), |failed| {
+                    Message::Download(Msg::Added(failed))
+                })
+            }
+            Msg::Added(failed) => {
+                self.downloads.is_adding = false;
+                self.downloads.failed_files = failed;
+                self.saved_songs_changed()
+            }
+            Msg::CloseFailedFiles => {
+                self.downloads.failed_files.clear();
+                Task::none()
             }
             Msg::StartAll(songs) => {
-                let songs: Vec<_> = songs.iter().filter(|song| song.is_available()).collect();
+                let songs: Vec<_> = songs
+                    .iter()
+                    .filter(|song| song.is_available() && !LocalSong::is_local(&song.video_id))
+                    .collect();
                 let ids: Vec<String> = songs.iter().map(|song| song.video_id.clone()).collect();
                 downloads.join_batch(&ids);
                 let starts: Vec<_> = songs
@@ -336,7 +450,7 @@ impl App {
                     eprintln!("Could not remove the downloads: {error}");
                 }
                 self.downloads.active = downloads.downloads();
-                Task::batch([load(&self.services), self.reload_downloads()])
+                self.saved_songs_changed()
             }
             Msg::QueueAll(songs) => {
                 self.player.queue.append(&songs);
@@ -349,18 +463,58 @@ impl App {
         }
     }
 
-    /// The Downloads page reads the database: reload it in place when it is
-    /// on screen, so it keeps its rows until the new ones arrive.
+    /// Songs left or joined Downloads. A deleted one from the user's files
+    /// also left the likes, My Top 100 and the library.
+    fn saved_songs_changed(&mut self) -> Task<Message> {
+        Task::batch([
+            load(&self.services),
+            self.reload_downloads(),
+            self.reload_page(Route::LikedSongs),
+            self.reload_page(Route::TopSongs),
+            self.load_likes(),
+            self.reload_library(),
+        ])
+    }
+
     fn reload_downloads(&mut self) -> Task<Message> {
-        const KEY: &str = "downloads";
-        if *self.route() != Route::Downloads {
-            self.details.remove(KEY);
+        self.reload_page(Route::Downloads)
+    }
+
+    /// What a page shows has changed. It's loaded again in place when it's on
+    /// screen, so it keeps its rows until the new ones arrive, and otherwise
+    /// when it opens.
+    pub(crate) fn reload_page(&mut self, route: Route) -> Task<Message> {
+        let Some(key) = route.key() else {
+            return Task::none();
+        };
+        if *self.route() != route {
+            self.details.remove(&key);
             return Task::none();
         }
-        Task::perform(
-            self.services.clone().load_detail(Route::Downloads),
-            |result| Message::DetailLoaded(KEY.to_owned(), result.map(Arc::new)),
-        )
+        self.load_detail(key, route)
+    }
+
+    /// Loads the page with this key for the current account.
+    pub(crate) fn load_detail(&self, key: String, route: Route) -> Task<Message> {
+        let session = self.sessions;
+        Task::perform(self.services.clone().load_detail(route), move |result| {
+            Message::DetailLoaded(session, key.clone(), result.map(Arc::new))
+        })
+    }
+
+    /// The covers offline Home shows, while it does.
+    pub(crate) fn fetch_saved_covers(&mut self) -> Task<Message> {
+        if !Connectivity::is_offline() {
+            return Task::none();
+        }
+        let Saved { songs, playlists } = self.downloads.listed.clone();
+        let songs = songs.iter().take(crate::MAX_ROW_COVERS);
+        let covers = songs.filter_map(|song| song.thumbnail_url.clone()).chain(
+            playlists
+                .iter()
+                .filter_map(|(item, _)| item.thumbnail_url().map(str::to_owned)),
+        );
+        self.fetch_covers(covers.collect::<Vec<_>>())
     }
 
     /// Dev aid: WOOF_DOWNLOAD=1 downloads each song that starts playing.
@@ -385,6 +539,10 @@ pub fn page<'a>(
     downloads: &'a Downloads,
     playing: Option<&str>,
 ) -> Element<'a, Message> {
+    if songs.is_empty() && downloads.active.is_empty() {
+        let empty = container(nothing_yet()).center_x(Length::Fill).into();
+        return ui::scroll_page(failed_files().into_iter().chain([empty]).collect());
+    }
     let length: i64 = songs.iter().map(|song| song.duration).sum();
     let line = [
         crate::pages::count(songs.len() as i64, "song"),
@@ -409,6 +567,7 @@ pub fn page<'a>(
             downloads.confirm.as_deref() == Some(ALL),
         ));
     }
+    page.extend(failed_files());
     if !downloads.active.is_empty() {
         let rows = downloads
             .active
@@ -421,31 +580,12 @@ pub fn page<'a>(
         );
     }
     if songs.is_empty() {
-        if downloads.active.is_empty() {
-            page.push(
-                text(
-                    "No downloads yet. Play a song and press the download button \
-                     in the player bar to keep it for offline listening.",
-                )
-                .size(15)
-                .color(theme::secondary())
-                .into(),
-            );
-        }
         return ui::scroll_page(page);
     }
     let rows = (0..songs.len()).map(|index| {
         let song = &songs[index];
         let is_playing = playing == Some(song.video_id.as_str());
-        let track = ui::track_row(
-            covers,
-            songs,
-            index,
-            true,
-            is_playing,
-            ui::artists(&song.artists),
-            None,
-        );
+        let track = ui::saved_row(covers, songs, index, is_playing);
         let delete = icon_button(
             icons::TRASH,
             Message::Download(Msg::Delete(song.video_id.clone())),
@@ -467,36 +607,83 @@ pub fn page<'a>(
     ui::scroll_page(page)
 }
 
-/// Download, Downloaded or Remove downloads for the songs of an album or
-/// playlist page: `id` is the page's id, `songs` its songs. Pages put it next
-/// to their other header buttons; nothing shows for a page without songs.
-pub fn collection_actions(id: &str, songs: &Arc<Vec<SongItem>>) -> Element<'static, Message> {
+fn nothing_yet<'a>() -> Element<'a, Message> {
+    let settings = Message::Navigate(Route::SettingsTab(crate::settings::Tab::Downloads));
+    let buttons = row![
+        add_files_button(),
+        ui::pill_button("Download Settings", settings),
+    ];
+    woof_look::empty(
+        woof_look::Page::Downloads,
+        "No Downloads Yet",
+        "Right-click a song and choose Download, or turn on auto-download for the songs you \
+         like. You can also add music files from this computer.",
+        Some(buttons.spacing(8).into()),
+    )
+}
+
+/// The songs of a page that can be downloaded, and which of them are saved.
+fn split<'a>(d: &Downloads, songs: &'a [SongItem]) -> (Vec<&'a SongItem>, Vec<String>) {
     let available: Vec<&SongItem> = songs.iter().filter(|song| song.is_available()).collect();
-    if available.is_empty() {
-        return Space::new().into();
-    }
+    let saved = available
+        .iter()
+        .filter(|song| d.saved.contains(&song.video_id))
+        .map(|song| song.video_id.clone())
+        .collect();
+    (available, saved)
+}
+
+/// The More menu's Download row (until all are saved) and Remove Downloads
+/// row (once any is) for the songs of the page `id`.
+pub fn menu_entries(
+    id: &str,
+    songs: &Arc<Vec<SongItem>>,
+) -> (Option<collections::Entry>, Option<collections::Entry>) {
     view(|d| {
-        let saved: Vec<String> = available
-            .iter()
-            .filter(|song| d.saved.contains(&song.video_id))
-            .map(|song| song.video_id.clone())
-            .collect();
+        let (available, saved) = split(d, songs);
+        let get = (saved.len() < available.len()).then(|| {
+            let start = Message::Download(Msg::StartAll(songs.clone()));
+            collections::Entry::new(icons::DOWNLOAD, "Download", start)
+        });
+        let remove = (!saved.is_empty()).then(|| {
+            let ask = Message::Download(Msg::Ask(Some(id.to_owned())));
+            collections::Entry::red(icons::TRASH, "Remove Downloads", ask)
+        });
+        (get, remove)
+    })
+}
+
+/// The header line under the title: "Downloaded", "3 of 12 downloaded" or
+/// "Downloading 3 of 12"; empty while none is saved or downloading.
+pub fn summary(songs: &[SongItem]) -> String {
+    view(|d| {
+        let (available, saved) = split(d, songs);
         let downloading = available
             .iter()
             .any(|song| matches!(d.state(&song.video_id), Some(DownloadState::Downloading(_))));
-        let mut pills = row![].spacing(8).align_y(Alignment::Center);
-        pills = pills.push(if saved.len() == available.len() {
-            ui::accent_button("Downloaded", Some(icons::SAVED), None)
-        } else if downloading {
-            ui::accent_button("Downloading…", Some(icons::DOWNLOAD), None)
-        } else {
-            ui::pill_button("Download", Message::Download(Msg::StartAll(songs.clone())))
-        });
-        if saved.is_empty() {
-            return pills.into();
+        summary_line(saved.len(), available.len(), downloading)
+    })
+}
+
+fn summary_line(saved: usize, available: usize, downloading: bool) -> String {
+    match (saved, downloading) {
+        _ if available == 0 => String::new(),
+        (_, true) => format!("Downloading {saved} of {available}"),
+        (0, false) => String::new(),
+        _ if saved == available => "Downloaded".into(),
+        _ => format!("{saved} of {available} downloaded"),
+    }
+}
+
+/// The question Remove Downloads asks under the header of the page `id`.
+pub fn confirm(id: &str, songs: &[SongItem]) -> Option<Element<'static, Message>> {
+    view(|d| {
+        if d.confirm.as_deref() != Some(id) {
+            return None;
         }
-        if d.confirm.as_deref() == Some(id) {
-            return column![
+        let (_, saved) = split(d, songs);
+        Some(
+            column![
                 text("Remove the offline copies of these songs? The page stays in your library.")
                     .size(14),
                 row![
@@ -509,14 +696,8 @@ pub fn collection_actions(id: &str, songs: &Arc<Vec<SongItem>>) -> Element<'stat
                 .spacing(8),
             ]
             .spacing(10)
-            .into();
-        }
-        pills
-            .push(ui::pill_button(
-                "Remove downloads",
-                Message::Download(Msg::Ask(Some(id.to_owned()))),
-            ))
-            .into()
+            .into(),
+        )
     })
 }
 
@@ -528,9 +709,9 @@ pub fn library_card() -> Option<Element<'static, Message>> {
     let done = batch.is_done();
     let failed_done = done && batch.failed > 0;
     let tint = if failed_done {
-        theme::WARNING
+        theme::readable(theme::WARNING)
     } else {
-        theme::accent()
+        theme::accent_text()
     };
     let (title, detail) = if !done {
         (
@@ -647,6 +828,8 @@ fn more_actions(songs: &Arc<Vec<SongItem>>, confirming: bool) -> Element<'static
         .into();
     }
     row![
+        add_files_button(),
+        ui::pill_button("Shuffle", Message::Download(Msg::Shuffle)),
         ui::pill_button(
             "Add to Queue",
             Message::Download(Msg::QueueAll(songs.clone()))
@@ -658,6 +841,61 @@ fn more_actions(songs: &Arc<Vec<SongItem>>, confirming: bool) -> Element<'static
     ]
     .spacing(8)
     .into()
+}
+
+/// Swift `AddSongFilesButton`. While files are being added it says so.
+pub fn add_files_button() -> Element<'static, Message> {
+    if is_adding() {
+        ui::accent_button("Adding songs…", None, None)
+    } else {
+        ui::pill_button("Add Files…", Message::Download(Msg::PickFiles))
+    }
+}
+
+/// The files that couldn't be added, until it's closed.
+pub fn failed_files() -> Option<Element<'static, Message>> {
+    /// More names than this would fill the page.
+    const MAX_NAMES: usize = 5;
+    let failed = view(|d| d.failed_files.clone());
+    if failed.is_empty() {
+        return None;
+    }
+    let title = match failed.len() {
+        1 => "Couldn't add this file".to_owned(),
+        count => format!("Couldn't add {count} files"),
+    };
+    let mut names = failed.iter().take(MAX_NAMES).cloned().collect::<Vec<_>>();
+    if failed.len() > MAX_NAMES {
+        names.push(format!("and {} more", failed.len() - MAX_NAMES));
+    }
+    let content = row![
+        tinted(icons::WARNING, 22.0, theme::WARNING),
+        column![
+            text(title).size(14).font(theme::weight(Weight::Bold)),
+            text(names.join("\n")).size(13),
+            text("Use audio files without copy protection, and check this computer's free space.")
+                .size(13)
+                .color(theme::secondary()),
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+        hint(
+            icon_button(icons::CLOSE, Message::Download(Msg::CloseFailedFiles)),
+            "Close".to_owned(),
+        ),
+    ]
+    .spacing(12);
+    Some(
+        container(content)
+            .padding([12, 14])
+            .max_width(744)
+            .style(|_| container::Style {
+                background: Some(Background::Color(theme::hover())),
+                border: Border::default().rounded(14),
+                ..container::Style::default()
+            })
+            .into(),
+    )
 }
 
 /// A running or failed download: cover, title, progress or why it failed, actions.
@@ -687,7 +925,10 @@ fn active_row<'a>(covers: &'a Covers, download: &'a ActiveDownload) -> Element<'
             .into(),
         ),
         DownloadState::Failed(reason) => (
-            text(reason.as_str()).size(13).color(theme::CLOSE).into(),
+            text(reason.as_str())
+                .size(13)
+                .color(theme::readable(theme::CLOSE))
+                .into(),
             row![
                 ui::pill_button(
                     "Try again",
@@ -784,29 +1025,14 @@ pub mod icons {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn episode(id: &str) -> SongItem {
-        SongItem {
-            video_id: id.into(),
-            ..SongItem::default()
-        }
-    }
+    use super::summary_line;
 
     #[test]
-    fn auto_download_takes_ten_new_episodes_and_skips_saved_and_running_ones() {
-        let episodes: Vec<SongItem> = (0..15).map(|i| episode(&format!("ep{i}"))).collect();
-        let mut downloads = Downloads::default();
-        downloads.saved.insert("ep0".into());
-        downloads.active.push(ActiveDownload {
-            song: episode("ep1"),
-            state: DownloadState::Downloading(0.5),
-        });
-        let ids: Vec<_> = new_episodes(&episodes, &downloads)
-            .into_iter()
-            .map(|song| song.video_id)
-            .collect();
-        assert_eq!(ids.len(), 10);
-        assert_eq!((ids[0].as_str(), ids[9].as_str()), ("ep2", "ep11"));
+    fn the_header_says_how_much_is_downloaded() {
+        assert_eq!(summary_line(0, 12, false), "");
+        assert_eq!(summary_line(3, 12, false), "3 of 12 downloaded");
+        assert_eq!(summary_line(12, 12, false), "Downloaded");
+        assert_eq!(summary_line(3, 12, true), "Downloading 3 of 12");
+        assert_eq!(summary_line(0, 0, true), "");
     }
 }

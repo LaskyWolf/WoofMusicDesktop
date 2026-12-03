@@ -2,6 +2,7 @@
 
 use std::f32::consts::PI;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
@@ -9,24 +10,25 @@ use iced::widget::{
     Column, Space, button, column, container, mouse_area, progress_bar, rich_text, row, scrollable,
     text,
 };
-use iced::{
-    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Point, Radians,
-    Rectangle, Size,
-};
+use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians};
 use trop::networking::models::yt_item::SongItem;
 use trop::settings::settings_store::{
     LyricsAlignment, PlayerBackgroundStyle, PlayerStyle, SettingsStore,
 };
 use trop::utilities::ui_image_color_extraction::{FALLBACK_COLORS, Rgb, darkened};
 
+use crate::follow::Follow;
+use crate::lyrics::Message as LyricsMessage;
 use crate::services::{Artwork, Lyrics};
 use crate::ui::{self, Covers};
-use crate::{Load, Message, theme, title_bar, virtual_list};
+use crate::{Load, Message, collections, theme, tiles, virtual_list};
 
 pub const QUEUE_SCROLL: &str = "queue";
 /// A queue row's width beside its text: padding, cover, gaps, the length and the grip.
 const QUEUE_CHROME: f32 = 168.0;
 const GRIP_WIDTH: f32 = 28.0;
+/// Space after the last queue row.
+const QUEUE_END: f32 = 12.0;
 
 /// A song dragged by its grip in the queue panel (Swift `QueueView.onMove`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,31 +53,93 @@ impl QueueDrag {
         }
     }
 
-    /// The row under `y`, measured from the top of the list.
-    pub fn row_at(y: f32, state: &virtual_list::State, len: usize) -> usize {
+    /// The song under `y`, measured from the top of a list that starts at
+    /// the queue's song `first`.
+    pub fn row_at(y: f32, state: &virtual_list::State, first: usize, len: usize) -> usize {
         let row = ((y + state.offset_y) / ui::TRACK_ROW).max(0.0) as usize;
-        row.min(len.saturating_sub(1))
+        (first + row).min(len.saturating_sub(1))
     }
 }
 
-pub(crate) const COVER_RADIUS: f32 = 18.0;
 /// The current lyric line sits two fifths down the lyrics column.
 const LINES_ABOVE: u16 = 2;
 const LINES_BELOW: u16 = 3;
 
+/// The player's two colours. A new cover's blend in (Swift's
+/// `.easeInOut(duration: 0.8)`), and the last ones stay while it loads.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    from: [Rgb; 2],
+    to: [Rgb; 2],
+    changed: Option<Instant>,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            from: FALLBACK_COLORS,
+            to: FALLBACK_COLORS,
+            changed: None,
+        }
+    }
+}
+
+impl Colors {
+    const TIME: Duration = Duration::from_millis(800);
+
+    /// `None` is a song without a cover.
+    pub fn go(&mut self, artwork: Option<&Artwork>) {
+        self.show(artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors));
+    }
+
+    pub fn show(&mut self, colors: [Rgb; 2]) {
+        self.go_at(colors, Instant::now());
+    }
+
+    fn go_at(&mut self, to: [Rgb; 2], now: Instant) {
+        if self.to != to {
+            *self = Self {
+                from: self.at(now),
+                to,
+                changed: Some(now),
+            };
+        }
+    }
+
+    fn at(&self, now: Instant) -> [Rgb; 2] {
+        let t = self.changed.map_or(1.0, |changed| {
+            (now.duration_since(changed).as_secs_f64() / Self::TIME.as_secs_f64()).min(1.0)
+        });
+        let t = t * t * (3.0 - 2.0 * t);
+        std::array::from_fn(|color| {
+            std::array::from_fn(|part| {
+                self.from[color][part] * (1.0 - t) + self.to[color][part] * t
+            })
+        })
+    }
+
+    pub fn moving(&self) -> bool {
+        self.changed
+            .is_some_and(|changed| changed.elapsed() < Self::TIME)
+    }
+}
+
 /// Swift `FullPlayerView` background: the cover's two colours, darkened until
 /// white text reads on them, top to bottom, with a glow of the first one at
-/// the top. `None` while the artwork loads: Swift's fallback pair. `Solid`
+/// the top. `Solid`
 /// fills with the first colour alone. The Card style has its own gradient
 /// (`card_stops`).
-/// `radius` rounds it while the bar grows into the player.
+/// `radius` rounds it and `alpha` is how solid it is while its panel opens.
 pub fn background<'a>(
-    artwork: Option<&Artwork>,
+    colors: &Colors,
     prefs: &SettingsStore,
     radius: f32,
+    alpha: f32,
 ) -> Element<'a, Message> {
-    let [top, bottom] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors);
-    let (top, bottom) = (readable(top), readable(bottom));
+    let [top, bottom] = colors.at(Instant::now());
+    let base = top;
+    let faded = |color: Color| color.scale_alpha(alpha);
+    let (top, bottom) = (faded(readable(top)), faded(readable(bottom)));
     if prefs.player_background_style == PlayerBackgroundStyle::Solid {
         return container(Space::new())
             .width(Length::Fill)
@@ -98,11 +162,11 @@ pub fn background<'a>(
             })
     };
     if prefs.player_style == PlayerStyle::Card {
-        let [(at_top, upper), (at_middle, lower)] = card_stops(artwork);
+        let [(at_top, upper), (at_middle, lower)] = card_stops(base);
         return fill(
             Linear::new(Radians(PI))
-                .add_stop(at_top, upper)
-                .add_stop(at_middle, lower),
+                .add_stop(at_top, faded(upper))
+                .add_stop(at_middle, faded(lower)),
         )
         .into();
     }
@@ -112,36 +176,9 @@ pub fn background<'a>(
     // Swift blurs a circle of the first colour at 45% above centre; a fading
     // band does the same job without a blur pass.
     let glow = Linear::new(Radians(PI))
-        .add_stop(0.0, Color { a: 0.45, ..top })
+        .add_stop(0.0, top.scale_alpha(0.45))
         .add_stop(0.6, Color::TRANSPARENT);
     iced::widget::stack![fill(base), fill(glow)].into()
-}
-
-/// The background's colour `at` (0 top, 1 bottom) of its height, so the
-/// panel's cover can fade into it.
-pub fn color_at(artwork: Option<&Artwork>, prefs: &SettingsStore, at: f32) -> Color {
-    let [top, bottom] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors);
-    let (top, bottom) = (readable(top), readable(bottom));
-    if prefs.player_background_style == PlayerBackgroundStyle::Solid {
-        return top;
-    }
-    if prefs.player_style == PlayerStyle::Card {
-        let [(at_top, upper), (at_middle, lower)] = card_stops(artwork);
-        return mix(
-            upper,
-            lower,
-            ((at - at_top) / (at_middle - at_top)).clamp(0.0, 1.0),
-        );
-    }
-    // The base gradient, then the glow `background` lays over its top 60%.
-    let glow = 0.45 * (1.0 - at / 0.6).max(0.0);
-    mix(mix(top, bottom, at), top, glow)
-}
-
-/// How opaque the panel's cover is `y` down it (0 to 1): Swift's mask,
-/// opaque down to 62%, clear at the bottom.
-pub fn cover_alpha(y: f32) -> f32 {
-    (1.0 - (y - 0.62) / 0.38).clamp(0.0, 1.0)
 }
 
 fn mix(a: Color, b: Color, t: f32) -> Color {
@@ -154,8 +191,7 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 
 /// Swift's Card background: the cover's first colour, 15% toward black at
 /// the top and 60% from the middle (55%) down, where the controls sit.
-fn card_stops(artwork: Option<&Artwork>) -> [(f32, Color); 2] {
-    let [r, g, b] = artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors)[0];
+fn card_stops([r, g, b]: Rgb) -> [(f32, Color); 2] {
     let base = Color::from_rgb(r as f32, g as f32, b as f32);
     [
         (0.0, mix(base, Color::BLACK, 0.15)),
@@ -177,47 +213,8 @@ pub struct LyricsPane<'a> {
     pub prefs: &'a SettingsStore,
     pub extras: &'a crate::lyrics::State,
     pub video_id: &'a str,
-}
-
-/// Where the full player puts its columns, in window coordinates. The bar
-/// grows into this layout, so the morph and the view share it.
-#[derive(Clone, Copy, Debug)]
-pub struct Layout {
-    /// The left column: the phone player.
-    pub left: Rectangle,
-    /// The cover, across the top of the left column.
-    pub cover: Rectangle,
-    /// The cards on the right.
-    pub right: Rectangle,
-}
-
-/// Swift's player on a phone, in points: the shape the player panel and the
-/// full player's left column keep.
-pub const PHONE: Size = Size::new(393.0, 851.0);
-/// Share of the phone's height the cover takes.
-pub const COVER_SHARE: f32 = 0.58;
-/// The cover's width over its height.
-pub const COVER_RATIO: f32 = PHONE.width / (PHONE.height * COVER_SHARE);
-/// Space between the columns.
-pub const GAP: f32 = 40.0;
-
-impl Layout {
-    /// The columns right of the sidebar's `edge`, under the top bar.
-    pub fn new(window: Size, edge: f32) -> Self {
-        let x = edge + theme::GUTTER;
-        let y = title_bar::HEIGHT + 8.0;
-        let width = window.width - theme::CONTENT_RIGHT - x;
-        let height = (window.height - 2.0 * theme::INSET - y).max(0.0);
-        let left = (height * PHONE.width / PHONE.height).min((width - GAP) * 0.5);
-        Layout {
-            left: Rectangle::new(Point::new(x, y), Size::new(left, height)),
-            cover: Rectangle::new(Point::new(x, y), Size::new(left, height * COVER_SHARE)),
-            right: Rectangle::new(
-                Point::new(x + left + GAP, y),
-                Size::new((width - left - GAP).max(0.0), height),
-            ),
-        }
-    }
+    /// The current line's size; the others are a little smaller.
+    pub size: f32,
 }
 
 /// Swift `PlayerLyricPreview`: the line being sung at `time`, or the first
@@ -233,145 +230,14 @@ pub fn current_line(lyrics: &Lyrics, time: f64) -> Option<&str> {
     Some(line.text.as_str())
 }
 
-pub fn card<'a>(
-    glyph: &'static [u8],
-    title: &'a str,
-    detail: Option<&'a str>,
-    preview: Element<'a, Message>,
-    open: Message,
-) -> Element<'a, Message> {
-    let head = row![
-        ui::icon(glyph, 16.0).style(|_, _| iced::widget::svg::Style {
-            color: Some(theme::accent())
-        }),
-        text(title).size(15).font(theme::weight(Weight::Semibold)),
-        Space::new().width(Length::Fill),
-    ]
-    .push(detail.map(|detail| text(detail).size(12).color(theme::secondary())))
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let preview = container(preview).height(Length::Fill).clip(true);
-    let card = container(column![head, preview].spacing(12))
-        .padding([14, 16])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(card_style);
-    mouse_area(card)
-        .on_press(open)
-        .interaction(iced::mouse::Interaction::Pointer)
-        .into()
-}
-
-/// An opened card: the whole column, its own header with a close button.
-pub fn panel<'a>(body: Element<'a, Message>) -> Element<'a, Message> {
-    container(body)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(card_style)
-        .into()
-}
-
-/// A panel's title row, closed with `close`.
-pub fn panel_header<'a>(
-    title: &'a str,
-    detail: Option<String>,
-    close: Message,
-) -> Element<'a, Message> {
-    row![
-        text(title).size(18).font(theme::weight(Weight::Bold)),
-        Space::new().width(Length::Fill),
-    ]
-    .push(detail.map(|detail| text(detail).size(13).color(theme::secondary())))
-    .push(
-        button(ui::icon(title_bar::icons::CLOSE, 16.0))
-            .padding(6)
-            .on_press(close)
-            .style(|_, status| button::Style {
-                background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::hover())),
-                border: Border::default().rounded(crate::theme::PILL),
-                ..button::Style::default()
-            }),
-    )
-    .spacing(10)
-    .align_y(Alignment::Center)
-    .padding(Padding {
-        top: 14.0,
-        right: 10.0,
-        bottom: 8.0,
-        left: 18.0,
-    })
-    .into()
-}
-
-fn card_style(_: &iced::Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color {
-            a: 0.07,
-            ..Color::WHITE
-        })),
-        border: Border::default().rounded(14).width(1).color(Color {
-            a: 0.08,
-            ..Color::WHITE
-        }),
-        ..container::Style::default()
-    }
-}
-
-/// The Lyrics card: the open panel's lines, cut to the card.
+/// The lines alone, without the options.
 pub fn lyrics_preview(pane: LyricsPane<'_>) -> Element<'_, Message> {
     lines_of(pane)
 }
 
-/// The full Lyrics panel's body.
+/// The Lyrics card's body: the lines under the "⋯" options.
 pub fn lyrics_body(pane: LyricsPane<'_>) -> Element<'_, Message> {
-    container(lyric_lines(pane)).padding([0, 18]).into()
-}
-
-/// The Up Next card: the songs after the current one, as many as fit.
-pub fn up_next<'a>(
-    covers: &'a Covers,
-    songs: &'a [SongItem],
-    current: usize,
-) -> Element<'a, Message> {
-    const SPACING: f32 = 8.0;
-    if songs.len() <= current + 1 {
-        return text("Nothing after this song.")
-            .size(14)
-            .color(theme::secondary())
-            .into();
-    }
-    iced::widget::responsive(move |size| {
-        let rows = ((size.height + SPACING) / (ui::THUMB + SPACING)).max(1.0) as usize;
-        Column::with_children(songs.iter().skip(current + 1).take(rows).map(|song| {
-            row![
-                ui::cover(
-                    covers,
-                    song.thumbnail_url.as_deref(),
-                    ui::THUMB,
-                    ui::THUMB_RADIUS
-                ),
-                column![
-                    text(song.title.as_str())
-                        .size(14)
-                        .font(theme::weight(Weight::Medium))
-                        .wrapping(text::Wrapping::None),
-                    text(ui::artists(&song.artists))
-                        .size(13)
-                        .color(theme::secondary())
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(2)
-                .clip(true),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into()
-        }))
-        .spacing(SPACING)
-        .into()
-    })
-    .into()
+    lyric_lines(pane)
 }
 
 /// Swift `LyricsView` on the player's colours, under the "⋯" options:
@@ -405,14 +271,24 @@ fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
         }
         Load::Loaded(lyrics) => lyrics,
     };
-    let credit = lyrics.provider.as_deref().map(|provider| {
-        container(
-            text(format!("Lyrics from {provider}"))
-                .size(12)
-                .color(theme::secondary()),
-        )
-        .padding([8, 12])
-    });
+    // Swift `LyricsView` hides the provider caption in karaoke.
+    let karaoke = pane.extras.karaoke && lyrics.has_words();
+    let credit =
+        lyrics
+            .provider
+            .as_deref()
+            .filter(|_| !karaoke)
+            .map(|provider| -> Element<'_, Message> {
+                container(
+                    text(format!("Lyrics from {provider}"))
+                        .size(12)
+                        .color(theme::secondary()),
+                )
+                .padding([8, 12])
+                .width(Length::Fill)
+                .align_x(aligned(pane.prefs.lyrics_alignment))
+                .into()
+            });
     let hidden = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
     let style = LineStyle {
         alignment: pane.prefs.lyrics_alignment,
@@ -420,45 +296,96 @@ fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
         karaoke: pane.extras.karaoke,
         intervals: pane.prefs.show_interval_indicator,
         time,
+        size: pane.size,
     };
-    let lines = |range: std::ops::Range<usize>, distance: &dyn Fn(usize) -> usize| {
-        Column::with_children(range.map(|index| lyric_line(lyrics, index, distance(index), style)))
-    };
-    if !lyrics.synced() {
-        // Plain text: every line readable, scrolled by hand.
-        let all = lines(0..lyrics.lines.len(), &|_| 1).extend(credit.map(Into::into));
-        return scrollable(all)
-            .direction(hidden)
-            .height(Length::Fill)
-            .into();
-    }
+    // The credit comes before the lines.
+    let first = usize::from(credit.is_some());
     // `None` before the first line starts: every line is still ahead.
     let current = lyrics
         .lines
         .iter()
         .rposition(|line| line.start_time.is_some_and(|start| start <= time));
-    let distance = |index: usize| current.map_or(index + 1, |current| current.abs_diff(index));
-    let ahead = current.map_or(0, |current| current + 1);
-    // Anchored to the bottom, the lines just sung stay next to the current one;
-    // the wheel scrolls back to the start of the song.
-    let sung = scrollable(lines(0..current.unwrap_or(0), &distance))
-        .direction(hidden)
-        .anchor_bottom()
-        .height(Length::Shrink);
-    let now: Element<'_, Message> = match current {
-        Some(current) => lyric_line(lyrics, current, 0, style),
-        None => Space::new().into(),
+    let cascade = pane
+        .extras
+        .cascade_time()
+        .filter(|_| karaoke)
+        .map(|t| move |index: usize| cascade_at(t, index, current.unwrap_or(0)));
+    let shown = |index: usize| cascade.map_or((0.0, 1.0), |at| at(index));
+    let lines = |distance: &dyn Fn(usize) -> usize| -> Vec<Element<'_, Message>> {
+        let lines = (0..lyrics.lines.len())
+            .map(|index| lyric_line(lyrics, index, distance(index), style, shown(index).1));
+        credit.into_iter().chain(lines).collect()
     };
-    column![
-        container(sung)
-            .height(Length::FillPortion(LINES_ABOVE))
-            .align_bottom(Length::FillPortion(LINES_ABOVE)),
-        now,
-        container(lines(ahead..lyrics.lines.len(), &distance).extend(credit.map(Into::into)))
-            .height(Length::FillPortion(LINES_BELOW))
-            .clip(true),
-    ]
-    .into()
+    if !lyrics.synced() {
+        // Plain text: every line readable, scrolled by hand.
+        return scrollable(Column::with_children(lines(&|_| 1)))
+            .direction(hidden)
+            .height(Length::Fill)
+            .into();
+    }
+    let distance = |index: usize| current.map_or(index + 1, |current| current.abs_diff(index));
+    let free = pane.extras.is_free(pane.video_id);
+    let list = Follow {
+        line: first + current.unwrap_or(0),
+        lines: lines(&distance),
+        drops: (0..first)
+            .map(|_| 0.0)
+            .chain((0..lyrics.lines.len()).map(|index| shown(index).0))
+            .collect(),
+        key: pane.video_id,
+        free,
+        on_scroll: Message::Lyrics(LyricsMessage::Free(pane.video_id.to_owned())),
+    };
+    if !free {
+        return list.into();
+    }
+    let back = button(
+        row![
+            ui::icon(crate::settings::icons::SYNC, 16.0),
+            text("Re-sync")
+                .size(14)
+                .font(theme::weight(Weight::Semibold)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 16])
+    .on_press(Message::Lyrics(LyricsMessage::Follow))
+    .style(|_, status| button::Style {
+        // Over the lines, so nothing shows through it.
+        background: Some(Background::Color(if status == button::Status::Hovered {
+            Color::from_rgb(0.36, 0.36, 0.38)
+        } else {
+            Color::from_rgb(0.26, 0.26, 0.28)
+        })),
+        border: Border::default().rounded(theme::PILL),
+        text_color: Color::WHITE,
+        ..button::Style::default()
+    });
+    let back = container(back)
+        .padding(16)
+        .center_x(Length::Fill)
+        .align_bottom(Length::Fill);
+    iced::widget::stack![Element::from(list), back].into()
+}
+
+/// Swift `LyricsView`'s karaoke cascade, `t` s after karaoke came on: how
+/// far below its place line `index` is and how visible. Lines from three
+/// above the sung one `active` drop in one after another, 0.08 s apart.
+// ponytail: Swift also wags each line ±3°; iced can't rotate text, so it only drops.
+fn cascade_at(t: f32, index: usize, active: usize) -> (f32, f32) {
+    let order = (index as f32 - active as f32 + 3.0).clamp(0.0, 9.0);
+    let t = t - order * 0.08;
+    let drop = 40.0 * (1.0 - crate::lyrics::spring(t, 0.55, 0.3));
+    (drop, (t / 0.2).clamp(0.0, 1.0))
+}
+
+fn aligned(alignment: LyricsAlignment) -> Alignment {
+    match alignment {
+        LyricsAlignment::Left => Alignment::Start,
+        LyricsAlignment::Center => Alignment::Center,
+        LyricsAlignment::Right => Alignment::End,
+    }
 }
 
 /// The settings a lyric line is drawn with.
@@ -470,6 +397,8 @@ struct LineStyle {
     intervals: bool,
     /// Playback position plus the lyrics offset.
     time: f64,
+    /// The current line's size.
+    size: f32,
 }
 
 /// One line, white at `distance` 0 and fading further away (Swift
@@ -481,19 +410,20 @@ fn lyric_line(
     index: usize,
     distance: usize,
     style: LineStyle,
+    shown: f32,
 ) -> Element<'_, Message> {
-    let (alpha, size) = match distance {
-        0 => (1.0, 34.0),
-        1 => (0.7, 33.0),
-        2 => (0.55, 32.0),
-        _ => (0.4, 32.0),
+    let (alpha, scale) = match distance {
+        0 => (1.0, 1.0),
+        1 => (0.7, 0.97),
+        2 => (0.55, 0.94),
+        _ => (0.4, 0.94),
     };
-    let white = |a: f32| Color { a, ..Color::WHITE };
-    let align = match style.alignment {
-        LyricsAlignment::Left => Alignment::Start,
-        LyricsAlignment::Center => Alignment::Center,
-        LyricsAlignment::Right => Alignment::End,
+    let size = style.size * scale;
+    let white = |a: f32| Color {
+        a: a * shown,
+        ..Color::WHITE
     };
+    let align = aligned(style.alignment);
     let line = &lyrics.lines[index];
     let words = line
         .words
@@ -565,11 +495,10 @@ fn lyric_line(
         );
     }
     let timed = line.start_time.is_some();
-    // Swift's context menu has one item, Copy Line; right-click copies at once.
-    let copy = Message::CopyLine(line.text.clone());
+    let menu = Message::Pages(collections::Msg::Line(Some(index), line.text.clone()));
     let line = button(body)
         .width(Length::Fill)
-        .padding([8, 12])
+        .padding([(style.size * 0.24).round(), 12.0])
         .on_press_maybe(line.start_time.map(Message::SeekTo))
         .style(move |_, status| button::Style {
             background: (timed && status == button::Status::Hovered)
@@ -577,7 +506,7 @@ fn lyric_line(
             border: Border::default().rounded(14),
             ..button::Style::default()
         });
-    mouse_area(line).on_right_press(copy).into()
+    mouse_area(line).on_right_press(menu).into()
 }
 
 /// Swift `KaraokeRenderer` fills a word left to right with a clip; a span
@@ -609,7 +538,7 @@ pub fn fill_pieces(word: &str, progress: f64) -> Vec<(&str, f32)> {
 
 fn note_text(label: &str) -> Element<'_, Message> {
     text(label)
-        .size(22)
+        .size(18)
         .font(theme::weight(Weight::Bold))
         .color(theme::secondary())
         .into()
@@ -625,34 +554,56 @@ fn note(content: Element<'_, Message>) -> Element<'_, Message> {
     .into()
 }
 
-/// The opened Up Next card: every song, the current one in the accent,
-/// reordered by their grips. `width` is the panel's.
+/// The handle a list row is dragged by. Dimmed while rows can't be moved.
+pub fn grip<'a>(press: Option<Message>) -> Element<'a, Message> {
+    let glyph = ui::icon(icons::GRIP, 16.0)
+        .opacity(if press.is_some() { 1.0 } else { 0.25_f32 })
+        .style(|_, _| iced::widget::svg::Style {
+            color: Some(theme::secondary()),
+        });
+    let mut area = mouse_area(container(glyph).center(GRIP_WIDTH).height(ui::TRACK_ROW));
+    if let Some(press) = press {
+        area = area
+            .on_press(press)
+            .interaction(iced::mouse::Interaction::Grab);
+    }
+    area.into()
+}
+
+/// A list row, marked while it is the one being dragged.
+pub fn lift<'a>(content: Element<'a, Message>, lifted: bool) -> Element<'a, Message> {
+    container(content)
+        .style(move |_| container::Style {
+            background: lifted.then_some(Background::Color(theme::pressed())),
+            border: Border::default().rounded(8),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// The Up Next card's body: the queue from its song `first` on, the current
+/// one in the accent, reordered by their grips. `width` is the list's.
 pub fn queue<'a>(
     covers: &'a Covers,
     state: &virtual_list::State,
     songs: &Arc<Vec<SongItem>>,
     current: usize,
+    first: usize,
     drag: Option<QueueDrag>,
     width: f32,
 ) -> Element<'a, Message> {
-    let header = panel_header(
-        "Up Next",
-        Some(match songs.len() {
-            1 => "1 song".to_owned(),
-            n => format!("{n} songs"),
-        }),
-        Message::ToggleQueue,
-    );
-    let text_width = width - QUEUE_CHROME;
+    let text_width = width - QUEUE_CHROME - tiles::SCROLLBAR;
     let list = {
         let songs = songs.clone();
         virtual_list::view(
             state,
             QUEUE_SCROLL,
-            songs.len(),
+            songs.len() - first,
             ui::TRACK_ROW,
-            Padding::from([0, 8]).bottom(8),
+            // The grips stay clear of the scrollbar.
+            Padding::ZERO.bottom(QUEUE_END).right(tiles::SCROLLBAR),
             move |row| {
+                let row = first + row;
                 let index = drag.map_or(row, |drag| drag.song_at(row));
                 let subtitle = ui::artists(&songs[index].artists);
                 let track = ui::track_row(
@@ -664,27 +615,11 @@ pub fn queue<'a>(
                     subtitle,
                     Some(text_width),
                 );
-                let grip = mouse_area(
-                    container(
-                        ui::icon(icons::GRIP, 16.0).style(|_, _| iced::widget::svg::Style {
-                            color: Some(theme::secondary()),
-                        }),
-                    )
-                    .center(GRIP_WIDTH)
-                    .height(ui::TRACK_ROW),
-                )
-                .on_press(Message::QueueDrag(index))
-                .interaction(iced::mouse::Interaction::Grab);
+                let grip = grip(Some(Message::QueueDrag(index)));
                 let lifted = drag.is_some_and(|drag| drag.from == index);
-                container(
-                    row![container(track).width(Length::Fill), grip].align_y(Alignment::Center),
-                )
-                .style(move |_| container::Style {
-                    background: lifted.then_some(Background::Color(theme::pressed())),
-                    border: Border::default().rounded(8),
-                    ..container::Style::default()
-                })
-                .into()
+                let content =
+                    row![container(track).width(Length::Fill), grip].align_y(Alignment::Center);
+                lift(content.into(), lifted)
             },
             Message::QueueScrolled,
         )
@@ -696,7 +631,7 @@ pub fn queue<'a>(
             .on_move(|point| Message::QueueDragMove(point.y))
             .interaction(iced::mouse::Interaction::Grabbing);
     }
-    column![header, list].into()
+    list.into()
 }
 
 mod icons {
@@ -706,9 +641,27 @@ mod icons {
 
 #[cfg(test)]
 mod tests {
-    use super::{QueueDrag, current_line, fill_pieces};
+    use super::{
+        Colors, FALLBACK_COLORS, Instant, QueueDrag, cascade_at, current_line, fill_pieces,
+    };
     use crate::services::Lyrics;
     use trop::audio::lyrics::lyrics_service::LyricLine;
+
+    #[test]
+    fn new_colours_blend_from_the_ones_on_screen() {
+        let (start, time) = (Instant::now(), Colors::TIME);
+        let [red, blue] = [[[1.0, 0.0, 0.0]; 2], [[0.0, 0.0, 1.0]; 2]];
+        let mut colors = Colors::default();
+        colors.go_at(red, start);
+        assert_eq!(colors.at(start), FALLBACK_COLORS);
+        assert_eq!(colors.at(start + time), red);
+        // Skipped halfway: it goes on from the colour on screen.
+        let half = start + time / 2;
+        let there = colors.at(half);
+        colors.go_at(blue, half);
+        assert_eq!(colors.at(half), there);
+        assert_eq!(colors.at(half + time), blue);
+    }
 
     /// The panel shows the line being sung, the first one before it starts.
     #[test]
@@ -729,6 +682,19 @@ mod tests {
         let plain = lyrics(vec![LyricLine::new("only", None)]);
         assert_eq!(current_line(&plain, 30.0), Some("only"));
         assert_eq!(current_line(&lyrics(Vec::new()), 0.0), None);
+    }
+
+    /// Karaoke's lines drop in from 40 px below, three above the sung one first.
+    #[test]
+    fn karaoke_lines_cascade_in_one_after_another() {
+        assert_eq!(cascade_at(0.0, 2, 5), (40.0, 0.0));
+        let (drop, alpha) = cascade_at(0.1, 2, 5);
+        assert!(drop < 40.0 && (alpha - 0.5).abs() < 1e-5);
+        // The sung line waits 0.24 s; lines far below wait no more than 0.72 s.
+        assert_eq!(cascade_at(0.2, 5, 5).1, 0.0);
+        assert_eq!(cascade_at(0.7, 40, 5).1, 0.0);
+        let (drop, alpha) = cascade_at(1.4, 40, 5);
+        assert!(drop.abs() < 1.0 && alpha == 1.0);
     }
 
     #[test]
@@ -760,13 +726,5 @@ mod tests {
         let song = queue.remove(1);
         queue.insert(3, song);
         assert_eq!(queue, order(1, 3), "matches Queue::move_song");
-    }
-
-    #[test]
-    fn the_cover_fades_over_its_last_38_percent() {
-        assert_eq!(super::cover_alpha(0.3), 1.0);
-        assert_eq!(super::cover_alpha(0.62), 1.0);
-        assert!((super::cover_alpha(0.81) - 0.5).abs() < 1e-6);
-        assert_eq!(super::cover_alpha(1.0), 0.0);
     }
 }

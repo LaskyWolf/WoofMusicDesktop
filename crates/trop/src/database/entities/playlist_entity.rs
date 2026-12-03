@@ -18,9 +18,10 @@ pub struct PlaylistEntity {
 }
 
 impl PlaylistEntity {
-    /// YouTube Music's built-in "Episodes for Later" list ("SE", or "VLSE" as a
-    /// browse id). Trop has no use for it, so no playlist list shows it.
-    pub const HIDDEN_IDS: [&'static str; 2] = ["SE", "VLSE"];
+    /// YouTube Music's built-in lists that no playlist list shows, also as
+    /// browse ids ("VL…"): "Episodes for Later" (SE), which Trop has no use
+    /// for, and "Liked Music" (LM), whose songs are in Liked Songs.
+    pub const HIDDEN_IDS: [&'static str; 4] = ["SE", "VLSE", "LM", "VLLM"];
 
     /// Merges fetched playlist metadata over the stored row, preserving the
     /// user's name/editability/bookmark/thumbnail. Used when materializing a

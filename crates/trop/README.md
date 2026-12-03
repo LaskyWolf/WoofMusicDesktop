@@ -23,8 +23,27 @@ Same rules as `crates/swiftytube/README.md`, plus:
 | `UIImage` drawn into a `CGContext` | 8-bit RGBA byte slices; the caller decodes and scales the image |
 | In-memory caches (`ArtistDetailCache`, `MoodDetailCache`) | `static Mutex<HashMap>` with `Instant` timestamps |
 | GRDB `DatabasePool` in `actor DatabaseService` | `Mutex<rusqlite::Connection>` (bundled SQLite, WAL); synchronous methods, callers run them off the UI thread |
-| `ActivityStore` seen ids in `UserDefaults` | `activity::activity_store::SeenIds`: a JSON array in `activity_defaults.json`, next to `sync_defaults.json` |
-| `ActivityNotifier` (iOS notifications, background refresh) | not ported: the app loads Activity at sign-in and the sidebar shows the unread count |
+| `ActivityStore` seen ids and played releases in `UserDefaults` | `activity::activity_store`: JSON arrays in `activity_defaults.json` and `activity_heard.json`, next to `sync_defaults.json` |
+| `ActivityNotifier` (iOS notifications, background refresh) | not ported: the app loads Notifications at sign-in and the bell shows the unread count |
+| `NWPathMonitor` in `Connectivity` | `Connectivity::has_route`, called every second: whether the system has a route to the internet. It sends nothing. Two failures in a row mean offline |
+| FFprobe and FFmpeg in `SongFiles` and `DownloadCovers` | a silent mpv opens each file, and reads its tags and its cover |
+| `SongFiles` moves picked files into the app | it copies them; the originals stay where they are |
+| Covers looked up by song id | `DownloadCovers::file_for` looks up the cover's address. A song from a file uses its own `local-` id as the address |
+| Untimed rounds for VoiceOver in `CrateDigRound` | not ported: the app has no screen reader support, so every round is timed |
+| `AVPlayer` in `MusicVideos` | `audio/music_video_picture.rs`: a second, silent mpv that draws each frame in memory. The HLS quality is picked from the playlist, and a jump aims ahead by the time earlier jumps took |
+| `MusicVideos` swaps back to the song's own sound when the video is hidden | hiding a video only removes the picture. The sound keeps playing, so the song doesn't start again |
+| `SyncState`, `SettingsSync` and `SyncAccount` (Keychain, `UserDefaults`) | `settings/settings_sync.rs` (which settings sync, and the merge), `settings/woof_cloud.rs` (code, encryption, requests that follow no redirects) and `crates/app/src/sync.rs` (when it runs). The code is in the system's password store, one per account |
+| `PlaySync` and `PlayWeek` | `settings/play_sync.rs`. Both apps run the cases of `play_sync_cases.json` |
+| `Devices/` (`DeviceConnection`, `DeviceMessage`, `Devices`) | `devices.rs` (messages and connection) and `crates/app/src/devices.rs` (what they do, and the bar) |
+| `Genius` lyrics with the page's header | `genius_provider.rs` leaves out the header, which Genius marks with `data-exclude-from-selection` |
+| `WelcomeView` shown once per install | shown once per computer: `welcome_done` next to the accounts' folders. The first sign-in takes over the guest's folder, with its sync code |
+| `persist` and `localInfo` in `PlaylistDetailView` | `detail/saved_playlist.rs`: the copy is used only when the request fails. `PlaylistHeaderCache` is not ported |
+| Quick Picks pages swiped with page dots | same 18 songs, 3 columns by 2 or 3 rows; arrows turn the pages |
+| `sideColumn` on Home in landscape | always shown. Recap is at the top of the main page, because it is wider than the column, and Keep Listening stays with it. Keep Listening spreads into a 3-column grid, not a sideways strip |
+| New releases in Explore's `sideColumn` | a shelf across the page. Its cards and Home's podcast dials take their colours from the covers |
+| Odesli settings for shared links | not ported: shared links are always YouTube Music's. The API key only opens links from other services |
+| Discord user status | not ported |
+| `NoRedirects` on play reports | not needed: reqwest removes `Cookie` and `Authorization` when a redirect goes to another host |
 | GRDB `DatabaseMigrator` | `database_service::migrate`: one transaction per migration, applied ids in `grdb_migrations` like GRDB |
 | GRDB `create(table:)` / `alter(table:)` | the SQL GRDB generates, same names, types and defaults |
 | `FetchableRecord & PersistableRecord` entities | `Record` trait (`TABLE`, `COLUMNS`, `PRIMARY_KEY`, `from_row`, `values`) in `database/mod.rs` |
@@ -33,7 +52,7 @@ Same rules as `crates/swiftytube/README.md`, plus:
 | Fallback temp file, then `:memory:` | `:memory:` only; `uses_temporary_storage()` reports it |
 | Swift `throws` from GRDB | `rusqlite::Error`; `update` of a missing row is `QueryReturnedNoRows` (GRDB `recordNotFound`) |
 | `TropLibraryStore` (`async throws` over GRDB) | `TropLibraryStore` over `Arc<DatabaseService>`, implementing SwiftyTube's synchronous `LibrarySyncStore` |
-| `LibraryPages` called inside `applyArtistSync` / `applyAlbumSync` / `applyPlaylistSync` | not called there: SwiftyTube's `LibrarySyncService` already fetches every page and fails the section on a failed page, so each list is complete; `LibraryPages` stays for other callers |
+| `LibraryPages` called inside `applyArtistSync` / `applyAlbumSync` / `applyPlaylistSync` | not called there: SwiftyTube's `LibrarySyncService` already fetches every page (its Rust port also finds the page token Swift misses) and fails the section on a failed page, so each list is complete; `LibraryPages` stays for other callers |
 | `SignedInnerTube.post("browse", ...)` in `LibraryPages` | `InnerTubeClient::browse` on the `&InnerTubeClient` passed in |
 | `enum SyncBridge` with static members on `InnerTubeClient.tropShared` | `SyncBridge` struct built with `SyncBridge::new(client, db, defaults_path)` |
 | `SyncBridge.running` (`Task` shared by callers) | a `tokio::sync::Mutex<()>`: a caller that finds it held waits for that sync and does not start another |
@@ -46,7 +65,7 @@ Same rules as `crates/swiftytube/README.md`, plus:
 | `SettingsStore` crossfade/AutoMix fields | `TransitionSettings` with the Swift defaults (both off, 6 s, effects 1.0) |
 | `FFmpegKit` decode in `Crossfade.decode` | `crossfade::ffmpeg_args` for an `ffmpeg` process, bytes through `samples_from_f32le` into `track_analyzer::analyze` |
 | `TrackAnalyzer.Result` | `TrackAnalysis` (`Result` would shadow Rust's) |
-| `Crossfade.history` (Diagnostics) and the plan summary line | not ported (no Diagnostics screen); `plan_ready` logs a short summary |
+| `Crossfade.history` (Diagnostics) | the last 5 transitions, without Swift's resolve and analysis times |
 | `UserDefaults` in `LastFMDefaults`, `ListenBrainzDefaults` | `LastFMSettings`, `ListenBrainzSettings`: serde structs with the Swift keys, each in its own JSON file next to `sync_defaults.json` (`default_path()`) |
 | `LASTFM_API_KEY` / `LASTFM_SECRET` from the environment or Info.plist | the environment at run time, else `option_env!` at build time |
 | Keychain `SecureStore` in `LastFMTokenStore`, `ListenBrainz`, `Odesli` | SwiftyTube's keyring `SecureStore`, same service and account names (first profile: unscoped) |
@@ -75,7 +94,9 @@ Same rules as `crates/swiftytube/README.md`, plus:
 
 ## Status
 
-Translated: `Networking/Models/` (`YTItem`, `HomePage`, `HomePageParser`), `Home/HomeViewModel` (data half), `Search/` (`SearchParser`, `SearchService` network half), `Explore/` (`ExploreViewModel` data half, `MoodCard` families), `Detail/` (`DetailModels`, album, artist, playlist and podcast parsers), `Utilities/UIImage+ColorExtraction`, `Database/` (migrations v1–v11, `DatabaseService`, entities), `Services/` (`TropLibraryStore`, `LibraryPages`, `SyncBridge`), `Audio/` (`TrackAnalyzer`, `MixPlanner`, the decision logic of `Crossfade`; the player wiring waits for R6), `Audio/Lyrics/Romanizer/` (`LyricsRomanizer` and all 11 script files), `Audio/Lyrics/` (`Providers/`, `LyricsService`, `LyricsManager`, the line lookup of `LyricsView`), `Utilities/String+App` (`decodingHTMLEntities`).
+Translated: `Networking/Models/` (`YTItem`, `HomePage`, `HomePageParser`), `Home/HomeViewModel` (data half), `Search/` (`SearchParser`, `SearchService` network half), `Explore/` (`ExploreViewModel` data half, `MoodCard` families), `Detail/` (`DetailModels`, album, artist, playlist and podcast parsers), `Utilities/UIImage+ColorExtraction`, `Database/` (migrations v1–v12, `DatabaseService`, entities), `Services/` (`TropLibraryStore`, `LibraryPages`, `SyncBridge`), `Audio/` (`TrackAnalyzer`, `MixPlanner`, the decision logic of `Crossfade`; the player wiring waits for R6), `Audio/Lyrics/Romanizer/` (`LyricsRomanizer` and all 11 script files), `Audio/Lyrics/` (`Providers/`, `LyricsService`, `LyricsManager`, the line lookup of `LyricsView`), `Utilities/String+App` (`decodingHTMLEntities`).
+
+The translation is at `TROP_COMMIT`, including settings sync (`Sync/`) and `WelcomeView`. iPhone-only changes are not ported: the in-app updater, haptics, app icons, Shortcuts, widgets and on-device lyrics translation. RecapService's 15-minute history cache is not ported either: it's for the widget.
 
 Not yet: personalization sections on Home, `SearchService.localSearch`, `MoodGenreIndex`, `PlaylistHeaderCache`, saving and downloads from detail pages (all R5), GRDB `ValueObservation` live queries and their publishers, the other `Services/` files, `SyncBridge.cancelRunning` and its `AccountState.isChangingSession` guard (no profile switching yet), `LikeStore` refresh after a sync, the lyrics views (`LyricsView`, `LyricsOptionsMenu`, `LyricShareCard`, `ShareCardStudio`, `KaraokeCountdown`) and lyrics translation.
 
@@ -86,7 +107,7 @@ Integrations translated: `LastFM/` (service, integration, defaults, token store,
 
 ## Tests
 
-`cargo test -p trop` runs offline against `crates/fixtures/trop/` and a mock session. Each test file mirrors a Dart file in `test/trop/` with the same cases. `database_test.rs` uses in-memory and temporary-file databases. `sync_services_test.rs` runs the library store on an in-memory database and the sync services on `crates/fixtures/sync/`. `scrobbling_test.rs` and `odesli_test.rs` run Last.fm, ListenBrainz and Odesli on `crates/fixtures/{last_fm,listen_brainz,odesli}/` with keyring-core's mock store. `lyrics_romanizer_test.rs` has no Swift or Dart counterpart: its expected outputs are traced from the Swift rules, and standard Hanyu Pinyin for Chinese. `lyrics_test.rs` ports `LyricsParsing.selfCheck` and runs each provider on `crates/fixtures/lyrics/` through a mock `Session`.
+`cargo test -p trop` runs offline against `crates/fixtures/trop/` and a mock session. Each test file mirrors a Dart file in `test/trop/` with the same cases. `database_test.rs` uses in-memory and temporary-file databases. `sync_services_test.rs` runs the library store on an in-memory database and the sync services on `crates/fixtures/sync/`. `scrobbling_test.rs` and `odesli_test.rs` run Last.fm, ListenBrainz and Odesli on `crates/fixtures/{last_fm,listen_brainz,odesli}/` with keyring-core's mock store. `lyrics_romanizer_test.rs` has no Swift or Dart counterpart: its expected outputs are traced from the Swift rules, and standard Hanyu Pinyin for Chinese. `lyrics_test.rs` ports `LyricsParsing.selfCheck` and runs each provider on `crates/fixtures/lyrics/` through a mock `Session`. `woof_cloud_test.rs` tests settings sync against small local servers. Its ignored end-to-end test needs Woof Cloud running on this computer; the comment above it has the commands.
 | `DownloadManager` (`@MainActor ObservableObject`, `@Published` state) | `DownloadManager` behind a `Mutex`; the app reads `downloads()` on a timer while a download runs |
 | `DownloadManager` ffmpeg download, AAC remux, Opus→AAC transcode, embedded cover | one `reqwest` GET per 10 MB `Range` piece; the stream is saved as sent (`.m4a` or `.webm`), mpv plays both |
 | `DownloadManager.reload` orphan adoption, Wi-Fi Only, batch progress | not ported; `tracks()` drops rows whose file is gone |

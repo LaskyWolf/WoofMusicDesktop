@@ -10,10 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+use swiftytube::networking::http_client::Session;
 use tokio::sync::Semaphore;
 
+use super::download_covers::{self, DownloadCovers, LocalSong};
+use super::song_files;
 use crate::database::database_service::DatabaseService;
 use crate::database::entities::downloaded_track_entity::DownloadedTrackEntity;
+use crate::database::entities::song_entity::SongEntity;
 use crate::networking::models::yt_item::SongItem;
 
 /// Real audio streams are well above this; error and HTML bodies are not.
@@ -50,6 +54,7 @@ pub struct Resolved {
 pub struct DownloadManager {
     db: Arc<DatabaseService>,
     dir: PathBuf,
+    pub covers: DownloadCovers,
     http: reqwest::Client,
     slots: Semaphore,
     inner: Mutex<Inner>,
@@ -135,8 +140,9 @@ impl DownloadManager {
     pub fn new(db: Arc<DatabaseService>, dir: PathBuf) -> Self {
         Self {
             db,
+            covers: DownloadCovers::new(&dir),
             dir,
-            http: reqwest::Client::new(),
+            http: Session::client(),
             slots: Semaphore::new(MAX_CONCURRENT_DOWNLOADS),
             inner: Mutex::default(),
         }
@@ -246,8 +252,16 @@ impl DownloadManager {
             .partition(|track| self.resolved_path(&track.local_path).is_some());
         for track in &missing {
             self.db.delete(track)?;
+            self.covers.remove(&track.id);
         }
+        self.covers.load(&kept);
         Ok(kept)
+    }
+
+    /// True while songs download or wait to.
+    pub fn is_downloading(&self) -> bool {
+        let running = |d: &ActiveDownload| matches!(d.state, DownloadState::Downloading(_));
+        self.inner().downloads.values().any(running)
     }
 
     /// Downloads running, queued or failed, furthest along first.
@@ -319,6 +333,9 @@ impl DownloadManager {
         F: Future<Output = Result<Resolved, String>>,
     {
         let video_id = song.video_id.clone();
+        if LocalSong::is_local(&video_id) {
+            return Ok(false);
+        }
         let token = {
             let mut inner = self.inner();
             if let Some(ActiveDownload {
@@ -519,8 +536,132 @@ impl DownloadManager {
             }
             self.db.delete(&track)?;
         }
+        self.covers.remove(video_id);
+        if LocalSong::is_local(video_id) {
+            self.forget_local_songs(video_id)?;
+        }
         Ok(())
     }
+
+    // MARK: - Songs from the user's files
+
+    /// Copies an audio file into Downloads as a song of its own. The user's
+    /// file stays where it is (Swift moves the copy iOS made). Blocks.
+    pub fn add(&self, file: &Path) -> Result<(), AddError> {
+        // Opening something else, like a pipe, could wait forever.
+        if !file.is_file() {
+            return Err(AddError::NotPlayable);
+        }
+        let details = song_files::details(file).ok_or(AddError::NotPlayable)?;
+        let id = format!("{}{:032X}", LocalSong::PREFIX, fastrand::u128(..));
+        let names = [details.artist.as_str(), details.title.as_str()];
+        let names = names.into_iter().filter(|name| !name.is_empty());
+        let stem = Self::sanitize_file_name(&names.collect::<Vec<_>>().join(" - "));
+        let extension = file.extension().unwrap_or_default().to_string_lossy();
+        let name = format!("{stem} [{id}].{}", extension.to_lowercase());
+
+        std::fs::create_dir_all(&self.dir)?;
+        let part = self.dir.join(format!(".{id}.part"));
+        let destination = self.dir.join(&name);
+        let added = || -> Result<(), AddError> {
+            std::fs::copy(file, &part)?;
+            std::fs::rename(&part, &destination)?;
+            let picture = song_files::picture(&destination, &self.dir.join(format!(".{id}.cover")));
+            let picture = picture.and_then(|png| image::load_from_memory(&png).ok());
+            let has_cover = picture.is_some_and(|picture| {
+                self.covers
+                    .save(&id, &picture.into_rgba8())
+                    .inspect_err(|error| log::error!("Could not save a file's cover: {error}"))
+                    .is_ok()
+            });
+            // The id finds the saved cover (see `DownloadCovers`).
+            let thumbnail_url = has_cover.then(|| id.clone());
+            let now = SystemTime::now();
+            // Saved first, so playlists, likes and history know its details.
+            self.db.insert_or_replace(&SongEntity {
+                id: id.clone(),
+                title: details.title.clone(),
+                artist_name: Some(details.artist.clone()).filter(|artist| !artist.is_empty()),
+                album_name: details.album.clone(),
+                duration: details.duration,
+                thumbnail_url: thumbnail_url.clone(),
+                liked: false,
+                total_play_time: 0,
+                in_library: None,
+                library_add_token: String::new(),
+                library_remove_token: String::new(),
+                is_episode: false,
+                is_uploaded: false,
+                is_video: false,
+                create_date: now,
+                modify_date: now,
+                is_unavailable: false,
+            })?;
+            self.db.insert_or_replace(&DownloadedTrackEntity {
+                id: id.clone(),
+                title: details.title.clone(),
+                artist: details.artist.clone(),
+                duration: details.duration,
+                thumbnail_url,
+                local_path: name.clone(),
+                downloaded_at: now,
+            })?;
+            Ok(())
+        };
+        added().inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&destination);
+            self.covers.remove(&id);
+        })
+    }
+
+    /// A deleted song from the user's files can't be downloaded again, so
+    /// playlists, likes and My Top 100 drop it. `ids` is a SQL LIKE pattern.
+    fn forget_local_songs(&self, ids: &str) -> rusqlite::Result<()> {
+        self.db.write(|conn| {
+            conn.execute("DELETE FROM playlist_song_map WHERE song_id LIKE ?", [ids])?;
+            conn.execute(
+                "UPDATE song SET liked = 0, total_play_time = 0 WHERE id LIKE ?",
+                [ids],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Saves the covers that downloads don't have yet (Swift
+    /// `DownloadCovers.load`).
+    pub async fn fill_covers(&self) {
+        let _one = self.covers.filling.lock().await;
+        let Ok(tracks) = self.tracks() else {
+            return;
+        };
+        for track in self.covers.missing(tracks) {
+            let Some(picture) = download_covers::remote_image(&self.http, &track).await else {
+                self.covers.not_found(&track.id);
+                continue;
+            };
+            if let Err(error) = self.covers.save(&track.id, &picture) {
+                log::error!("Could not save a cover: {error}");
+                return;
+            }
+            // Deleted while its cover was loading.
+            if self.local_path(&track.id).is_none() {
+                self.covers.remove(&track.id);
+            }
+        }
+        // The new covers are used from now on.
+        let _ = self.tracks();
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AddError {
+    #[error("mpv can't play this file")]
+    NotPlayable,
+    #[error(transparent)]
+    File(#[from] std::io::Error),
+    #[error(transparent)]
+    Database(#[from] rusqlite::Error),
 }
 
 impl DownloadManager {
@@ -540,7 +681,8 @@ impl DownloadManager {
             }
             self.db.delete(&track)?;
         }
-        Ok(())
+        self.covers.remove_all();
+        self.forget_local_songs(&format!("{}%", LocalSong::PREFIX))
     }
 
     /// Swift `totalStorageBytes`: the size of the saved files. Blocks on the database.

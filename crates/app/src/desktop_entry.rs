@@ -54,6 +54,54 @@ pub fn ensure(accent: iced::Color) {
     }
 }
 
+/// Volume mixers such as KDE's show the app's sound with its icon. Pulse
+/// (and PipeWire, when mpv falls back to it) adds these properties to every
+/// stream the app opens; mpv would name the icon after the stream instead. Call it first in `main`, before any thread.
+pub fn name_the_sound() {
+    if std::env::var_os("PULSE_PROP").is_some() {
+        return;
+    }
+    let name = format!("{}.desktop", crate::APP_ID);
+    let system = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
+    // The user's own entry first: it's the one the taskbar uses too.
+    let dirs = dirs::data_dir()
+        .into_iter()
+        .chain(system.split(':').map(PathBuf::from));
+    let icon = dirs
+        .filter_map(|dir| std::fs::read_to_string(dir.join("applications").join(&name)).ok())
+        .find_map(|entry| icon_in(&entry))
+        .unwrap_or_else(|| "woofmusic".to_owned());
+    let props = format!(
+        "{{ application.id = \"{}\" application.icon-name = \"{icon}\" }}",
+        crate::APP_ID
+    );
+    let pulse = format!(
+        "application.id={} application.icon_name={icon}",
+        crate::APP_ID
+    );
+    // SAFETY: `main` calls this before it starts any other thread.
+    unsafe {
+        std::env::set_var("PIPEWIRE_PROPS", props);
+        std::env::set_var("PULSE_PROP", pulse);
+    }
+}
+
+/// The icon an entry names, if it is a plain icon name.
+fn icon_in(entry: &str) -> Option<String> {
+    let icon = entry
+        .lines()
+        .find_map(|line| line.strip_prefix("Icon="))?
+        .trim();
+    let plain = !icon.is_empty()
+        && icon
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    plain.then(|| icon.to_owned())
+}
+
 /// A package's entry in a system data folder; ours in the user's is rewritten.
 fn installed(name: &str, own: &Path) -> bool {
     let dirs = std::env::var("XDG_DATA_DIRS")
@@ -99,5 +147,9 @@ mod tests {
         let entry = entry(Path::new("/opt/woof music/woofmusic"), "woofmusic-45bfb3");
         assert!(entry.contains("\nExec=\"/opt/woof music/woofmusic\" %u\n"));
         assert!(entry.contains("\nIcon=woofmusic-45bfb3\n"));
+        assert_eq!(icon_in(&entry).as_deref(), Some("woofmusic-45bfb3"));
+        // Nothing that could break the PipeWire properties gets through.
+        assert_eq!(icon_in("Icon=a\" b"), None);
+        assert_eq!(icon_in("Name=WoofMusic"), None);
     }
 }

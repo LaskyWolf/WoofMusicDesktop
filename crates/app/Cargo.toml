@@ -25,7 +25,10 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 discord-rich-presence = "1.1.0"
 dirs = "7"
 jiff = "0.2.46"
+resvg = { version = "0.45", default-features = false }
 qrcode = { version = "0.14", default-features = false }
+arboard = { version = "3.7.0", default-features = false, features = ["image-data", "wayland-data-control"] }
+interprocess = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
@@ -33,6 +36,9 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1"
+
 [target."cfg(windows)".dependencies]
 window-vibrancy = "0.8.1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

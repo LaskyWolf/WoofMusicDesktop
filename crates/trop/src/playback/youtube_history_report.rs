@@ -12,11 +12,17 @@
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use reqwest::Url;
-use serde_json::Value;
-use swiftytube::networking::inner_tube_client::{InnerTubeClient, PlayerArgs};
-use swiftytube::streaming::player_request_options::PlayerRequestOptions;
+use serde_json::{Map, Value, json};
+use swiftytube::networking::inner_tube_client::InnerTubeClient;
+use swiftytube::networking::retry_policy::RetryPolicy;
+
+use crate::utilities::connectivity::Connectivity;
+
+/// How YouTube took the last report, for Diagnostics.
+static LAST: Mutex<Option<(SystemTime, Result<(), String>)>> = Mutex::new(None);
 
 pub struct YouTubeHistoryReport {
     video_id: String,
@@ -53,49 +59,103 @@ impl YouTubeHistoryReport {
         &self.video_id
     }
 
-    /// Opens the play, then reports the first `seconds`. Silent when signed out or offline.
+    /// How YouTube took the last report, and when. `None` before the first.
+    pub fn last() -> Option<(SystemTime, Result<(), String>)> {
+        LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The play is already in the local history, so a failure is only logged
+    /// and shown in Diagnostics.
+    fn note(result: Result<(), String>) {
+        if let Err(problem) = &result
+            && !Connectivity::is_offline()
+        {
+            log::warn!("YouTube Music's history didn't get a play: {problem}");
+        }
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((SystemTime::now(), result));
+    }
+
+    /// Opens the play, then reports the first `seconds`. Silent when signed
+    /// out. `false` when YouTube no longer takes the session as signed in:
+    /// the play would reach nobody's history.
     pub async fn start(
         &self,
         client: &InnerTubeClient,
         signature_timestamp: Option<i64>,
         seconds: f64,
-    ) {
+    ) -> bool {
         let auth = client.current_auth();
         if auth.sapisid.is_none() || auth.cookies.is_empty() {
-            return;
+            return true;
         }
-        let args = PlayerArgs {
-            video_id: self.video_id.clone(),
-            options: PlayerRequestOptions {
-                signature_timestamp,
-                po_token: None,
-            },
-            ..PlayerArgs::default()
+        // As Swift sends it. YouTube refuses some requests that name the
+        // account, so without an answer it's asked again without the name.
+        let mut tracking = Err(String::new());
+        for account in auth.account_id().map(Some).into_iter().chain([None]) {
+            tracking = match self.player(client, signature_timestamp, account).await {
+                Ok(answer) if is_signed_out(&answer) => {
+                    Self::note(Err("YouTube answered as if signed out".into()));
+                    return false;
+                }
+                Ok(mut answer) => match answer.remove("playbackTracking") {
+                    Some(tracking) => Ok(tracking),
+                    None => Err(format!(
+                        "no tracking addresses ({})",
+                        answer["playabilityStatus"]["status"]
+                    )),
+                },
+                Err(problem) => Err(problem),
+            };
+            if tracking.is_ok() {
+                break;
+            }
+        }
+        let address = |key: &str| match &tracking {
+            Ok(tracking) => tracking[key]["baseUrl"].as_str(),
+            Err(_) => None,
         };
-        let Ok(json) = client.player(args).await else {
-            log::debug!(
-                "No tracking addresses for {}: offline or refused",
-                self.video_id
-            );
-            return;
-        };
-        let address = |key: &str| {
-            json.get("playbackTracking")
-                .and_then(|tracking| tracking.get(key))
-                .and_then(|address| address.get("baseUrl"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        self.lock().watchtime_url = address("videostatsWatchtimeUrl");
-        let Some(playback) = address("videostatsPlaybackUrl") else {
-            return;
-        };
-        if let Some(url) = self.address(&playback, &[("cmt", text(0.0))]) {
-            Self::send(client, url).await;
+        self.lock().watchtime_url = address("videostatsWatchtimeUrl").map(str::to_owned);
+        let playback = address("videostatsPlaybackUrl")
+            .and_then(|playback| self.address(playback, &[("cmt", text(0.0))]));
+        match (playback, &tracking) {
+            (Some(url), _) => Self::send(client, url).await,
+            (None, Err(problem)) => Self::note(Err(problem.clone())),
+            (None, Ok(_)) => Self::note(Err("no usable tracking address".into())),
         }
         if let Some(url) = self.watch(seconds, true) {
             Self::send(client, url).await;
         }
+        true
+    }
+
+    /// Swift `SignedInnerTube.post("player", …)`.
+    async fn player(
+        &self,
+        client: &InnerTubeClient,
+        signature_timestamp: Option<i64>,
+        account: Option<&str>,
+    ) -> Result<Map<String, Value>, String> {
+        let mut body = client.body(None, None);
+        if let Some(account) = account {
+            body["context"]["user"]["onBehalfOfUser"] = account.into();
+        }
+        body.insert("videoId".into(), self.video_id.as_str().into());
+        body.insert("contentCheckOk".into(), true.into());
+        body.insert("racyCheckOk".into(), true.into());
+        if let Some(timestamp) = signature_timestamp {
+            let playback = json!({
+                "signatureTimestamp": timestamp,
+                "html5Preference": "HTML5_PREF_WANTS",
+            });
+            body.insert(
+                "playbackContext".into(),
+                json!({"contentPlaybackContext": playback}),
+            );
+        }
+        client
+            .post("player", body, None, RetryPolicy::INNER_TUBE)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// The report of the stretch since the last one, once it is long enough
@@ -121,12 +181,10 @@ impl YouTubeHistoryReport {
         )
     }
 
-    /// Opens a report address as the signed-in user. A failure is only logged:
-    /// the play is already in the local history.
+    /// Opens a report address as the signed-in user.
     pub async fn send(client: &InnerTubeClient, url: String) {
-        if let Err(error) = client.register_playback(&url, None, None).await {
-            log::info!("YouTube history report failed: {error}");
-        }
+        let sent = client.register_playback(&url, None, None).await;
+        Self::note(sent.map_err(|error| error.to_string()));
     }
 
     /// `address` with `values`, the viewing and the page added. Only YouTube's
@@ -158,12 +216,31 @@ impl YouTubeHistoryReport {
     }
 }
 
+/// Each answer says whether YouTube took the request as signed in.
+fn is_signed_out(answer: &Map<String, Value>) -> bool {
+    let services = answer
+        .get("responseContext")
+        .and_then(|context| context["serviceTrackingParams"].as_array());
+    services
+        .into_iter()
+        .flatten()
+        .filter_map(|service| service["params"].as_array())
+        .flatten()
+        .any(|param| param["key"] == "logged_in" && param["value"] == "0")
+}
+
 fn text(seconds: f64) -> String {
     format!("{seconds:.3}")
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use swiftytube::auth::auth_state::AuthState;
+    use swiftytube::core::swiftytube_config::SwiftyTubeConfig;
+    use swiftytube::networking::http_client::{HttpResponse, Session};
+
     use super::*;
 
     fn query(url: &str) -> Vec<(String, String)> {
@@ -218,5 +295,63 @@ mod tests {
         assert!(report.address("http://s.youtube.com/api", &[]).is_none());
         assert!(report.address("https://notyoutube.com/api", &[]).is_none());
         assert!(report.address("https://youtube.com/api", &[]).is_some());
+    }
+
+    /// YouTube refuses the named account, so it's asked again without it. The
+    /// report then goes to the play's own address, signed in.
+    #[tokio::test]
+    async fn a_play_is_opened_and_reported_as_the_account() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let client = |logged_in: &'static str| {
+            let asked = asked.clone();
+            let mut auth = AuthState::guest();
+            auth.cookies.insert("SID".into(), "pup".into());
+            auth.sapisid = Some("sapisid".into());
+            auth.data_sync_id = Some("pup||".into());
+            let session = Session::mock(move |request| {
+                let body = request.body().and_then(|body| body.as_bytes());
+                let body: Value =
+                    body.map_or(Value::Null, |body| serde_json::from_slice(body).unwrap());
+                let refused = body["context"]["user"]["onBehalfOfUser"] == "pup";
+                let answer = json!({
+                    "responseContext": {"serviceTrackingParams": [
+                        {"service": "GFEEDBACK", "params": [{"key": "logged_in", "value": logged_in}]},
+                    ]},
+                    "playbackTracking": {
+                        "videostatsPlaybackUrl": {"baseUrl": "https://s.youtube.com/api/stats/playback?docid=v&ver=1"},
+                        "videostatsWatchtimeUrl": {"baseUrl": "https://s.youtube.com/api/stats/watchtime?docid=v"},
+                    },
+                });
+                asked.lock().unwrap().push((request, body));
+                HttpResponse {
+                    status: if refused { 400 } else { 200 },
+                    data: answer.to_string().into_bytes(),
+                    ..HttpResponse::default()
+                }
+            });
+            InnerTubeClient::with_session(SwiftyTubeConfig::music(), auth, session)
+        };
+        let report = YouTubeHistoryReport::new("v");
+        assert!(report.start(&client("1"), Some(20779), 31.0).await);
+        let sent = std::mem::take(&mut *asked.lock().unwrap());
+        assert_eq!(sent.len(), 4);
+        let context = &sent[1].1["playbackContext"]["contentPlaybackContext"];
+        assert_eq!(context["signatureTimestamp"], 20779);
+        for ((request, _), path) in sent[2..].iter().zip(["playback", "watchtime"]) {
+            assert!(request.url().path().ends_with(path));
+            assert_eq!(
+                query(request.url().as_str())
+                    .iter()
+                    .filter(|(k, _)| k == "ver")
+                    .count(),
+                1
+            );
+            assert!(request.headers().contains_key("Authorization"));
+            assert!(!request.headers().contains_key("X-Goog-AuthUser"));
+        }
+        assert!(matches!(YouTubeHistoryReport::last(), Some((_, Ok(())))));
+
+        assert!(!report.start(&client("0"), None, 31.0).await);
+        assert_eq!(asked.lock().unwrap().len(), 2, "nothing is reported");
     }
 }

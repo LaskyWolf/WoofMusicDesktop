@@ -6,16 +6,18 @@ use trop::audio::sleep_timer::SleepTimer;
 #[test]
 fn speed_resets_for_songs_and_remembers_podcasts() {
     let mut speed = PlaybackSpeed::default();
-    assert_eq!(speed.select("song", false), 1.0);
+    let show = |id: &str| Some(id.to_owned());
+    assert_eq!(speed.select("song", None), 1.0);
     assert_eq!(speed.set(1.26), Some(1.25));
     assert_eq!(speed.set(1.25), None);
-    assert_eq!(speed.select("song", false), 1.25, "reloading keeps it");
-    assert_eq!(speed.select("other", false), 1.0);
+    assert_eq!(speed.select("song", None), 1.25, "reloading keeps it");
+    assert_eq!(speed.select("other", None), 1.0);
 
-    assert_eq!(speed.select("episode", true), 1.0);
+    assert_eq!(speed.select("episode", show("a")), 1.0);
     assert_eq!(speed.set(9.0), Some(3.0));
-    assert_eq!(speed.select("song", false), 1.0);
-    assert_eq!(speed.select("next episode", true), 3.0);
+    assert_eq!(speed.select("song", None), 1.0);
+    assert_eq!(speed.select("next episode", show("a")), 3.0);
+    assert_eq!(speed.select("another show's", show("b")), 1.0);
 
     assert_eq!(PlaybackSpeed::label(1.0), "1×");
     assert_eq!(PlaybackSpeed::label(1.25), "1.25×");
@@ -25,7 +27,7 @@ fn speed_resets_for_songs_and_remembers_podcasts() {
 #[test]
 fn speed_stays_in_range_for_bad_values() {
     let mut speed = PlaybackSpeed::default();
-    speed.select("song", false);
+    speed.select("song", None);
     assert_eq!(speed.set(f64::NAN), None);
     assert_eq!(speed.rate, 1.0);
     assert_eq!(speed.set(-4.0), Some(0.5));
@@ -33,8 +35,8 @@ fn speed_stays_in_range_for_bad_values() {
     // A hand-edited settings file must not start an episode at 0x or 99x.
     for bad in [0.0, 99.0, f64::NAN] {
         let mut speed = PlaybackSpeed::default();
-        speed.podcast_rate = bad;
-        let rate = speed.select("episode", true);
+        speed.show_rates.insert("a".to_owned(), bad);
+        let rate = speed.select("episode", Some("a".to_owned()));
         assert!((0.5..=3.0).contains(&rate), "{bad} gave {rate}");
     }
 }
@@ -46,6 +48,8 @@ fn sleep_timer_counts_down_once() {
     timer.start(15, now);
     assert!(timer.is_active());
     assert_eq!(timer.summary(now).as_deref(), Some("15 min left"));
+    let later = now + Duration::from_secs(65);
+    assert_eq!(timer.clock(later).as_deref(), Some("13:55"));
     assert!(!timer.due(now + Duration::from_secs(14 * 60)));
     assert!(timer.due(now + Duration::from_secs(15 * 60)));
     assert!(!timer.is_active());

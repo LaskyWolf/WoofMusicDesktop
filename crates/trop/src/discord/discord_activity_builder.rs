@@ -3,6 +3,7 @@
 // come in one `DiscordSettings`.
 
 use crate::networking::models::yt_item::SongItem;
+use crate::services::download_covers::LocalSong;
 
 use super::discord_activity::DiscordActivity;
 use super::discord_defaults::{DiscordDefaults, DiscordSettings};
@@ -77,6 +78,11 @@ impl DiscordActivityBuilder {
             )
         };
 
+        // A song from the user's files has no page to open and no public cover.
+        let is_local = LocalSong::is_local(&song.video_id);
+        let opens = |button: &(String, String)| !is_local || !button.1.contains(&song.video_id);
+        let (button1, button2) = (button1.filter(opens), button2.filter(opens));
+
         let name = match settings.activity_name.as_str() {
             "" => artist_name.to_owned(),
             name if settings.advanced_mode => render(name),
@@ -98,7 +104,7 @@ impl DiscordActivityBuilder {
             details: Some(details),
             start_timestamp,
             end_timestamp,
-            large_image: song.thumbnail_url.clone(),
+            large_image: song.thumbnail_url.clone().filter(|_| !is_local),
             large_text: album_name.map(str::to_owned),
             small_image: artist_thumbnail.map(str::to_owned),
             small_text: Some(artist_name.to_owned()),

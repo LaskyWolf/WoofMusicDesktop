@@ -40,5 +40,12 @@ Source: "woofmusic.ico"; DestDir: "{app}"
 Name: "{autoprograms}\WoofMusic"; Filename: "{app}\woofmusic.exe"; IconFilename: "{app}\woofmusic.ico"
 Name: "{autodesktop}\WoofMusic"; Filename: "{app}\woofmusic.exe"; IconFilename: "{app}\woofmusic.ico"; Tasks: desktopicon
 
+; woofmusic:// links, for the users the app is installed for.
+[Registry]
+Root: HKA; Subkey: "Software\Classes\woofmusic"; ValueType: string; ValueName: ""; ValueData: "URL:WoofMusic"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\woofmusic"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\woofmusic\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\woofmusic.ico"
+Root: HKA; Subkey: "Software\Classes\woofmusic\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\woofmusic.exe"" ""%1"""
+
 [Run]
 Filename: "{app}\woofmusic.exe"; Description: "{cm:LaunchProgram,WoofMusic}"; Flags: nowait postinstall skipifsilent

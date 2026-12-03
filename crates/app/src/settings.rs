@@ -1,29 +1,33 @@
 //! The Settings page, one tab per Swift settings screen: Appearance, Player,
-//! Content, Lyrics (`LyricsSettingsView`, `LyricsProviderOrderView`),
-//! Integrations (`IntegrationsSettingsView`: Discord, Last.fm, ListenBrainz,
-//! Odesli) and Diagnostics (`DiagnosticsView`); plus the player bar's "Copy song link".
+//! Content, Lyrics (`LyricsSettingsView`, `LyricsProviderOrderView`), Sync
+//! (`crate::sync`), Integrations (`IntegrationsSettingsView`: Discord,
+//! Last.fm, ListenBrainz, Odesli) and Diagnostics (`DiagnosticsView`); plus
+//! "Copy song link".
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::font::Weight;
 use iced::widget::{
     Space, button, column, container, pick_list, row, slider, text, text_input, toggler,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task};
+use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::audio::crossfade::TransitionSettings;
 use trop::audio::lyrics::lyrics_manager::LyricsProviderRegistry;
-use trop::discord::discord_defaults::DiscordSettings;
-use trop::discord::discord_template_renderer::DiscordTemplateRenderer;
+use trop::discord::discord_activity_builder::DiscordActivityBuilder;
+use trop::discord::discord_defaults::{DiscordDefaults, DiscordSettings};
+use trop::discord::discord_presence::ActivityType;
 use trop::last_fm::last_fm_defaults::LastFMSettings;
-use trop::odesli::odesli_defaults::OdesliDefaults;
+use trop::networking::models::yt_item::SongItem;
+use trop::playback::youtube_history_report::YouTubeHistoryReport;
 use trop::settings::settings_store::{
-    AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LyricsAlignment, PlayerBackgroundStyle, PlayerStyle,
-    QuickPicksSize, SettingsStore, ThemeMode,
+    AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LibraryLayout, LyricsAlignment,
+    PlayerBackgroundStyle, PlayerStyle, QuickPicksSize, SettingsStore, ThemeMode,
 };
 
 use crate::integrations::{self, Action, Status};
 use crate::services::Services;
+use crate::transitions::Transitions;
 use crate::{Route, Session, theme, ui};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,17 +38,19 @@ pub enum Tab {
     Content,
     Lyrics,
     Downloads,
+    Sync,
     Integrations,
     Diagnostics,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 7] = [
+    const ALL: [(Tab, &'static str); 8] = [
         (Tab::Appearance, "Appearance"),
         (Tab::Player, "Player"),
         (Tab::Content, "Content"),
         (Tab::Lyrics, "Lyrics"),
         (Tab::Downloads, "Downloads"),
+        (Tab::Sync, "Settings Sync"),
         (Tab::Integrations, "Integrations"),
         (Tab::Diagnostics, "Diagnostics"),
     ];
@@ -66,9 +72,6 @@ impl Tab {
     }
 }
 
-/// The account photo's size at the top of Settings (Swift `AccountAvatar(size: 48)`).
-pub const FACE: f32 = 48.0;
-
 /// Who is signed in, as the badge shows it.
 #[derive(Clone, Copy)]
 pub struct Account<'a> {
@@ -79,140 +82,11 @@ pub struct Account<'a> {
     pub signed_in: bool,
 }
 
-/// Swift `SettingsView`: the account, opening the profile, then the
-/// categories in Swift's sections. Diagnostics, behind a long press in
-/// Swift, is a row of its own here.
-/// The account card takes the height the list leaves on a tall window.
-pub fn home(account: Account<'_>) -> Element<'_, crate::Message> {
-    iced::widget::responsive(move |area| {
-        let padding = ui::CONTENT_PADDING;
-        let room = area.height - padding.top - padding.bottom;
-        let page = container(list(account).max_width(720).height(Length::Fill))
-            .center_x(Length::Fill)
-            .height(Length::Fill);
-        ui::scroll_page(vec![crate::at_least::at_least(room, page)])
-    })
-    .into()
-}
-
-fn list(account: Account<'_>) -> iced::widget::Column<'_, crate::Message> {
-    let row = |icon, tab: Tab| {
-        nav_row(
-            icon,
-            tab.label(),
-            crate::Message::Navigate(Route::SettingsTab(tab)),
-        )
-    };
-    let list = [
-        ("", vec![account_row(account)]),
-        ("Appearance", vec![row(icons::PALETTE, Tab::Appearance)]),
-        (
-            "Playback & Offline",
-            vec![
-                row(icons::PLAY_CIRCLE, Tab::Player),
-                row(crate::song_menu::icons::DOWNLOAD, Tab::Downloads),
-            ],
-        ),
-        (
-            "Content",
-            vec![
-                row(icons::GLOBE, Tab::Content),
-                row(crate::song_menu::icons::QUOTE, Tab::Lyrics),
-            ],
-        ),
-        ("Integrations", vec![row(icons::PUZZLE, Tab::Integrations)]),
-        ("", vec![row(icons::PULSE, Tab::Diagnostics)]),
-    ]
-    .into_iter()
-    .map(|(header, rows)| {
-        // An iOS grouped list's header: small and grey, over the rows' text.
-        let header = (!header.is_empty()).then(|| {
-            container(text(header).size(13).color(theme::secondary()))
-                .padding(Padding::ZERO.left(18).bottom(8))
-        });
-        column![].push(header).push(group(rows))
-    });
-    // The account's section first: it fills.
-    iced::widget::Column::with_children(list.enumerate().map(|(index, section)| {
-        if index == 0 {
-            section.height(Length::Fill).into()
-        } else {
-            section.into()
-        }
-    }))
-    .spacing(24)
-}
-
-/// The photo, the name and what the account is: opens the profile.
-fn account_row(account: Account<'_>) -> Element<'_, crate::Message> {
-    const TALL: f32 = 200.0;
-    const BIG_FACE: f32 = 96.0;
-    let face = move |size: f32| -> Element<'_, crate::Message> {
-        match account.photo {
-            Some(url) => ui::cover(account.covers, Some(url), size, size / 2.0),
-            None => container(ui::icon(crate::shell::icons::PERSON, size / 2.0))
-                .center(size)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(theme::pressed())),
-                    border: Border::default().rounded(size / 2.0),
-                    ..container::Style::default()
-                })
-                .into(),
-        }
-    };
-    let (name, what) = if account.signed_in {
-        (account.name, "YouTube Music")
-    } else {
-        ("Not Signed In", "Sign in to sync your library")
-    };
-    // The same row at any height, on the left; given `TALL` px or more, the
-    // photo and the words grow with it.
-    let card = iced::widget::responsive(move |size| -> Element<'_, crate::Message> {
-        // Measured first with no height to give (`at_least`): the small row.
-        let tall = size.height.is_finite() && size.height >= TALL;
-        let (photo, title, subtitle) = if tall {
-            (BIG_FACE, 22.0, 15.0)
-        } else {
-            (FACE, 17.0, 14.0)
-        };
-        let words = column![
-            text(name)
-                .size(title)
-                .font(theme::weight(if tall {
-                    Weight::Bold
-                } else {
-                    Weight::Semibold
-                }))
-                .wrapping(text::Wrapping::None),
-            text(what)
-                .size(subtitle)
-                .color(theme::secondary())
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(if tall { 4 } else { 2 })
-        .width(Length::Fill);
-        container(
-            row![face(photo), words, chevron()]
-                .spacing(if tall { 20 } else { 14 })
-                .padding([10, 18])
-                .align_y(Alignment::Center),
-        )
-        .center_y(Length::Fill)
-        .into()
-    });
-    button(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(0)
-        .on_press(crate::Message::Navigate(Route::Profile))
-        .style(|_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(GROUP_RADIUS),
-            text_color: theme::text(),
-            ..button::Style::default()
-        })
-        .into()
+/// The last row of the profile.
+pub fn diagnostics_row<'a>() -> Element<'a, crate::Message> {
+    let tab = Tab::Diagnostics;
+    let open = crate::Message::Navigate(Route::SettingsTab(tab));
+    nav_row(icons::PULSE, tab.label(), open)
 }
 
 /// A category: its glyph in the accent, its name and a chevron
@@ -224,7 +98,7 @@ fn nav_row<'a>(
 ) -> Element<'a, crate::Message> {
     let content = row![
         ui::icon(icon, 20.0).style(|_, _| iced::widget::svg::Style {
-            color: Some(theme::accent()),
+            color: Some(theme::accent_text()),
         }),
         text(label)
             .size(15)
@@ -238,7 +112,7 @@ fn nav_row<'a>(
     row_button(content, message)
 }
 
-fn chevron<'a>() -> Element<'a, crate::Message> {
+pub(crate) fn chevron<'a>() -> Element<'a, crate::Message> {
     ui::icon(crate::song_menu::icons::FORWARD, 14.0)
         .style(|_, _| iced::widget::svg::Style {
             color: Some(theme::secondary()),
@@ -266,13 +140,15 @@ fn row_button<'a>(
 }
 
 /// Glyphs drawn for Settings, after SF Symbols' shapes.
-mod icons {
+pub(crate) mod icons {
     /// `paintpalette`.
     pub const PALETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M12 3.5c-4.9 0-8.5 3.6-8.5 8.2 0 4.3 3.4 7.8 7.9 7.8 1.4 0 2.1-.8 2.1-1.8 0-1.3-1.1-1.7-1.1-2.9 0-1 .8-1.6 1.8-1.6h2.2c2.4 0 4.1-1.6 4.1-4C20.5 6.3 16.8 3.5 12 3.5z"/><g fill="#fff"><circle cx="7.6" cy="11.5" r="1.4"/><circle cx="10" cy="7.6" r="1.4"/><circle cx="14.6" cy="7.6" r="1.4"/></g></svg>"##;
     /// `play.circle`.
     pub const PLAY_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#fff" stroke-width="2"/><path fill="#fff" d="M10 8.4v7.2a.6.6 0 0 0 .9.5l5.7-3.6a.6.6 0 0 0 0-1l-5.7-3.6a.6.6 0 0 0-.9.5z"/></svg>"##;
     /// `globe`.
     pub const GLOBE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.6" ry="8.5"/><path d="M3.5 12h17M5 7.5h14M5 16.5h14"/></g></svg>"##;
+    /// `arrow.triangle.2.circlepath`.
+    pub const SYNC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10.5a7.7 7.7 0 0 1 13.6-3.2L20 9.5M19.5 13.5a7.7 7.7 0 0 1-13.6 3.2L4 14.5"/><path d="M20 4.8v4.7h-4.7M4 19.2v-4.7h4.7"/></g></svg>"##;
     /// `puzzlepiece.extension`.
     pub const PUZZLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M5 8h3.2a2.3 2.3 0 1 1 4.6 0H16v3.2a2.3 2.3 0 1 1 0 4.6V19H12.8a2.3 2.3 0 1 0-4.6 0H5v-3.2a2.3 2.3 0 1 0 0-4.6z"/></svg>"##;
     /// `waveform.path.ecg`.
@@ -285,6 +161,8 @@ pub struct State {
     tab: Tab,
     /// Diagnostics' Copy Report was pressed: its button shows a check.
     report_copied: bool,
+    /// What Check Account found; `Some(None)` while it asks.
+    account_check: Option<Option<String>>,
     /// `None` until the integrations thread first answers.
     status: Option<Status>,
     /// Why the status could not load, or the last toggle did not save.
@@ -297,8 +175,6 @@ pub struct State {
     odesli_key: String,
     odesli_connecting: bool,
     odesli_error: Option<String>,
-    /// The song whose link was copied: its button shows a check.
-    copied: Option<String>,
     /// Warnings and errors of the log, read when Diagnostics opens.
     problems: Vec<String>,
 
@@ -313,9 +189,11 @@ pub enum Message {
     /// A setting changed: saved, and handed to the services that read it.
     Change(SettingsStore),
     CopyReport(String),
+    CheckAccount,
+    AccountChecked(Result<String, String>),
     Load,
     Loaded(Result<Status, String>),
-    /// A switch: `SetDiscord`, `SetScrobbling` or `SetShareLinks`.
+    /// A switch: `SetDiscord` or `SetScrobbling`.
     Set(Action),
     /// Last.fm and Discord options: shown at once, saved by the integrations thread.
     LastFmOptions(Box<LastFMSettings>),
@@ -335,8 +213,6 @@ pub enum Message {
     OdesliConnect,
     OdesliDone(Result<Status, String>),
     OdesliDisconnect,
-    /// Copies the song.link page of this video.
-    CopyLink(String),
 }
 
 /// Reads the integrations' status, at start and when Settings opens.
@@ -380,20 +256,59 @@ impl std::fmt::Display for Country {
     }
 }
 
-/// The newest save asked for. Saves run on a thread pool and may finish out of
-/// order; one that is no longer the newest is skipped, so the last change wins.
-static LATEST_SAVE: AtomicU64 = AtomicU64::new(0);
+/// Runs `save` off the UI thread, in the order this was called: the last
+/// change wins, and sync's state is never on disk before the settings it
+/// describes. Out of order, the next launch would take the older settings for
+/// new changes and send them to the other devices.
+pub(crate) fn save_in_order<T: Send + 'static>(
+    save: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = Option<T>> + Send {
+    static SAVES: SaveQueue = SaveQueue::new();
+    SAVES.add(save)
+}
 
-fn save_latest(
-    prefs: &SettingsStore,
-    path: &std::path::Path,
-    ticket: u64,
-    latest: &AtomicU64,
-) -> std::io::Result<()> {
-    if latest.load(Ordering::SeqCst) != ticket {
-        return Ok(());
+struct SaveQueue {
+    waiting: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+    saving: Mutex<()>,
+}
+
+impl SaveQueue {
+    const fn new() -> Self {
+        Self {
+            waiting: Mutex::new(VecDeque::new()),
+            saving: Mutex::new(()),
+        }
     }
-    prefs.save(path)
+
+    fn waiting(&self) -> MutexGuard<'_, VecDeque<Box<dyn FnOnce() + Send>>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add<T: Send + 'static>(
+        &'static self,
+        save: impl FnOnce() -> T + Send + 'static,
+    ) -> impl Future<Output = Option<T>> + Send {
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.waiting().push_back(Box::new(move || {
+            let _ = done.send(save());
+        }));
+        async move {
+            // Each call runs every save waiting, so one whose task was dropped
+            // holds nothing up.
+            let _ = tokio::task::spawn_blocking(|| {
+                let _turn = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    // Not locked during the save: the UI thread adds to it.
+                    let Some(save) = self.waiting().pop_front() else {
+                        break;
+                    };
+                    save();
+                }
+            })
+            .await;
+            result.await.ok()
+        }
+    }
 }
 
 /// The settings file, `None` when there is no data folder.
@@ -411,6 +326,7 @@ impl State {
             prefs,
             tab: Tab::default(),
             report_copied: false,
+            account_check: None,
             status: None,
             error: None,
             last_fm_waiting: false,
@@ -421,18 +337,23 @@ impl State {
             odesli_key: String::new(),
             odesli_connecting: false,
             odesli_error: None,
-            copied: None,
             problems: Vec::new(),
 
             download_stats: None,
         }
     }
 
-    /// The sidebar page the app opens on (Swift `defaultTab`).
+    /// The app opens with the Search panel (Swift `defaultTab`).
+    pub fn starts_on_search(&self) -> bool {
+        self.prefs.default_tab == 3
+    }
+
+    /// The page the app opens on (Swift `defaultTab`). On Search, its panel
+    /// opens over Home.
     pub fn start_route(&self) -> Route {
         match self.prefs.default_tab {
+            1 => Route::Library,
             2 => Route::Explore,
-            3 => Route::Search,
             _ => Route::Home,
         }
     }
@@ -447,23 +368,30 @@ impl State {
         let home_changed = prefs.hide_explicit != self.prefs.hide_explicit
             || prefs.show_quick_picks != self.prefs.show_quick_picks
             || prefs.content_country != self.prefs.content_country;
+        let country_changed = prefs.content_country != self.prefs.content_country;
         self.prefs = prefs.clone();
         services.apply_settings(&prefs);
-        let ticket = LATEST_SAVE.fetch_add(1, Ordering::SeqCst) + 1;
         let save = match prefs_path() {
-            Some(path) => Task::future(tokio::task::spawn_blocking(move || {
-                if let Err(error) = save_latest(&prefs, &path, ticket, &LATEST_SAVE) {
+            Some(path) => Task::future(save_in_order(move || {
+                if let Err(error) = prefs.save(&path) {
                     eprintln!("Settings were not saved: {error}");
                 }
             }))
             .discard(),
             None => Task::none(),
         };
-        if home_changed {
-            Task::batch([save, crate::load_home(services)])
+        let home = if home_changed {
+            crate::load_home(services)
         } else {
-            save
-        }
+            Task::none()
+        };
+        let explore = if country_changed {
+            let load = services.clone().load_explore();
+            Task::perform(load, crate::Message::ExploreLoaded)
+        } else {
+            Task::none()
+        };
+        Task::batch([save, home, explore])
     }
 
     pub fn stats(&self, services: &Arc<Services>) -> Task<crate::Message> {
@@ -474,12 +402,43 @@ impl State {
 
     pub fn update(&mut self, message: Message, services: &Arc<Services>) -> Task<crate::Message> {
         match message {
+            message @ (Message::Tab(..)
+            | Message::DownloadStats(..)
+            | Message::Change(..)
+            | Message::CopyReport(..)
+            | Message::CheckAccount
+            | Message::AccountChecked(..)
+            | Message::Load
+            | Message::Loaded(..)) => self.update_tab(message, services),
+            message @ (Message::Set(..)
+            | Message::LastFmOptions(..)
+            | Message::DiscordOptions(..)
+            | Message::ClearProblems
+            | Message::ShowLog
+            | Message::Saved(..)) => self.update_set(message),
+            message @ (Message::LastFmConnect
+            | Message::LastFmDone(..)
+            | Message::LastFmDisconnect
+            | Message::TokenInput(..)
+            | Message::ListenBrainzConnect
+            | Message::ListenBrainzDone(..)
+            | Message::ListenBrainzDisconnect
+            | Message::OdesliKeyInput(..)) => self.update_last_fm_connect(message),
+            message @ (Message::OdesliConnect
+            | Message::OdesliDone(..)
+            | Message::OdesliDisconnect) => self.update_odesli_connect(message),
+        }
+    }
+
+    fn update_tab(&mut self, message: Message, services: &Arc<Services>) -> Task<crate::Message> {
+        match message {
             Message::Tab(tab) => {
                 self.tab = tab;
                 if tab == Tab::Diagnostics {
                     self.problems = crate::problems::recent();
                 }
                 self.report_copied = false;
+                self.account_check = None;
                 if tab == Tab::Downloads {
                     return self.stats(services);
                 }
@@ -494,6 +453,22 @@ impl State {
                 self.report_copied = true;
                 iced::clipboard::write(report)
             }
+            Message::CheckAccount => {
+                self.account_check = Some(None);
+                Task::perform(services.clone().account_name(), |result| {
+                    crate::Message::Settings(Message::AccountChecked(result))
+                })
+            }
+            Message::AccountChecked(result) => {
+                self.account_check = Some(Some(match result {
+                    Ok(name) if name.is_empty() || name == "Guest" => {
+                        "Guest menu (session not recognised)".to_owned()
+                    }
+                    Ok(name) => format!("OK, {name}"),
+                    Err(error) => format!("Failed: {error}"),
+                }));
+                Task::none()
+            }
             Message::Load => Task::batch([load(), self.stats(services)]),
             Message::Loaded(result) => {
                 match result {
@@ -505,13 +480,18 @@ impl State {
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_set(&mut self, message: Message) -> Task<crate::Message> {
+        match message {
             Message::Set(action) => {
                 // The switch moves at once; the answer confirms it.
                 if let Some(status) = &mut self.status {
                     match action {
                         Action::SetDiscord(on) => status.discord = on,
                         Action::SetScrobbling(on) => status.scrobbling = on,
-                        Action::SetShareLinks(on) => status.share_links = on,
                         _ => {}
                     }
                 }
@@ -560,6 +540,12 @@ impl State {
                 // Puts the switches back where the saved settings are.
                 load()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_last_fm_connect(&mut self, message: Message) -> Task<crate::Message> {
+        match message {
             Message::LastFmConnect => {
                 if self.last_fm_waiting {
                     return Task::none();
@@ -609,6 +595,12 @@ impl State {
                 self.odesli_key = key;
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_odesli_connect(&mut self, message: Message) -> Task<crate::Message> {
+        match message {
             Message::OdesliConnect => {
                 let key = self.odesli_key.trim().to_owned();
                 if key.is_empty() || self.odesli_connecting {
@@ -630,30 +622,22 @@ impl State {
                 Task::none()
             }
             Message::OdesliDisconnect => ask(Action::OdesliDisconnect, Message::Loaded),
-            Message::CopyLink(video_id) => {
-                let url = OdesliDefaults::song_page_url(&video_id);
-                self.copied = Some(video_id);
-                iced::clipboard::write(url)
-            }
+            _ => unreachable!("`update` sends only these here"),
         }
     }
 
-    /// `transitions` is `None` without libmpv: no transitions group then.
-    pub fn view<'a>(
-        &'a self,
-        transitions: Option<&'a TransitionSettings>,
-        skip_non_music: bool,
-        services: &Services,
-        session: &Session,
-    ) -> Element<'a, crate::Message> {
+    pub fn view<'a>(&'a self, app: &'a crate::App) -> Element<'a, crate::Message> {
+        // `None` without libmpv: no transitions group then.
+        let transitions = app.transitions.as_ref().map(|it| &it.settings);
         let body = match self.tab {
             Tab::Appearance => self.appearance(),
-            Tab::Player => self.player(transitions, skip_non_music),
+            Tab::Player => self.player(transitions, app.defaults.skip_non_music),
             Tab::Content => self.content(),
             Tab::Lyrics => self.lyrics(),
             Tab::Downloads => self.downloads(),
-            Tab::Integrations => self.integrations(),
-            Tab::Diagnostics => self.diagnostics(services, session),
+            Tab::Sync => app.sync.view(),
+            Tab::Integrations => self.integrations(app.player.song()),
+            Tab::Diagnostics => self.diagnostics(app),
         };
         let page = column![body].max_width(720);
         ui::scroll_page(vec![container(page).center_x(Length::Fill).into()])
@@ -726,7 +710,11 @@ impl State {
             ),
             (
                 "Accent Color",
-                "Applies to buttons, highlights and the app icon; to the background too when the account has no photo.",
+                if cfg!(target_os = "linux") {
+                    "Applies to buttons, highlights and the app icon."
+                } else {
+                    "Applies to buttons and highlights."
+                },
                 group(vec![accents.into()]),
             ),
             (
@@ -756,6 +744,20 @@ impl State {
                 ]),
             ),
             (
+                "Library",
+                "",
+                group(vec![plain(
+                    "Library Layout",
+                    segmented(LibraryLayout::ALL.map(|layout| {
+                        (
+                            layout.display_name(),
+                            prefs.library_layout == layout,
+                            self.set(|p| p.library_layout = layout),
+                        )
+                    })),
+                )]),
+            ),
+            (
                 "Lyrics",
                 "",
                 group(vec![plain(
@@ -775,20 +777,15 @@ impl State {
                 group(vec![setting(
                     "Start Page",
                     caption("The page WoofMusic opens on."),
-                    // Library lives in the sidebar: it is no page to open on.
-                    Some(segmented(
-                        DEFAULT_TABS
-                            .iter()
-                            .enumerate()
-                            .filter(|(index, _)| *index != 1)
-                            .map(|(index, label)| {
-                                (
-                                    *label,
-                                    prefs.default_tab == index,
-                                    self.set(|p| p.default_tab = index),
-                                )
-                            }),
-                    )),
+                    Some(segmented(DEFAULT_TABS.iter().enumerate().map(
+                        |(index, label)| {
+                            (
+                                *label,
+                                prefs.default_tab == index,
+                                self.set(|p| p.default_tab = index),
+                            )
+                        },
+                    ))),
                 )]),
             ),
         ])
@@ -866,6 +863,14 @@ impl State {
                 play_pause,
             ),
         ];
+        list.push((
+            "Music Videos",
+            "Music videos play as songs and show their picture as a cover. Off: Video in the player shows the video.",
+            group(vec![plain(
+                "Never Show Videos",
+                self.toggle(self.prefs.hide_videos, |p, on| p.hide_videos = on),
+            )]),
+        ));
         if let Some(transitions) = transitions {
             list.push((
                 "Transitions",
@@ -1072,7 +1077,7 @@ impl State {
         )])
     }
 
-    fn integrations(&self) -> Element<'_, crate::Message> {
+    fn integrations<'a>(&'a self, song: Option<&SongItem>) -> Element<'a, crate::Message> {
         let Some(status) = &self.status else {
             return ui::status(
                 self.error.as_deref(),
@@ -1086,12 +1091,10 @@ impl State {
                 self.discord(status),
                 self.last_fm(status),
                 self.listen_brainz(status),
-                odesli(status),
                 self.odesli_key(status),
-                listen_together(),
             ]),
             Space::new().height(32),
-            self.discord_options(status),
+            self.discord_options(status, song),
         ];
         if status.last_fm_user.is_some() {
             page = page
@@ -1107,8 +1110,15 @@ impl State {
     /// Swift `DiagnosticsView` without the iPhone parts (signing, widgets):
     /// the build, the system, the account and the settings file, and a
     /// button that copies them for a bug report.
-    fn diagnostics(&self, services: &Services, session: &Session) -> Element<'_, crate::Message> {
-        let report = diagnostics(&self.prefs, services, session);
+    fn diagnostics<'a>(&'a self, app: &crate::App) -> Element<'a, crate::Message> {
+        let mut report = diagnostics(&self.prefs, &app.services, &app.session);
+        report.push(("AutoMix", transitions(app)));
+        if let Some(check) = &self.account_check
+            && let Some((_, rows)) = report.iter_mut().find(|(title, _)| *title == "Account")
+        {
+            let check = check.clone().unwrap_or_else(|| "Checking…".to_owned());
+            rows.push(("Account Check", check));
+        }
         let mut text_report = Vec::new();
         let mut list = Vec::new();
         for (title, rows) in report {
@@ -1122,7 +1132,10 @@ impl State {
                             .size(14)
                             .font(theme::weight(Weight::Medium))
                             .width(Length::Fixed(180.0)),
-                        text(value).size(14).color(theme::secondary()),
+                        text(value)
+                            .size(14)
+                            .color(theme::secondary())
+                            .width(Length::Fill),
                     ]
                     .spacing(16)
                     .padding([12, 18])
@@ -1131,6 +1144,13 @@ impl State {
             }
             list.push((title, "", group(cells)));
         }
+        text_report.push("## Recent Problems".to_owned());
+        text_report.extend(self.problems.iter().cloned());
+        let checking = matches!(self.account_check, Some(None));
+        let check = quiet_button(
+            "Check Account",
+            (!checking).then_some(Message::CheckAccount),
+        );
         let copy = ui::accent_button(
             if self.report_copied {
                 "Copied"
@@ -1142,7 +1162,31 @@ impl State {
                 text_report.join("\n"),
             ))),
         );
-        let problems: Element<'_, crate::Message> = if self.problems.is_empty() {
+        let problems = self.problems_list();
+        let actions = row![
+            quiet_button("Clear", Some(Message::ClearProblems)),
+            quiet_button("Show Log File", Some(Message::ShowLog)),
+        ]
+        .spacing(8);
+        column![
+            caption("Paste the report into a bug report so the problem can be found."),
+            Space::new().height(12),
+            row![copy, check].spacing(8).align_y(Alignment::Center),
+            Space::new().height(28),
+            sections(list),
+            Space::new().height(32),
+            ui::section_title("Recent Problems"),
+            Space::new().height(12),
+            problems,
+            Space::new().height(12),
+            actions,
+        ]
+        .into()
+    }
+
+    /// The lines logged as problems since the app started, newest last.
+    fn problems_list<'a>(&'a self) -> Element<'a, crate::Message> {
+        if self.problems.is_empty() {
             group(vec![plain("No problems logged", Space::new().into())])
         } else {
             group(
@@ -1161,26 +1205,7 @@ impl State {
                     })
                     .collect(),
             )
-        };
-        let actions = row![
-            quiet_button("Clear", Some(Message::ClearProblems)),
-            quiet_button("Show Log File", Some(Message::ShowLog)),
-        ]
-        .spacing(8);
-        column![
-            caption("Paste the report into a bug report so the problem can be found."),
-            Space::new().height(12),
-            copy,
-            Space::new().height(28),
-            sections(list),
-            Space::new().height(32),
-            ui::section_title("Recent Problems"),
-            Space::new().height(12),
-            problems,
-            Space::new().height(12),
-            actions,
-        ]
-        .into()
+        }
     }
 
     /// Swift `LastFMSettingsView`'s Options and Scrobble Configuration.
@@ -1244,7 +1269,11 @@ impl State {
 
     /// Swift `DiscordSettingsView`'s Options, Presence, Buttons and Preview.
     /// Every keystroke saves; the Discord worker re-sends the activity.
-    fn discord_options<'a>(&self, status: &Status) -> Element<'a, crate::Message> {
+    fn discord_options<'a>(
+        &self,
+        status: &Status,
+        song: Option<&SongItem>,
+    ) -> Element<'a, crate::Message> {
         let options = status.discord_options.clone();
         let flag = |on: bool, change: fn(&mut DiscordSettings, bool)| {
             let options = options.clone();
@@ -1273,11 +1302,14 @@ impl State {
             flag(options.advanced_mode, |o, on| o.advanced_mode = on),
         )];
         if !options.advanced_mode {
-            return sections(vec![(
-                "Discord Options",
-                "Advanced Mode lets you change the activity, its text and its buttons.",
-                group(rows),
-            )]);
+            return sections(vec![
+                (
+                    "Discord Options",
+                    "Advanced Mode lets you change the activity, its text and its buttons.",
+                    group(rows),
+                ),
+                ("Preview", "", discord_preview(&options, song)),
+            ]);
         }
         let kinds = [
             ("Playing", "0"),
@@ -1350,7 +1382,7 @@ impl State {
                 group(rows),
             ),
             ("Buttons", "", group(buttons)),
-            ("Preview", "", discord_preview(&options)),
+            ("Preview", "", discord_preview(&options, song)),
         ])
     }
 
@@ -1434,7 +1466,7 @@ impl State {
         let mut field = text_input("User token", &self.token)
             .secure(true)
             .size(14)
-            .padding([9, 14])
+            .padding([8, 14])
             .style(ui::field_style);
         if !connecting {
             field = field
@@ -1479,7 +1511,7 @@ impl State {
         let mut field = text_input("API key", &self.odesli_key)
             .secure(true)
             .size(14)
-            .padding([9, 14])
+            .padding([8, 14])
             .style(ui::field_style);
         if !connecting {
             field = field
@@ -1529,60 +1561,61 @@ fn slider_row<'a>(
     .into()
 }
 
-/// Swift `RichPresencePreview`: the activity as Discord shows it, for a sample song.
-fn discord_preview<'a>(options: &DiscordSettings) -> Element<'a, crate::Message> {
-    let render = |template: &str| {
-        DiscordTemplateRenderer::render(
-            template,
-            "Blinding Lights",
-            "The Weeknd",
-            Some("After Hours"),
-            "4NJhFmfw43Q",
-        )
+/// Swift `RichPresencePreview`: what Discord would show for the song playing,
+/// or for a sample one.
+fn discord_preview<'a>(
+    options: &DiscordSettings,
+    song: Option<&SongItem>,
+) -> Element<'a, crate::Message> {
+    let sample = SongItem {
+        video_id: "xxxx".to_owned(),
+        title: "Song Title".to_owned(),
+        album: Some("Album".to_owned()),
+        ..SongItem::default()
     };
-    let verb = match options.activity_type.as_str() {
-        "0" => "Playing",
-        "3" => "Watching",
-        "5" => "Competing in",
+    let (song, artist) = match song {
+        Some(song) => (song, ui::artists(&song.artists)),
+        None => (&sample, "Artist Name".to_owned()),
+    };
+    let artist = match artist.as_str() {
+        "" => DiscordDefaults::UNKNOWN_ARTIST,
+        name => name,
+    };
+    let album = song.album.as_deref();
+    let shown = DiscordActivityBuilder::build(song, artist, album, None, 0, None, options);
+    let verb = match shown.activity_type {
+        ActivityType::Playing => "Playing",
+        ActivityType::Watching => "Watching",
+        ActivityType::Competing => "Competing in",
         _ => "Listening to",
     };
-    let name = if options.activity_name.is_empty() {
-        "The Weeknd".to_owned()
-    } else {
-        options.activity_name.clone()
-    };
     let mut card = column![
-        text(format!("{verb} {name}"))
+        text(format!("{verb} {}", shown.name.unwrap_or_default()))
             .size(12)
             .color(theme::secondary()),
-        text(render(&options.details_template))
+        text(shown.details.unwrap_or_default())
             .size(15)
             .font(theme::weight(Weight::Medium)),
-        text(render(&options.state_template))
-            .size(13)
-            .color(theme::secondary()),
+        text(shown.state).size(13).color(theme::secondary()),
     ]
     .spacing(4);
-    let labels = [
-        (options.button1_enabled, &options.button1_label),
-        (options.button2_enabled, &options.button2_label),
-    ];
-    let mut buttons = row![].spacing(8);
-    for (on, label) in labels {
-        if on {
-            buttons = buttons.push(
-                container(text(label.clone()).size(13))
-                    .padding([6, 14])
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(theme::hover())),
-                        border: Border::default().rounded(8),
-                        ..container::Style::default()
-                    }),
-            );
-        }
-    }
-    if options.button1_enabled || options.button2_enabled {
-        card = card.push(Space::new().height(6)).push(buttons);
+    let labels: Vec<_> = (shown.button1_label.into_iter())
+        .chain(shown.button2_label)
+        .collect();
+    if !labels.is_empty() {
+        let buttons = labels.into_iter().map(|label| {
+            container(text(label).size(13))
+                .padding([6, 14])
+                .style(|_| container::Style {
+                    background: Some(Background::Color(theme::hover())),
+                    border: Border::default().rounded(8),
+                    ..container::Style::default()
+                })
+                .into()
+        });
+        card = card
+            .push(Space::new().height(6))
+            .push(row(buttons).spacing(8));
     }
     container(card)
         .padding(18)
@@ -1593,27 +1626,6 @@ fn discord_preview<'a>(options: &DiscordSettings) -> Element<'a, crate::Message>
             ..container::Style::default()
         })
         .into()
-}
-
-fn odesli<'a>(status: &Status) -> Element<'a, crate::Message> {
-    setting(
-        "Odesli song links",
-        caption(
-            "Adds Copy song link to the player bar. The song.link page lists the song on every service.",
-        ),
-        Some(switch(status.share_links, Action::SetShareLinks)),
-    )
-}
-
-fn listen_together<'a>() -> Element<'a, crate::Message> {
-    setting(
-        "Listen Together",
-        caption("Hear the same song at the same moment as friends, on WoofMusic or Metrolist."),
-        Some(ui::pill_button(
-            "Open",
-            crate::Message::Together(crate::together::Msg::Open),
-        )),
-    )
 }
 
 /// Swift `PlayerSettingsView`'s transitions: AutoMix, Smart Crossfade and its length.
@@ -1635,7 +1647,7 @@ fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
             ),
             Some(toggle(
                 settings.auto_mix_enabled,
-                set(|s, on| s.auto_mix_enabled = on),
+                set(TransitionSettings::set_auto_mix),
             )),
         ),
         setting(
@@ -1643,7 +1655,7 @@ fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
             caption("Fades into the next song where the current one winds down."),
             Some(toggle(
                 settings.crossfade_enabled,
-                set(|s, on| s.crossfade_enabled = on),
+                set(TransitionSettings::set_crossfade),
             )),
         ),
     ];
@@ -1709,7 +1721,7 @@ fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
 
 /// Rows on one rounded surface, a hairline between each.
 /// A group's corners; a row's wash rounds the same.
-const GROUP_RADIUS: f32 = 16.0;
+pub(crate) const GROUP_RADIUS: f32 = 16.0;
 
 pub(crate) fn group(rows: Vec<Element<'_, crate::Message>>) -> Element<'_, crate::Message> {
     let mut list = column![];
@@ -1763,8 +1775,11 @@ pub(crate) fn caption<'a>(line: impl text::IntoFragment<'a>) -> Element<'a, crat
     text(line).size(13).color(theme::secondary()).into()
 }
 
-fn error_text<'a>(error: &'a str) -> Element<'a, crate::Message> {
-    text(error).size(13).color(theme::CLOSE).into()
+pub(crate) fn error_text<'a>(error: impl text::IntoFragment<'a>) -> Element<'a, crate::Message> {
+    text(error)
+        .size(13)
+        .color(theme::readable(theme::CLOSE))
+        .into()
 }
 
 fn switch<'a>(on: bool, action: fn(bool) -> Action) -> Element<'a, crate::Message> {
@@ -1780,36 +1795,42 @@ pub(crate) fn toggle<'a>(
     toggler(on)
         .on_toggle(message)
         .size(22)
-        .style(|theme, status| {
-            let on = matches!(
-                status,
-                toggler::Status::Active { is_toggled: true }
-                    | toggler::Status::Hovered { is_toggled: true }
-            );
-            toggler::Style {
-                background: Background::Color(if on {
-                    theme::accent()
-                } else {
-                    theme::pressed()
-                }),
-                foreground: Background::Color(if on {
-                    theme::background()
-                } else {
-                    theme::text()
-                }),
-                background_border_width: 0.0,
-                foreground_border_width: 0.0,
-                ..toggler::default(theme, status)
-            }
-        })
+        .style(toggle_style)
         .into()
 }
 
-/// The light pill of `ui::pill_button`, dimmed while it does nothing.
+/// A switch with the white knob of iOS.
+pub(crate) fn toggle_style(theme: &iced::Theme, status: toggler::Status) -> toggler::Style {
+    let on = matches!(
+        status,
+        toggler::Status::Active { is_toggled: true }
+            | toggler::Status::Hovered { is_toggled: true }
+    );
+    toggler::Style {
+        background: Background::Color(if on {
+            theme::accent()
+        } else {
+            theme::pressed()
+        }),
+        foreground: Background::Color(Color::WHITE),
+        background_border_width: 0.0,
+        foreground_border_width: 0.0,
+        ..toggler::default(theme, status)
+    }
+}
+
 fn quiet_button<'a>(label: &'a str, message: Option<Message>) -> Element<'a, crate::Message> {
+    pill(label, message.map(crate::Message::Settings))
+}
+
+/// The light pill of `ui::pill_button`, dimmed while it does nothing.
+pub(crate) fn pill<'a>(
+    label: &'a str,
+    message: Option<crate::Message>,
+) -> Element<'a, crate::Message> {
     button(text(label).size(14).font(theme::weight(Weight::Medium)))
         .padding([8, 16])
-        .on_press_maybe(message.map(crate::Message::Settings))
+        .on_press_maybe(message)
         .style(|_, status| button::Style {
             background: Some(Background::Color(match status {
                 button::Status::Hovered => theme::pressed(),
@@ -1849,7 +1870,7 @@ fn plain<'a>(
 }
 
 /// Titled groups, each with an optional line under its title.
-fn sections<'a>(
+pub(crate) fn sections<'a>(
     list: Vec<(&'a str, &'a str, Element<'a, crate::Message>)>,
 ) -> Element<'a, crate::Message> {
     let mut page = column![];
@@ -1965,6 +1986,22 @@ pub(crate) fn menu_style(_: &iced::Theme) -> iced::overlay::menu::Style {
 }
 
 /// The Diagnostics groups: title, then label and value rows.
+/// The last AutoMix transitions: what was planned and how each ended.
+fn transitions(app: &crate::App) -> Vec<(&'static str, String)> {
+    let history = app.transitions.as_ref().map(Transitions::history);
+    match history.filter(|history| !history.is_empty()) {
+        None => vec![("Transitions", "No transitions yet".to_owned())],
+        Some(history) => history
+            .into_iter()
+            .map(|it| {
+                let outcome = it.outcome.as_deref().unwrap_or("running");
+                let at = crate::dock::played_at(it.at, false);
+                ("Transition", format!("{at} · {}\n{outcome}", it.plan))
+            })
+            .collect(),
+    }
+}
+
 fn diagnostics(
     prefs: &SettingsStore,
     services: &Services,
@@ -2034,6 +2071,19 @@ fn diagnostics(
                 ("Signed In", signed_in.to_owned()),
                 ("Name", name),
                 ("Play History", on_off(prefs.track_play_history)),
+                (
+                    "YouTube History",
+                    match YouTubeHistoryReport::last() {
+                        None => "No play sent yet".to_owned(),
+                        Some((at, result)) => {
+                            let at = crate::dock::played_at(at, false);
+                            match result {
+                                Ok(()) => format!("{at} · Sent"),
+                                Err(problem) => format!("{at} · Not sent: {problem}"),
+                            }
+                        }
+                    },
+                ),
             ],
         ),
         (
@@ -2062,21 +2112,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_slow_older_save_does_not_overwrite_a_newer_one() {
-        let dir = std::env::temp_dir().join(format!("woof-settings-order-{}", std::process::id()));
-        let path = dir.join("settings_defaults.json");
-        let latest = AtomicU64::new(2);
-        let old = SettingsStore {
-            accent_name: "old".into(),
-            ..SettingsStore::default()
-        };
-        let new = SettingsStore {
-            accent_name: "new".into(),
-            ..SettingsStore::default()
-        };
-        save_latest(&new, &path, 2, &latest).unwrap();
-        save_latest(&old, &path, 1, &latest).unwrap();
-        assert_eq!(SettingsStore::load(&path).accent_name, "new");
-        let _ = std::fs::remove_dir_all(dir);
+    fn saves_run_in_the_order_they_were_asked_for() {
+        // Its own queue: the app's may hold another test's saves of the real files.
+        static SAVES: SaveQueue = SaveQueue::new();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let saves: Vec<_> = (0..8)
+            .map(|n| {
+                let done = done.clone();
+                SAVES.add(move || {
+                    // The older a save, the slower.
+                    std::thread::sleep(std::time::Duration::from_millis(16 - 2 * n));
+                    done.lock().unwrap().push(n);
+                    n
+                })
+            })
+            .collect();
+        // Started newest first, each still gets its own answer.
+        let saves: Vec<_> = saves.into_iter().rev().map(|s| runtime.spawn(s)).collect();
+        for (n, save) in (0..8).rev().zip(saves) {
+            assert_eq!(runtime.block_on(save).unwrap(), Some(n));
+        }
+        assert_eq!(*done.lock().unwrap(), Vec::from_iter(0..8));
+
+        // One whose task was dropped still runs, before the next one.
+        for n in [8, 9] {
+            let done = done.clone();
+            let save = SAVES.add(move || done.lock().unwrap().push(n));
+            if n == 9 {
+                assert_eq!(runtime.block_on(save), Some(()));
+            }
+        }
+        assert_eq!(*done.lock().unwrap(), Vec::from_iter(0..10));
     }
 }

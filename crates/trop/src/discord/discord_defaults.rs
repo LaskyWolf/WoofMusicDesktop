@@ -92,9 +92,6 @@ impl DiscordSettings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_vec(self)?)
+        crate::settings::settings_store::write_whole(path, &serde_json::to_vec(self)?)
     }
 }

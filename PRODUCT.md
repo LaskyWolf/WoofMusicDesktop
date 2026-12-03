@@ -30,14 +30,15 @@ The desktop counterpart of WoofMusic: same data model, same features and same Li
 
 - Plays on its own; does not need the iPhone to be on.
 - Data comes from YouTube Music (InnerTube) through a Rust translation of SwiftyTube; playback through libmpv.
-- Local-only data of the phone (play history, Recap, downloads) is not shared between devices.
+- Settings sync with the phone through Woof Cloud, encrypted, once the same sync code is entered on both: player, playback, content, lyrics, download and history settings. Each Google account on the computer has its own settings and needs the code too.
+- The same code shares each Google account's plays, for History, badges and Recap. It also lets devices see, control and move what another one plays, and go on with the last music of one that isn't connected.
+- Other local data of the phone is not shared between devices: sign-ins, Incognito, the Appearance settings, search history, downloaded songs, the equalizer, the Listen Together server and name, the last radio options and the Library Sync switches.
 - Login is Google sign-in in a browser window, harvesting the session cookies like WoofMusic iOS; cookie paste is the fallback.
-- Undecided: controlling WoofMusic on the iPhone remotely.
 
 ## Brand Commitments
 
 - Name: WoofMusic. App icons and assets come from the WoofMusic repository.
-- Same visual identity as WoofMusic iOS 26: Liquid Glass controls, colours and icons. Layout adapts to a wide window used with a mouse (sidebar, larger lists) instead of copying phone screens.
+- Same visual identity as WoofMusic iOS 26: Liquid Glass controls, colours and icons. Layout adapts to a wide window used with a mouse (a dock with panels, larger lists) instead of copying phone screens.
 
 ## Evidence on Hand
 

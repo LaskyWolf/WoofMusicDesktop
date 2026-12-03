@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use trop::database::database_service::DatabaseService;
 use trop::database::entities::downloaded_track_entity::DownloadedTrackEntity;
 use trop::database::entities::song_entity::SongEntity;
-use trop::services::downloaded_collections::DownloadedCollections;
+use trop::services::downloaded_collections::{DownloadedCollections, SavedPlaylist};
 
 fn song(id: &str) -> SongEntity {
     SongEntity {
@@ -85,4 +85,41 @@ fn collections_with_every_song_saved_are_complete() {
         .read(|c| c.query_row("SELECT COUNT(*) FROM album_song", [], |r| r.get(0)))
         .unwrap();
     assert_eq!(count, 1);
+}
+
+#[test]
+fn saved_playlists_count_their_saved_songs_and_show_the_first_ones_cover() {
+    let db = DatabaseService::open_in_memory();
+    let cover = |id: &str| Some(format!("https://example.com/{id}"));
+    for id in ["a", "b", "c"] {
+        db.insert(&song(id)).unwrap();
+        let track = DownloadedTrackEntity {
+            thumbnail_url: cover(id),
+            ..saved(id)
+        };
+        if id != "a" {
+            db.insert(&track).unwrap();
+        }
+    }
+    db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO playlist (id, name, bookmarked_at) VALUES
+                ('old', 'Old', '2026-01-01'), ('new', 'New', '2026-02-01'),
+                ('gone', 'Not in the library', NULL), ('LM', 'Liked Music', '2026-03-01'),
+                ('empty', 'Nothing saved', '2026-04-01');
+             INSERT INTO playlist_song_map (playlist_id, song_id, position) VALUES
+                ('old', 'a', 0), ('old', 'c', 2), ('old', 'b', 1), ('new', 'c', 0),
+                ('gone', 'b', 0), ('LM', 'b', 0), ('empty', 'a', 0);",
+        )
+    })
+    .unwrap();
+    let found: Vec<_> = SavedPlaylist::read(&db)
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.id, p.song_count, p.cover_url))
+        .collect();
+    assert_eq!(
+        found,
+        [("new".into(), 1, cover("c")), ("old".into(), 2, cover("b"))]
+    );
 }

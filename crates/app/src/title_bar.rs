@@ -41,7 +41,11 @@ pub fn update<T: Send + 'static>(message: Message) -> Task<T> {
 }
 
 /// Height of the strip at the top of the window that moves it.
-pub const HEIGHT: f32 = 52.0;
+pub const HEIGHT: f32 = 68.0;
+/// Width of the three window buttons.
+pub const BUTTONS: f32 = 3.0 * BUTTON + 2.0 * BUTTON_GAP;
+const BUTTON: f32 = 36.0;
+const BUTTON_GAP: f32 = 4.0;
 
 /// An empty area that moves the window when dragged and maximizes it on
 /// double click; a right-click opens the system's window menu.
@@ -81,7 +85,7 @@ pub fn buttons<'a>(maximized: bool) -> Element<'a, Message> {
         ),
         window_button(icons::CLOSE, Message::Close, true),
     ]
-    .spacing(4);
+    .spacing(BUTTON_GAP);
     mouse_area(buttons)
         .on_right_press(Message::SystemMenu)
         .into()
@@ -95,7 +99,7 @@ fn window_button<'a>(icon: &'static [u8], message: Message, close: bool) -> Elem
             color: Some(theme::text()),
         });
     button(container(icon).center(Length::Fill))
-        .width(36)
+        .width(BUTTON)
         .height(28)
         .padding(0)
         .on_press(message)

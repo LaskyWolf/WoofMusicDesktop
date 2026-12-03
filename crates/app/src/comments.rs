@@ -17,11 +17,8 @@ use swiftytube::youtube::comment_models::{
 use trop::services::comments_service::{CommentsError, CommentsService};
 
 use crate::ui::{self, Covers};
-use crate::{Message, theme, title_bar};
+use crate::{Message, theme};
 
-/// Comments the full player's card shows.
-const PREVIEW: usize = 2;
-const PREVIEW_AVATAR: f32 = 28.0;
 const SCROLL: &str = "comments";
 const AVATAR: f32 = 36.0;
 /// Replies sit under the comment's text, past its avatar.
@@ -45,7 +42,6 @@ struct Replies {
 }
 
 pub struct Comments {
-    pub open: bool,
     /// Set when a like or a post did not go through; the app shows it as a notice.
     pub alert: Option<String>,
     phase: Phase,
@@ -68,7 +64,6 @@ pub struct Comments {
 impl Default for Comments {
     fn default() -> Self {
         Self {
-            open: false,
             alert: None,
             phase: Phase::Loading,
             items: Vec::new(),
@@ -101,7 +96,8 @@ pub enum Msg {
     Voted(String, bool, Result<bool, CommentsError>),
     Draft(String),
     Send,
-    Posted(Result<(), CommentsError>),
+    /// The answer for this song and text.
+    Posted(String, String, Result<(), CommentsError>),
     OpenLink(String),
     Seek(f64),
 }
@@ -127,7 +123,6 @@ impl Comments {
     fn load(&mut self, service: &Arc<CommentsService>, video_id: String) -> Task<Message> {
         // Left over, they would post to the previous song or load its comments.
         *self = Comments {
-            open: self.open,
             draft: std::mem::take(&mut self.draft),
             load: self.load + 1,
             video_id: video_id.clone(),
@@ -162,6 +157,25 @@ impl Comments {
     }
 
     pub fn update(&mut self, message: Msg, service: &Arc<CommentsService>) -> Task<Message> {
+        match message {
+            message @ (Msg::Loaded(..) | Msg::Sort(..) | Msg::Retry | Msg::Scrolled(..)) => {
+                self.update_loaded(message, service)
+            }
+            message @ (Msg::MoreLoaded(..) | Msg::ToggleReplies(..) | Msg::MoreReplies(..)) => {
+                self.update_more_loaded(message, service)
+            }
+            message @ (Msg::RepliesLoaded(..) | Msg::Like(..) | Msg::Voted(..)) => {
+                self.update_replies_loaded(message, service)
+            }
+            message @ (Msg::Draft(..)
+            | Msg::Send
+            | Msg::Posted(..)
+            | Msg::OpenLink(..)
+            | Msg::Seek(..)) => self.update_draft(message, service),
+        }
+    }
+
+    fn update_loaded(&mut self, message: Msg, service: &Arc<CommentsService>) -> Task<Message> {
         match message {
             Msg::Loaded(load, result) => {
                 if load != self.load {
@@ -200,6 +214,16 @@ impl Comments {
                     _ => Task::none(),
                 }
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_more_loaded(
+        &mut self,
+        message: Msg,
+        service: &Arc<CommentsService>,
+    ) -> Task<Message> {
+        match message {
             Msg::MoreLoaded(load, token, result) => {
                 if load != self.load {
                     return Task::none();
@@ -239,6 +263,16 @@ impl Comments {
                 Some(token) => self.load_replies(service, id, token),
                 None => Task::none(),
             },
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_replies_loaded(
+        &mut self,
+        message: Msg,
+        service: &Arc<CommentsService>,
+    ) -> Task<Message> {
+        match message {
             Msg::RepliesLoaded(load, id, result) => {
                 if load != self.load {
                     return Task::none();
@@ -289,6 +323,12 @@ impl Comments {
                 self.alert = Some(error);
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_draft(&mut self, message: Msg, service: &Arc<CommentsService>) -> Task<Message> {
+        match message {
             Msg::Draft(draft) => {
                 self.draft = draft;
                 Task::none()
@@ -303,25 +343,33 @@ impl Comments {
                 }
                 self.is_posting = true;
                 let service = service.clone();
-                Task::perform(
-                    async move { service.post(&params, &text).await },
-                    |result| msg(Msg::Posted(result)),
-                )
+                let video_id = self.video_id.clone();
+                Task::future(async move {
+                    let result = service.post(&params, &text).await;
+                    msg(Msg::Posted(video_id, text, result))
+                })
             }
-            Msg::Posted(result) => {
-                self.is_posting = false;
+            Msg::Posted(video_id, text, result) => {
+                let is_here = video_id == self.video_id;
+                if is_here {
+                    self.is_posting = false;
+                }
                 if let Err(error) = result {
                     // The draft stays, so nothing typed is lost.
                     self.alert = Some(error.to_string());
                     return Task::none();
                 }
-                self.draft.clear();
+                if self.draft.trim() == text {
+                    self.draft.clear();
+                }
+                if !is_here {
+                    return Task::none();
+                }
                 // A new comment is the newest, so it shows at the top of that order.
                 if self.sort_tokens.contains_key(&CommentSort::Newest) {
                     self.sort = CommentSort::Top;
                     self.load_sort(service, CommentSort::Newest)
                 } else {
-                    let video_id = self.video_id.clone();
                     self.load(service, video_id)
                 }
             }
@@ -330,6 +378,7 @@ impl Comments {
                 Task::none()
             }
             Msg::Seek(seconds) => Task::done(Message::SeekTo(seconds)),
+            _ => unreachable!("`update` sends only these here"),
         }
     }
 
@@ -394,14 +443,12 @@ impl Comments {
     }
 
     pub fn view<'a>(&'a self, covers: &'a Covers, signed_in: bool) -> Element<'a, Message> {
+        let count = self.total_count_text.as_deref().unwrap_or_default();
         let mut header = row![
-            column![text("Comments").size(18).font(theme::weight(Weight::Bold))]
-                .push(
-                    self.total_count_text
-                        .as_deref()
-                        .map(|count| text(count).size(12).color(theme::secondary())),
-                )
-                .width(Length::Fill),
+            text(count)
+                .size(12)
+                .color(theme::secondary())
+                .width(Length::Fill)
         ]
         .spacing(4)
         .align_y(Alignment::Center);
@@ -410,18 +457,11 @@ impl Comments {
                 header = header.push(chip(sort.title(), self.sort == sort, msg(Msg::Sort(sort))));
             }
         }
-        let header = header
-            .push(icon_button(
-                title_bar::icons::CLOSE,
-                16.0,
-                Message::ToggleComments,
-            ))
-            .padding(Padding {
-                top: 14.0,
-                right: 10.0,
-                bottom: 8.0,
-                left: 18.0,
-            });
+        let header = header.padding(Padding {
+            bottom: 6.0,
+            left: 12.0,
+            ..Padding::ZERO
+        });
 
         let content: Element<'a, Message> = match &self.phase {
             Phase::Loading => message("Loading…", None),
@@ -455,47 +495,6 @@ impl Comments {
             panel = panel.push(self.composer());
         }
         panel.into()
-    }
-
-    /// The full player's Comments card: the count and the first comments.
-    pub fn preview<'a>(&'a self, covers: &'a Covers) -> Element<'a, Message> {
-        let status = |label: &'a str| -> Element<'a, Message> {
-            text(label).size(14).color(theme::secondary()).into()
-        };
-        match &self.phase {
-            Phase::Loading => status("Loading…"),
-            Phase::Disabled => status("Comments are off for this song."),
-            Phase::Failed(_) => status("Comments didn't load."),
-            Phase::Loaded if self.items.is_empty() => status("No comments yet."),
-            Phase::Loaded => Column::with_children(self.items.iter().take(PREVIEW).map(|item| {
-                row![
-                    ui::cover(
-                        covers,
-                        item.author.avatar_url.as_deref(),
-                        PREVIEW_AVATAR,
-                        PREVIEW_AVATAR / 2.0
-                    ),
-                    column![
-                        text(item.author.name.as_str())
-                            .size(12)
-                            .font(theme::weight(Weight::Medium))
-                            .color(theme::secondary()),
-                        text(plain(item)).size(14).line_height(1.35),
-                    ]
-                    .spacing(3)
-                    .width(Length::Fill),
-                ]
-                .spacing(10)
-                .into()
-            }))
-            .spacing(14)
-            .into(),
-        }
-    }
-
-    /// "1.2K comments", once loaded.
-    pub fn count(&self) -> Option<&str> {
-        self.total_count_text.as_deref()
     }
 
     fn list<'a>(&'a self, covers: &'a Covers) -> Element<'a, Message> {
@@ -533,7 +532,7 @@ impl Comments {
         scrollable(list)
             .id(SCROLL)
             .on_scroll(|viewport| msg(Msg::Scrolled(viewport)))
-            .direction(theme::scrollbar())
+            .direction(theme::no_scrollbar())
             .height(Length::Fill)
             .into()
     }
@@ -627,7 +626,19 @@ fn comment_row<'a>(
                 .color(theme::secondary()),
         );
     }
-    body = body.push(byline).push(words(item));
+    let whole = item
+        .runs
+        .iter()
+        .map(|run| match run {
+            CommentTextRun::Text(text)
+            | CommentTextRun::Link { text, .. }
+            | CommentTextRun::Timestamp { text, .. } => text.as_str(),
+        })
+        .collect();
+    let menu = Message::Pages(crate::collections::Msg::Line(None, whole));
+    body = body
+        .push(byline)
+        .push(iced::widget::mouse_area(words(item)).on_right_press(menu));
 
     let liked = item.vote_state == CommentVoteState::Liked;
     let mut actions = row![
@@ -641,7 +652,7 @@ fn comment_row<'a>(
                     },
                     15.0,
                     if liked {
-                        theme::accent()
+                        theme::accent_text()
                     } else {
                         theme::secondary()
                     },
@@ -649,7 +660,7 @@ fn comment_row<'a>(
                 text(item.like_count_text.as_str())
                     .size(12)
                     .color(if liked {
-                        theme::accent()
+                        theme::accent_text()
                     } else {
                         theme::secondary()
                     }),
@@ -678,7 +689,7 @@ fn comment_row<'a>(
                     text(label)
                         .size(12)
                         .font(theme::weight(Weight::Medium))
-                        .color(theme::accent()),
+                        .color(theme::accent_text()),
                     small_icon(
                         if open {
                             icons::CHEVRON_UP
@@ -686,7 +697,7 @@ fn comment_row<'a>(
                             icons::CHEVRON_DOWN
                         },
                         12.0,
-                        theme::accent(),
+                        theme::accent_text(),
                     ),
                 ]
                 .spacing(4)
@@ -720,24 +731,6 @@ fn comment_row<'a>(
     .into()
 }
 
-/// The comment's words as plain text, cut to a preview's length.
-fn plain(item: &CommentItem) -> String {
-    const LIMIT: usize = 160;
-    let words: String = item
-        .runs
-        .iter()
-        .map(|run| match run {
-            CommentTextRun::Text(text)
-            | CommentTextRun::Link { text, .. }
-            | CommentTextRun::Timestamp { text, .. } => text.as_str(),
-        })
-        .collect();
-    match words.char_indices().nth(LIMIT) {
-        Some((end, _)) => format!("{}…", words[..end].trim_end()),
-        None => words,
-    }
-}
-
 /// The comment's words, with links and timestamps that can be clicked.
 fn words(item: &CommentItem) -> Element<'_, Message> {
     let spans: Vec<text::Span<'_, Msg>> = item
@@ -746,10 +739,10 @@ fn words(item: &CommentItem) -> Element<'_, Message> {
         .map(|run| match run {
             CommentTextRun::Text(text) => text::Span::new(text.as_str()),
             CommentTextRun::Link { text, url } => text::Span::new(text.as_str())
-                .color(theme::accent())
+                .color(theme::accent_text())
                 .link(Msg::OpenLink(url.clone())),
             CommentTextRun::Timestamp { text, seconds, .. } => text::Span::new(text.as_str())
-                .color(theme::accent())
+                .color(theme::accent_text())
                 .link(Msg::Seek(*seconds)),
         })
         .collect();
@@ -796,25 +789,12 @@ fn chip<'a>(label: &'a str, selected: bool, on_press: Message) -> Element<'a, Me
         .into()
 }
 
-fn icon_button<'a>(glyph: &'static [u8], size: f32, on_press: Message) -> Element<'a, Message> {
-    button(ui::icon(glyph, size))
-        .padding(10)
-        .on_press(on_press)
-        .style(|_, status| button::Style {
-            background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(crate::theme::PILL),
-            ..button::Style::default()
-        })
-        .into()
-}
-
 fn link_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Message> {
     button(
         text(label)
             .size(12)
             .font(theme::weight(Weight::Medium))
-            .color(theme::accent()),
+            .color(theme::accent_text()),
     )
     .padding([4, 6])
     .on_press(on_press)
@@ -911,8 +891,6 @@ mod tests {
 }
 
 pub mod icons {
-    /// `text.bubble`.
-    pub const COMMENTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 4.5c-4.7 0-8.3 2.9-8.3 6.6 0 2 1 3.8 2.7 5l-.7 3.4 3.9-2c.8.2 1.6.3 2.4.3 4.7 0 8.3-2.9 8.3-6.7S16.7 4.5 12 4.5z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M8.3 9.6h7.4M8.3 12.8h4.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>"##;
     pub const THUMB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7.5 10.5v9h-3a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zm0 0 3.8-6.3a1.6 1.6 0 0 1 2.9 1.2l-.8 3.6h5a2 2 0 0 1 2 2.4l-1.3 6.4a2 2 0 0 1-2 1.7H7.5" fill="none" stroke="#fff" stroke-width="1.9" stroke-linejoin="round"/></svg>"##;
     pub const THUMB_FILL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7.5 10.5v9h-3a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zm0 0 3.8-6.3a1.6 1.6 0 0 1 2.9 1.2l-.8 3.6h5a2 2 0 0 1 2 2.4l-1.3 6.4a2 2 0 0 1-2 1.7H7.5" fill="#fff" stroke="#fff" stroke-width="1.9" stroke-linejoin="round"/></svg>"##;
     pub use crate::home::icons::PIN;

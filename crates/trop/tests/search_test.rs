@@ -3,14 +3,15 @@
 mod common;
 
 use common::{expect_well_formed, fixture, fixture_bytes};
-use trop::networking::models::yt_item::{SongItem, YTItem};
+use trop::networking::models::yt_item::{SongItem, YTArtist, YTItem};
 use trop::search::search_parser::{SearchParser, SearchSection};
 use trop::search::search_service::SearchService;
 use trop::search::search_view_model::{self as model, SearchSort};
 
-const ORDER: [&str; 7] = [
+const ORDER: [&str; 8] = [
     "Top result",
     "Songs",
+    "Videos",
     "Albums",
     "Artists",
     "Playlists",
@@ -35,15 +36,57 @@ fn sections_in_app_order_each_with_items() {
         .filter_map(|s| ORDER.iter().position(|t| *t == s.title))
         .collect();
     assert!(known.is_sorted());
-    assert!(
-        sections
-            .iter()
-            .all(|s| s.title != "Videos" && s.title != "Episodes")
-    );
+    assert!(sections.iter().all(|s| s.title != "Episodes"));
+    let videos = &named(&sections, "Videos").items;
+    assert!(videos.iter().all(YTItem::is_music_video));
+    let songs = &named(&sections, "Songs").items;
+    assert!(!songs.iter().any(YTItem::is_music_video));
     for section in &sections {
         assert!(!section.items.is_empty());
         section.items.iter().for_each(expect_well_formed);
     }
+}
+
+#[test]
+fn videos_move_to_their_own_section_and_the_top_one_stays_without_its_song() {
+    let song = |id: &str, title: &str, is_video: bool| {
+        YTItem::Song(SongItem {
+            video_id: id.to_owned(),
+            title: title.to_owned(),
+            artists: vec![YTArtist {
+                name: "Mira".to_owned(),
+                id: None,
+            }],
+            duration: 200,
+            is_video: Some(is_video),
+            ..SongItem::default()
+        })
+    };
+    let track = song("song", "Night Drive", false);
+    let video = song("video", "Night Drive (Official Video)", true);
+    let live = song("live", "Night Drive (Live)", true);
+    let moved = |top: &YTItem| -> Vec<Vec<String>> {
+        let songs = vec![track.clone(), video.clone(), live.clone()];
+        SearchParser::moving_videos(vec![
+            SearchSection::new("Top result", vec![top.clone()], None),
+            SearchSection::new("Songs", songs, None),
+        ])
+        .iter()
+        .map(|section| section.items.iter().map(|i| i.id().to_owned()).collect())
+        .collect()
+    };
+    assert_eq!(moved(&video), [vec!["song"], vec!["video", "live"]]);
+    assert_eq!(
+        moved(&live),
+        [vec!["live"], vec!["song"], vec!["live", "video"]]
+    );
+
+    // The Videos filter's results join them, without repeats or songs.
+    let mut results = vec![SearchSection::new("Videos", vec![live.clone()], None)];
+    let found = SearchSection::new("Videos", vec![live, track, video], None);
+    model::add_videos(&mut results, vec![found]);
+    let ids: Vec<&str> = results[0].items.iter().map(YTItem::id).collect();
+    assert_eq!(ids, ["live", "video"]);
 }
 
 #[test]
@@ -99,10 +142,18 @@ fn songs_albums_artists_playlists_and_podcasts_are_detected() {
 
 #[test]
 fn parse_suggestions_reads_the_text_suggestions() {
-    let suggestions = SearchService::parse_suggestions(&fixture_bytes("suggestions_daft_p"));
-    assert!(!suggestions.is_empty());
-    assert!(suggestions.iter().all(|s| s.starts_with("daft p")));
-    assert!(SearchService::parse_suggestions(b"not json").is_empty());
+    let found = SearchService::parse_suggestions(&fixture_bytes("suggestions_daft_p"));
+    assert!(!found.queries.is_empty());
+    assert!(found.queries.iter().all(|s| s.starts_with("daft p")));
+    let names: Vec<&str> = found.artists.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names[0], "Daft Punk");
+    assert!(found.artists[0].thumbnail_url.is_some());
+    let ids: std::collections::HashSet<&str> = (found.artists.iter())
+        .map(|a| a.browse_id.as_str())
+        .collect();
+    assert_eq!(ids.len(), names.len(), "each artist once: {names:?}");
+    let nothing = SearchService::parse_suggestions(b"not json");
+    assert!(nothing.queries.is_empty() && nothing.artists.is_empty());
 }
 
 #[test]

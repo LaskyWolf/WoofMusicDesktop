@@ -29,7 +29,6 @@ use crate::networking::models::yt_item::YTItem;
 /// "daily discover" only matches YouTube's shelf: the app's own
 /// Daily Discover is a `HomeSection::DailyDiscover`, not a server shelf.
 const HIDDEN_SERVER_SHELF_FRAGMENTS: &[&str] = &[
-    "music video",
     "from your library",
     "your playlist",
     "daily discover",
@@ -417,10 +416,7 @@ impl SavedHome {
         let Ok(bytes) = serde_json::to_vec(json) else {
             return;
         };
-        let temporary = path.with_extension("json.tmp");
-        if let Err(error) =
-            std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path))
-        {
+        if let Err(error) = crate::settings::settings_store::write_whole(path, &bytes) {
             SwiftyTubeLog::notice(&format!("Saving the Home page failed: {error}"));
         }
     }

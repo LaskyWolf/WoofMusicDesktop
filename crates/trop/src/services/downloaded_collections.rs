@@ -6,6 +6,47 @@ use std::collections::{HashMap, HashSet};
 
 use super::playlist_song_edits::PlaylistSongEdits;
 use crate::database::database_service::DatabaseService;
+use crate::database::entities::playlist_entity::PlaylistEntity;
+
+/// A library playlist with saved songs (Swift `OfflineHome.SavedPlaylist`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedPlaylist {
+    pub id: String,
+    pub name: String,
+    pub song_count: i64,
+    /// Its first saved song's cover.
+    pub cover_url: Option<String>,
+}
+
+impl SavedPlaylist {
+    /// Swift `OfflineHome.loadPlaylists`, the newest in the library first.
+    pub fn read(db: &DatabaseService) -> rusqlite::Result<Vec<Self>> {
+        let playlists: Vec<Self> = db.read(|conn| {
+            // With one MIN, SQLite takes d's columns from the row with the lowest position.
+            conn.prepare(
+                "SELECT p.id, p.name, COUNT(*), MIN(m.position), d.thumbnail_url
+                 FROM playlist p
+                 JOIN playlist_song_map m ON m.playlist_id = p.id
+                 JOIN downloaded_track d ON d.id = m.song_id
+                 WHERE p.bookmarked_at IS NOT NULL
+                 GROUP BY p.id ORDER BY p.bookmarked_at DESC",
+            )?
+            .query_map([], |row| {
+                Ok(Self {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    song_count: row.get(2)?,
+                    cover_url: row.get(4)?,
+                })
+            })?
+            .collect()
+        })?;
+        Ok(playlists
+            .into_iter()
+            .filter(|playlist| !PlaylistEntity::HIDDEN_IDS.contains(&playlist.id.as_str()))
+            .collect())
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DownloadedCollections {

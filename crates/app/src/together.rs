@@ -14,18 +14,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::font::Weight;
-use iced::widget::{
-    Space, button, column, container, mouse_area, opaque, row, scrollable, stack, svg, text,
-    text_input,
-};
-use iced::{
-    Alignment, Background, Border, Color, Element, Font, Length, Shadow, Subscription, Task, Vector,
-};
+use iced::widget::{Space, button, container, row, stack, svg, text, text_input};
+use iced::{Alignment, Background, Border, Color, Element, Font, Length, Subscription, Task};
 use serde_json::Value;
 use swiftytube::networking::inner_tube_client::BrowseArgs;
 use trop::listen_together::protocol::{self as p, kind};
 use trop::listen_together::{self as lt, Event, Outbox};
 use trop::networking::models::yt_item::{SongItem, YTArtist};
+use trop::services::download_covers::LocalSong;
 use trop::settings::settings_store::SettingsStore;
 
 use crate::services::Services;
@@ -89,6 +85,15 @@ impl Playback {
     fn video_id(&self) -> Option<&str> {
         self.song.as_ref().map(|song| song.video_id.as_str())
     }
+
+    /// The upcoming songs a room gets. The others don't have the files of the
+    /// songs added from this computer.
+    fn shared(&self) -> Vec<&SongItem> {
+        let upcoming = self.upcoming.iter().take(MAX_QUEUE);
+        upcoming
+            .filter(|song| !LocalSong::is_local(&song.video_id))
+            .collect()
+    }
 }
 
 /// What the room asks of the player; the app does it.
@@ -129,8 +134,6 @@ impl Cx {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Open,
-    Close,
     Code(String),
     /// Settings the app saves: the name and the server.
     Name(String),
@@ -138,8 +141,9 @@ pub enum Msg {
     UseDefaultServer,
     Create,
     Join,
-    /// The account's channel arrived (or not); the request can start.
-    Begin(Option<String>, Request),
+    /// The account's channel arrived (or not); the request with this number
+    /// can start.
+    Begin(u32, Option<String>, Request),
     Leave,
     Approve(String),
     Reject(String),
@@ -159,7 +163,6 @@ pub enum Msg {
 }
 
 pub struct Room {
-    pub open: bool,
     pub status: Status,
     code: String,
     room_code: Option<String>,
@@ -206,12 +209,13 @@ pub struct Room {
     /// Members' pictures by YouTube channel ID; `None` while asked.
     pictures: HashMap<String, Option<String>>,
     my_channel_id: Option<String>,
+    /// Counts rooms started, joined and left, so a late start is dropped.
+    requests: u32,
 }
 
 impl Default for Room {
     fn default() -> Self {
         let mut room = Self {
-            open: false,
             status: Status::Idle,
             code: String::new(),
             room_code: None,
@@ -242,6 +246,7 @@ impl Default for Room {
             pending_load: None,
             pictures: HashMap::new(),
             my_channel_id: None,
+            requests: 0,
         };
         room.dev_demo();
         room
@@ -410,17 +415,33 @@ impl Room {
 
     /// `Name`, `Server` and `UseDefaultServer` are the app's: they change settings.
     pub fn update(&mut self, message: Msg, cx: &Cx) -> (Task<Message>, Vec<Effect>) {
-        let mut effects = Vec::new();
+        match message {
+            message @ (Msg::Code(..)
+            | Msg::Name(..)
+            | Msg::Server(..)
+            | Msg::UseDefaultServer
+            | Msg::Create
+            | Msg::Join
+            | Msg::Begin(..)
+            | Msg::Leave
+            | Msg::Approve(..)
+            | Msg::Reject(..)
+            | Msg::ApproveSuggestion(..)) => self.update_code(message, cx),
+            message @ (Msg::RejectSuggestion(..)
+            | Msg::Kick(..)
+            | Msg::MakeHost(..)
+            | Msg::Suggest(..)
+            | Msg::CopyCode
+            | Msg::Event(..)) => self.update_reject_suggestion(message, cx),
+            message @ (Msg::Tick | Msg::Retry(..) | Msg::Picture(..)) => {
+                self.update_tick(message, cx)
+            }
+        }
+    }
+
+    fn update_code(&mut self, message: Msg, cx: &Cx) -> (Task<Message>, Vec<Effect>) {
+        let effects = Vec::new();
         let task = match message {
-            Msg::Open => {
-                self.open = true;
-                self.copied = false;
-                Task::none()
-            }
-            Msg::Close => {
-                self.open = false;
-                Task::none()
-            }
             Msg::Code(code) => {
                 self.code = code;
                 Task::none()
@@ -434,7 +455,8 @@ impl Room {
                 }
                 self.begin(Request::Join(code), cx)
             }
-            Msg::Begin(channel, request) => {
+            Msg::Begin(number, ..) if number != self.requests => Task::none(),
+            Msg::Begin(_, channel, request) => {
                 if channel.is_some() {
                     self.my_channel_id = channel;
                 }
@@ -442,6 +464,7 @@ impl Room {
             }
             Msg::Leave => {
                 self.leaving = true;
+                self.requests += 1;
                 if self.is_in_room() {
                     self.send(kind::LEAVE_ROOM, &[]);
                 }
@@ -465,6 +488,14 @@ impl Room {
                 self.suggestions.retain(|s| s.id != id);
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        };
+        (task, effects)
+    }
+
+    fn update_reject_suggestion(&mut self, message: Msg, cx: &Cx) -> (Task<Message>, Vec<Effect>) {
+        let mut effects = Vec::new();
+        let task = match message {
             Msg::RejectSuggestion(id) => {
                 self.send(kind::REJECT_SUGGESTION, &p::two_strings(&id, ""));
                 self.suggestions.retain(|s| s.id != id);
@@ -478,6 +509,7 @@ impl Room {
                 self.send(kind::TRANSFER_HOST, &p::two_strings(&id, ""));
                 Task::none()
             }
+            Msg::Suggest(song) if LocalSong::is_local(&song.video_id) => Task::none(),
             Msg::Suggest(song) => {
                 self.send(
                     kind::SUGGEST_TRACK,
@@ -524,6 +556,14 @@ impl Room {
                     }
                 }
             }
+            _ => unreachable!("`update` sends only these here"),
+        };
+        (task, effects)
+    }
+
+    fn update_tick(&mut self, message: Msg, cx: &Cx) -> (Task<Message>, Vec<Effect>) {
+        let mut effects = Vec::new();
+        let task = match message {
             Msg::Tick => {
                 self.tick(&cx.np, &mut effects);
                 Task::none()
@@ -541,18 +581,21 @@ impl Room {
                 self.pictures.insert(channel, url);
                 fetch
             }
+            _ => unreachable!("`update` sends only these here"),
         };
         (task, effects)
     }
 
     /// Asks for the account's channel first, so the name carries it.
     fn begin(&mut self, request: Request, cx: &Cx) -> Task<Message> {
+        self.requests += 1;
+        let number = self.requests;
         if self.my_channel_id.is_some() || cx.account.is_none() {
-            return Task::done(Message::Together(Msg::Begin(None, request)));
+            return Task::done(Message::Together(Msg::Begin(number, None, request)));
         }
         self.status = Status::Connecting;
         Task::perform(channel_id(cx.services.clone()), move |id| {
-            Message::Together(Msg::Begin(id, request.clone()))
+            Message::Together(Msg::Begin(number, id, request.clone()))
         })
     }
 
@@ -654,20 +697,31 @@ impl Room {
         effects: &mut Vec<Effect>,
     ) -> Result<Task<Message>, p::Malformed> {
         match kind {
-            kind::SERVER_CAPABILITIES => {
-                let name = tagged(&cx.username(), self.my_channel_id.as_deref());
-                match self.pending.take() {
-                    Some(Request::Create) => self.send(kind::CREATE_ROOM, &p::one_string(&name)),
-                    Some(Request::Join(code)) => {
-                        self.send(kind::JOIN_ROOM, &p::two_strings(&code, &name));
-                        self.status = Status::WaitingForApproval;
-                    }
-                    Some(Request::Reconnect(token)) => {
-                        self.send(kind::RECONNECT, &p::one_string(&token));
-                    }
-                    None => {}
-                }
-            }
+            kind::SERVER_CAPABILITIES
+            | kind::ROOM_CREATED
+            | kind::JOIN_APPROVED
+            | kind::RECONNECTED
+            | kind::JOIN_REJECTED
+            | kind::KICKED
+            | kind::JOIN_REQUEST
+            | kind::USER_JOINED
+            | kind::USER_LEFT
+            | kind::USER_DISCONNECTED
+            | kind::USER_RECONNECTED
+            | kind::HOST_CHANGED => self.handle_room(kind, payload, cx, effects),
+            _ => self.handle_sync(kind, payload, cx, effects),
+        }
+    }
+
+    fn handle_room(
+        &mut self,
+        kind: &str,
+        payload: &[u8],
+        cx: &Cx,
+        effects: &mut Vec<Effect>,
+    ) -> Result<Task<Message>, p::Malformed> {
+        match kind {
+            kind::SERVER_CAPABILITIES => self.send_pending(cx),
             kind::ROOM_CREATED | kind::JOIN_APPROVED | kind::RECONNECTED => {
                 return Ok(self.enter(p::Joined::decode(kind, payload)?, cx, effects));
             }
@@ -723,6 +777,19 @@ impl Room {
                 let host = p::Pair::decode(payload)?.0;
                 self.set_host(host, &cx.np);
             }
+            _ => unreachable!("`handle` sends only these here"),
+        }
+        Ok(Task::none())
+    }
+
+    fn handle_sync(
+        &mut self,
+        kind: &str,
+        payload: &[u8],
+        cx: &Cx,
+        effects: &mut Vec<Effect>,
+    ) -> Result<Task<Message>, p::Malformed> {
+        match kind {
             kind::SYNC_PLAYBACK => {
                 let playback = p::Playback::decode(payload)?;
                 if self.is_host() {
@@ -775,26 +842,43 @@ impl Room {
                     return Ok(self.schedule_reconnect(token, Some(eta.max(1.0) + jitter)));
                 }
             }
-            kind::ERROR => {
-                let p::Pair(code, message) = p::Pair::decode(payload)?;
-                log::warn!("Listen Together error {code}: {message}");
-                // Races the next message repairs on its own.
-                if ["stale_action", "stale_track", "sync_rate_limited"].contains(&code.as_str()) {
-                    return Ok(Task::none());
-                }
-                if self.status == Status::Reconnecting {
-                    self.notice = Some("The room has closed.".to_owned());
-                    self.leave_quietly();
-                    return Ok(Task::none());
-                }
-                self.notice = Some(if message.is_empty() { code } else { message });
-                if matches!(self.status, Status::WaitingForApproval | Status::Connecting) {
-                    self.leave_quietly();
-                }
-            }
+            kind::ERROR => self.handle_error(p::Pair::decode(payload)?),
             _ => {}
         }
         Ok(Task::none())
+    }
+
+    /// The server is ready: sends the request that opened the connection.
+    fn send_pending(&mut self, cx: &Cx) {
+        let name = tagged(&cx.username(), self.my_channel_id.as_deref());
+        match self.pending.take() {
+            Some(Request::Create) => self.send(kind::CREATE_ROOM, &p::one_string(&name)),
+            Some(Request::Join(code)) => {
+                self.send(kind::JOIN_ROOM, &p::two_strings(&code, &name));
+                self.status = Status::WaitingForApproval;
+            }
+            Some(Request::Reconnect(token)) => {
+                self.send(kind::RECONNECT, &p::one_string(&token));
+            }
+            None => {}
+        }
+    }
+
+    fn handle_error(&mut self, p::Pair(code, message): p::Pair) {
+        log::warn!("Listen Together error {code}: {message}");
+        // Races the next message repairs on its own.
+        if ["stale_action", "stale_track", "sync_rate_limited"].contains(&code.as_str()) {
+            return;
+        }
+        if self.status == Status::Reconnecting {
+            self.notice = Some("The room has closed.".to_owned());
+            self.leave_quietly();
+            return;
+        }
+        self.notice = Some(if message.is_empty() { code } else { message });
+        if matches!(self.status, Status::WaitingForApproval | Status::Connecting) {
+            self.leave_quietly();
+        }
     }
 
     fn enter(&mut self, joined: p::Joined, cx: &Cx, effects: &mut Vec<Effect>) -> Task<Message> {
@@ -845,11 +929,7 @@ impl Room {
             .flatten();
         self.sent_playing = room_has_song && np.playing;
         self.sent_queue_ids = if room_has_song {
-            np.upcoming
-                .iter()
-                .take(MAX_QUEUE)
-                .map(|s| s.video_id.clone())
-                .collect()
+            np.shared().iter().map(|s| s.video_id.clone()).collect()
         } else {
             Vec::new()
         };
@@ -957,7 +1037,18 @@ impl Room {
         let Some(song) = &np.song else {
             return;
         };
-        let upcoming: Vec<&SongItem> = np.upcoming.iter().take(MAX_QUEUE).collect();
+        if LocalSong::is_local(&song.video_id) {
+            // The others don't have this file, so the room waits for the next song.
+            if self.sent_playing
+                && let Some(track) = self.sent_track_id.clone()
+            {
+                let position = self.last_position.map_or(0.0, |(seconds, _)| seconds);
+                self.send_transport("pause", track, position);
+            }
+            self.sent_playing = false;
+            return;
+        }
+        let upcoming = np.shared();
         let queue_ids: Vec<String> = upcoming.iter().map(|s| s.video_id.clone()).collect();
         if self.sent_track_id.as_ref() != Some(&song.video_id) {
             let mut change = self.action("change_track");
@@ -1124,14 +1215,10 @@ impl Room {
         }
     }
 
-    /// Dev aid: WOOF_TOGETHER=1 opens the panel; =room fills it with a
-    /// pretend room (no server) to look at.
+    /// Dev aid: WOOF_TOGETHER=room fills the room with a pretend one (no
+    /// server) to look at; WOOF_MENU=together opens its menu page.
     fn dev_demo(&mut self) {
-        let Ok(mode) = std::env::var("WOOF_TOGETHER") else {
-            return;
-        };
-        self.open = true;
-        if mode != "room" {
+        if std::env::var("WOOF_TOGETHER").as_deref() != Ok("room") {
             return;
         }
         let user = |id: &str, name: &str, host: bool, connected: bool| p::User {
@@ -1176,344 +1263,339 @@ impl Room {
 
     // MARK: - View
 
-    /// The panel over the whole window, while open.
-    pub fn overlay<'a>(
+    /// The pages Listen Together opens in a song's ⋯ menu.
+    pub(crate) fn menu_sections<'a>(
+        &'a self,
+        page: MenuPage,
+        prefs: &'a SettingsStore,
+        account: Option<(&'a str, Option<&'a str>)>,
+        covers: &'a ui::Covers,
+    ) -> Vec<Vec<Element<'a, Message>>> {
+        match page {
+            MenuPage::Main => self.main_menu(prefs, account, covers),
+            MenuPage::People => self.people_menu(account, covers),
+            MenuPage::Suggestions => self.suggestions_menu(),
+            MenuPage::Name | MenuPage::Server => Self::field_menu(page, prefs, account),
+        }
+    }
+
+    fn main_menu<'a>(
         &'a self,
         prefs: &'a SettingsStore,
         account: Option<(&'a str, Option<&'a str>)>,
         covers: &'a ui::Covers,
-    ) -> Option<Element<'a, Message>> {
-        if !self.open {
-            return None;
-        }
-        let mut body = column![].spacing(18);
-        if let Some(notice) = &self.notice {
-            body = body.push(
-                row![
-                    ui::icon(INFO, 16.0).style(|_, _| svg::Style {
-                        color: Some(theme::secondary())
-                    }),
-                    text(notice).size(13).color(theme::secondary()),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
-        body = match self.status {
-            Status::Idle => self.start_sections(body, prefs, account),
-            Status::Connecting | Status::WaitingForApproval => body.push(group(
-                None,
-                vec![
-                    text(if self.status == Status::Connecting {
-                        "Connecting…"
-                    } else {
-                        "Waiting for the host to let you in…"
-                    })
-                    .size(14)
-                    .color(theme::secondary())
-                    .into(),
-                    ui::pill_button("Cancel", Message::Together(Msg::Leave)),
-                ],
-                None,
-            )),
-            Status::InRoom | Status::Reconnecting => {
-                self.room_sections(body, account.and_then(|a| a.1), covers)
-            }
-        };
-        let header = row![
-            text("Listen Together")
-                .size(18)
-                .font(theme::weight(Weight::Bold))
-                .width(Length::Fill),
-            ui::pill_button("Done", Message::Together(Msg::Close)),
-        ]
-        .align_y(Alignment::Center);
-        let panel = container(
-            column![
-                header,
-                scrollable(body.padding(iced::Padding::ZERO.right(12))).height(Length::Shrink),
-            ]
-            .spacing(16),
-        )
-        .width(480)
-        .max_height(760)
-        .padding(22)
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color {
-                a: 0.98,
-                ..theme::menu()
-            })),
-            border: Border::default().rounded(22).width(1).color(theme::hover()),
-            shadow: Shadow {
-                color: Color {
-                    a: 0.5,
-                    ..Color::BLACK
-                },
-                offset: Vector::new(0.0, 16.0),
-                blur_radius: 40.0,
-            },
-            ..container::Style::default()
-        });
-        let scrim = mouse_area(
-            container(Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color {
-                        a: 0.6,
-                        ..Color::BLACK
-                    })),
-                    ..container::Style::default()
-                }),
-        )
-        .on_press(Message::Together(Msg::Close));
-        Some(opaque(stack![
-            scrim,
-            container(opaque(panel)).center(Length::Fill).padding(24)
-        ]))
-    }
-
-    fn start_sections<'a>(
-        &'a self,
-        body: iced::widget::Column<'a, Message>,
-        prefs: &'a SettingsStore,
-        account: Option<(&'a str, Option<&'a str>)>,
-    ) -> iced::widget::Column<'a, Message> {
-        let placeholder = account.map_or("Your name", |a| a.0);
-        let joinable = !self.code.trim().is_empty();
-        let mut server = vec![
-            text_input("wss://…", &prefs.listen_together_server_url)
-                .on_input(|s| Message::Together(Msg::Server(s)))
-                .padding([8, 12])
-                .size(13)
-                .font(Font::MONOSPACE)
-                .style(ui::field_style)
-                .into(),
-        ];
-        if prefs.listen_together_server_url != lt::DEFAULT_SERVER_URL {
-            server.push(ui::pill_button(
-                "Use Metrolist's Server",
-                Message::Together(Msg::UseDefaultServer),
-            ));
-        }
-        body.push(group(
-            Some("Name"),
-            vec![
-                text_input(placeholder, &prefs.listen_together_username)
-                    .on_input(|s| Message::Together(Msg::Name(s)))
-                    .padding([8, 12])
-                    .size(14)
-                    .style(ui::field_style)
-                    .into(),
-            ],
-            Some("Everyone in the room sees it."),
-        ))
-        .push(group(
-            None,
-            vec![ui::accent_button(
-                "Start a Room",
-                Some(PEOPLE),
-                Some(Message::Together(Msg::Create)),
-            )],
-            Some("You control the music. Share the room code; you let each person in."),
-        ))
-        .push(group(
-            Some("Join"),
-            vec![
-                row![
+    ) -> Vec<Vec<Element<'a, Message>>> {
+        use crate::song_menu::{Page, back, icons, note, opens, red_button, row_button};
+        let send = |msg| Message::Together(msg);
+        let open =
+            |icon, label: &str, page| opens(icon, label, Page::Together(page), theme::text());
+        let mut top = vec![back(PEOPLE, "Listen Together", Page::Actions)];
+        top.extend(
+            (self.notice.as_deref()).map(|notice| note(ui::fit(notice, MENU_WIDTH - 44.0, 14.0))),
+        );
+        match self.status {
+            Status::Idle => {
+                let joinable = self.code.trim().len() >= 4;
+                let join = row![
                     text_input("Room code", &self.code)
-                        .on_input(|s| Message::Together(Msg::Code(s.to_uppercase())))
-                        .on_submit(Message::Together(Msg::Join))
-                        .padding([8, 12])
-                        .size(15)
+                        .on_input(move |s| send(Msg::Code(s.to_uppercase())))
+                        .on_submit(send(Msg::Join))
+                        .padding([6, 10])
+                        .size(14)
                         .font(Font::MONOSPACE)
                         .style(ui::field_style),
-                    button(text("Join Room").size(14).font(theme::weight(Weight::Medium)))
-                        .padding([8, 16])
-                        .on_press_maybe(joinable.then_some(Message::Together(Msg::Join)))
-                        .style(pill),
+                    round(icons::FORWARD, joinable.then_some(send(Msg::Join)), true),
                 ]
-                .spacing(10)
-                .align_y(Alignment::Center)
-                .into(),
-            ],
-            Some("The host's music plays here, in step with theirs."),
-        ))
-        .push(group(
-            Some("Server"),
-            server,
-            Some("Rooms are shared with Metrolist on the same server, so Android friends can join too."),
-        ))
+                .spacing(6)
+                .align_y(Alignment::Center);
+                let name = prefs.listen_together_username.trim();
+                let name = if name.is_empty() {
+                    account.map_or("Name", |a| a.0)
+                } else {
+                    name
+                };
+                vec![
+                    top,
+                    vec![
+                        row_button(PEOPLE, "Start a Room", send(Msg::Create)),
+                        line(join, 4.0),
+                    ],
+                    vec![
+                        open(crate::shell::icons::PERSON, name, MenuPage::Name),
+                        open(crate::settings::icons::GLOBE, "Server", MenuPage::Server),
+                    ],
+                ]
+            }
+            Status::Connecting | Status::WaitingForApproval => {
+                top.push(note(if self.status == Status::Connecting {
+                    "Connecting…"
+                } else {
+                    "Waiting for the host…"
+                }));
+                vec![top, vec![red_button(CLOSE, "Cancel", send(Msg::Leave))]]
+            }
+            Status::InRoom | Status::Reconnecting => self.room_menu(top, covers),
+        }
     }
 
-    fn room_sections<'a>(
+    fn room_menu<'a>(
         &'a self,
-        mut body: iced::widget::Column<'a, Message>,
-        my_photo: Option<&'a str>,
+        mut top: Vec<Element<'a, Message>>,
         covers: &'a ui::Covers,
-    ) -> iced::widget::Column<'a, Message> {
-        let mut head = column![
-            text(if self.is_host() {
-                "You're the host"
-            } else {
-                "Listening along"
-            })
-            .size(13)
-            .color(theme::secondary()),
+    ) -> Vec<Vec<Element<'a, Message>>> {
+        use crate::song_menu::{Page, icons, note, opens, red_button};
+        let send = |msg| Message::Together(msg);
+        let open =
+            |icon, label: &str, page| opens(icon, label, Page::Together(page), theme::text());
+        let code = row![
             text(self.room_code.as_deref().unwrap_or_default())
-                .size(34)
+                .size(20)
                 .font(Font {
                     weight: Weight::Bold,
                     ..Font::MONOSPACE
-                }),
-        ]
-        .spacing(4);
-        if self.status == Status::Reconnecting {
-            head = head.push(text("Reconnecting…").size(12).color(ORANGE));
-        }
-        body = body.push(group(
-            None,
-            vec![
-                head.into(),
-                ui::pill_button(
-                    if self.copied {
-                        "Copied"
-                    } else {
-                        "Copy Room Code"
-                    },
-                    Message::Together(Msg::CopyCode),
-                ),
-            ],
-            self.is_guest()
-                .then_some("The host controls the music. Suggest songs from any song's menu."),
-        ));
-        if self.is_host() && !self.join_requests.is_empty() {
-            body = body.push(group(
-                Some("Wants to Join"),
-                self.join_requests
-                    .iter()
-                    .map(|p::Pair(id, username)| {
-                        let name = split(username).0;
-                        member_row(
-                            member_picture(name, self.picture(id, username, None), false, covers),
-                            text(name).size(14).into(),
-                            row![
-                                small_button(
-                                    "Decline",
-                                    Message::Together(Msg::Reject(id.clone())),
-                                    false
-                                ),
-                                small_button(
-                                    "Let In",
-                                    Message::Together(Msg::Approve(id.clone())),
-                                    true
-                                ),
-                            ]
-                            .spacing(6)
-                            .into(),
-                        )
-                    })
-                    .collect(),
-                None,
-            ));
-        }
-        if self.is_host() && !self.suggestions.is_empty() {
-            body = body.push(group(
-                Some("Suggestions"),
-                self.suggestions
-                    .iter()
-                    .map(|s| {
-                        let from = split(&s.from_username).0;
-                        member_row(
-                            Space::new().width(0).into(),
-                            column![
-                                text(ui::fit(&s.track.title, 230.0, 14.0)).size(14),
-                                text(ui::fit(
-                                    &format!("{} · from {from}", s.track.artist),
-                                    230.0,
-                                    12.0
-                                ))
-                                .size(12)
-                                .color(theme::secondary()),
-                            ]
-                            .spacing(2)
-                            .into(),
-                            row![
-                                small_button(
-                                    "Skip",
-                                    Message::Together(Msg::RejectSuggestion(s.id.clone())),
-                                    false
-                                ),
-                                small_button(
-                                    "Play Next",
-                                    Message::Together(Msg::ApproveSuggestion(s.id.clone())),
-                                    true
-                                ),
-                            ]
-                            .spacing(6)
-                            .into(),
-                        )
-                    })
-                    .collect(),
-                None,
-            ));
-        }
-        let me = self.my_user_id.as_deref();
-        body.push(group(
-            Some("In the Room"),
-            self.users
-                .iter()
-                .map(|user| {
-                    let name = split(&user.username).0;
-                    let mine = me == Some(user.user_id.as_str());
-                    let label = if mine {
-                        format!("{name} (you)")
-                    } else {
-                        name.to_owned()
-                    };
-                    let mut trailing = row![].spacing(6).align_y(Alignment::Center);
-                    if !user.is_connected {
-                        trailing = trailing.push(text("Away").size(12).color(theme::secondary()));
-                    }
-                    if self.is_host() && !mine {
-                        trailing = trailing
-                            .push(small_button(
-                                "Make Host",
-                                Message::Together(Msg::MakeHost(user.user_id.clone())),
-                                false,
-                            ))
-                            .push(small_button(
-                                "Remove",
-                                Message::Together(Msg::Kick(user.user_id.clone())),
-                                false,
-                            ));
-                    }
-                    member_row(
-                        member_picture(
-                            name,
-                            self.picture(&user.user_id, &user.username, my_photo),
-                            user.is_host,
-                            covers,
-                        ),
-                        text(ui::fit(&label, 200.0, 14.0)).size(14).into(),
-                        trailing.into(),
-                    )
                 })
-                .collect(),
-            None,
-        ))
-        .push(
-            button(
-                text("Leave Room")
-                    .size(14)
-                    .font(theme::weight(Weight::Medium))
-                    .color(theme::CLOSE),
-            )
-            .padding([8, 16])
-            .on_press(Message::Together(Msg::Leave))
-            .style(pill),
-        )
+                .width(Length::Fill),
+            round(
+                if self.copied {
+                    icons::CHECK
+                } else {
+                    icons::COPY
+                },
+                Some(send(Msg::CopyCode)),
+                self.copied,
+            ),
+        ]
+        .align_y(Alignment::Center);
+        top.push(line(code, crate::song_menu::ROW_INSET));
+        top.push(note(match self.status {
+            Status::Reconnecting => "Reconnecting…",
+            _ if self.is_host() => "You're the host",
+            _ => "The host picks the music",
+        }));
+        let knocks = (self.is_host().then_some(&self.join_requests))
+            .into_iter()
+            .flatten()
+            .map(|p::Pair(id, username)| {
+                let name = split(username).0;
+                person(
+                    member_picture(name, self.picture(id, username, None), false, covers),
+                    format!("{name} wants to join"),
+                    vec![
+                        round(CLOSE, Some(send(Msg::Reject(id.clone()))), false),
+                        round(icons::CHECK, Some(send(Msg::Approve(id.clone()))), true),
+                    ],
+                )
+            })
+            .collect();
+        let mut more = vec![open(
+            PEOPLE,
+            &format!("People · {}", self.users.len()),
+            MenuPage::People,
+        )];
+        if self.is_host() {
+            more.push(open(
+                icons::PLAY_NEXT,
+                &format!("Suggestions · {}", self.suggestions.len()),
+                MenuPage::Suggestions,
+            ));
+        }
+        vec![
+            top,
+            knocks,
+            more,
+            vec![red_button(LEAVE, "Leave Room", send(Msg::Leave))],
+        ]
     }
+
+    fn people_menu<'a>(
+        &'a self,
+        account: Option<(&'a str, Option<&'a str>)>,
+        covers: &'a ui::Covers,
+    ) -> Vec<Vec<Element<'a, Message>>> {
+        use crate::song_menu::{Page, back};
+        let send = |msg| Message::Together(msg);
+        let main = Page::Together(MenuPage::Main);
+        let me = self.my_user_id.as_deref();
+        let people = self.users.iter().map(|user| {
+            let name = split(&user.username).0;
+            let mine = me == Some(user.user_id.as_str());
+            let label = match (mine, user.is_connected) {
+                (true, _) => format!("{name} (you)"),
+                (false, false) => format!("{name} · Away"),
+                (false, true) => name.to_owned(),
+            };
+            let photo = account.and_then(|a| a.1);
+            let buttons = if self.is_host() && !mine {
+                vec![
+                    round(
+                        CROWN,
+                        Some(send(Msg::MakeHost(user.user_id.clone()))),
+                        false,
+                    ),
+                    round(CLOSE, Some(send(Msg::Kick(user.user_id.clone()))), false),
+                ]
+            } else {
+                Vec::new()
+            };
+            let picture = self.picture(&user.user_id, &user.username, photo);
+            person(
+                member_picture(name, picture, user.is_host, covers),
+                label,
+                buttons,
+            )
+        });
+        vec![vec![back(PEOPLE, "People", main)], people.collect()]
+    }
+
+    fn suggestions_menu<'a>(&'a self) -> Vec<Vec<Element<'a, Message>>> {
+        use crate::song_menu::{Page, back, icons, note};
+        let send = |msg| Message::Together(msg);
+        let main = Page::Together(MenuPage::Main);
+        let mut rows: Vec<Element<'a, Message>> = self
+            .suggestions
+            .iter()
+            .map(|s| {
+                let from = split(&s.from_username).0;
+                person(
+                    Space::new().width(0).into(),
+                    format!("{} · {from}", s.track.title),
+                    vec![
+                        round(
+                            CLOSE,
+                            Some(send(Msg::RejectSuggestion(s.id.clone()))),
+                            false,
+                        ),
+                        round(
+                            icons::PLAY_NEXT,
+                            Some(send(Msg::ApproveSuggestion(s.id.clone()))),
+                            true,
+                        ),
+                    ],
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(note("Guests suggest from a song's menu"));
+        }
+        vec![vec![back(icons::PLAY_NEXT, "Suggestions", main)], rows]
+    }
+
+    fn field_menu<'a>(
+        page: MenuPage,
+        prefs: &'a SettingsStore,
+        account: Option<(&'a str, Option<&'a str>)>,
+    ) -> Vec<Vec<Element<'a, Message>>> {
+        use crate::song_menu::{Page, back, note, row_button};
+        let send = |msg| Message::Together(msg);
+        let main = Page::Together(MenuPage::Main);
+        match page {
+            MenuPage::Name => {
+                let field = text_input(
+                    account.map_or("Your name", |a| a.0),
+                    &prefs.listen_together_username,
+                )
+                .on_input(move |s| send(Msg::Name(s)))
+                .on_submit(Message::MenuAction(crate::song_menu::Action::Open(
+                    main.clone(),
+                )))
+                .padding([6, 10])
+                .size(14)
+                .style(ui::field_style);
+                vec![
+                    vec![back(crate::shell::icons::PERSON, "Name", main)],
+                    vec![line(field, 4.0), note("Everyone in the room sees it")],
+                ]
+            }
+            MenuPage::Server => {
+                let field = text_input("wss://…", &prefs.listen_together_server_url)
+                    .on_input(move |s| send(Msg::Server(s)))
+                    .padding([6, 10])
+                    .size(13)
+                    .font(Font::MONOSPACE)
+                    .style(ui::field_style);
+                let mut rows = vec![line(field, 4.0), note("Shared with Metrolist")];
+                if prefs.listen_together_server_url != lt::DEFAULT_SERVER_URL {
+                    rows.push(row_button(
+                        crate::settings::icons::GLOBE,
+                        "Use Metrolist's Server",
+                        send(Msg::UseDefaultServer),
+                    ));
+                }
+                vec![
+                    vec![back(crate::settings::icons::GLOBE, "Server", main)],
+                    rows,
+                ]
+            }
+            _ => unreachable!("`menu_sections` sends only these here"),
+        }
+    }
+}
+
+/// Listen Together's pages in a song's ⋯ menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPage {
+    Main,
+    People,
+    Suggestions,
+    Name,
+    Server,
+}
+
+/// The menu's width on Listen Together's pages: room for a name and two buttons.
+pub(crate) const MENU_WIDTH: f32 = 300.0;
+
+/// A menu row holding `content`, `inset` from its sides.
+fn line<'a>(content: impl Into<Element<'a, Message>>, inset: f32) -> Element<'a, Message> {
+    container(content)
+        .center_y(crate::song_menu::ITEM)
+        .padding([0.0, inset])
+        .width(Length::Fill)
+        .into()
+}
+
+/// A member's row: their picture, `label`, then `buttons`.
+fn person<'a>(
+    picture: Element<'a, Message>,
+    label: String,
+    buttons: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let room = MENU_WIDTH - 2.0 * crate::song_menu::PAD - 70.0 - 34.0 * buttons.len() as f32;
+    let label = text(ui::fit(&label, room, 14.0))
+        .size(14)
+        .wrapping(text::Wrapping::None)
+        .width(Length::Fill);
+    let content = row![picture, label]
+        .extend(buttons)
+        .spacing(6)
+        .align_y(Alignment::Center);
+    line(content, 10.0)
+}
+
+/// A round icon button; `strong` in the accent colour.
+fn round<'a>(icon: &'static [u8], message: Option<Message>, strong: bool) -> Element<'a, Message> {
+    let strong = strong && message.is_some();
+    let tint = if strong {
+        theme::ON_ACCENT
+    } else {
+        theme::text()
+    };
+    button(
+        container(ui::icon(icon, 14.0).style(move |_, _| svg::Style { color: Some(tint) }))
+            .center(28),
+    )
+    .padding(0)
+    .on_press_maybe(message)
+    .style(move |_, status| button::Style {
+        background: Some(Background::Color(match (strong, status) {
+            (true, button::Status::Hovered) => theme::accent_hover(),
+            (true, _) => theme::accent(),
+            (false, button::Status::Hovered | button::Status::Pressed) => theme::pressed(),
+            (false, _) => theme::hover(),
+        })),
+        border: Border::default().rounded(crate::theme::PILL),
+        ..button::Style::default()
+    })
+    .into()
 }
 
 /// The pause before reconnect attempt `attempt`: doubling up to 30 s, or what
@@ -1541,88 +1623,6 @@ fn noise() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos()) as f64
         / 1e9
-}
-
-const ORANGE: Color = Color::from_rgb(1.0, 0.62, 0.04);
-
-fn pill(_: &iced::Theme, status: button::Status) -> button::Style {
-    button::Style {
-        background: Some(Background::Color(match status {
-            button::Status::Hovered => theme::pressed(),
-            _ => theme::hover(),
-        })),
-        border: Border::default().rounded(crate::theme::PILL),
-        text_color: if status == button::Status::Disabled {
-            theme::secondary()
-        } else {
-            theme::text()
-        },
-        ..button::Style::default()
-    }
-}
-
-fn small_button<'a>(label: &'a str, message: Message, strong: bool) -> Element<'a, Message> {
-    button(text(label).size(12).font(theme::weight(Weight::Semibold)))
-        .padding([5, 11])
-        .on_press(message)
-        .style(move |_, status| button::Style {
-            background: Some(Background::Color(match (strong, status) {
-                (true, button::Status::Hovered) => theme::accent_hover(),
-                (true, _) => theme::accent(),
-                (false, button::Status::Hovered) => theme::pressed(),
-                (false, _) => theme::hover(),
-            })),
-            border: Border::default().rounded(crate::theme::PILL),
-            text_color: if strong {
-                theme::background()
-            } else {
-                theme::text()
-            },
-            ..button::Style::default()
-        })
-        .into()
-}
-
-/// A section: an optional title, rows on a rounded card, an optional footnote.
-fn group<'a>(
-    title: Option<&'a str>,
-    rows: Vec<Element<'a, Message>>,
-    footer: Option<&'a str>,
-) -> Element<'a, Message> {
-    let mut section = column![].spacing(6);
-    if let Some(title) = title {
-        section = section.push(
-            text(title.to_uppercase())
-                .size(11)
-                .font(theme::weight(Weight::Semibold))
-                .color(theme::secondary()),
-        );
-    }
-    section = section.push(
-        container(column(rows).spacing(12))
-            .width(Length::Fill)
-            .padding(14)
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::hover())),
-                border: Border::default().rounded(14),
-                ..container::Style::default()
-            }),
-    );
-    if let Some(footer) = footer {
-        section = section.push(text(footer).size(12).color(theme::secondary()));
-    }
-    section.into()
-}
-
-fn member_row<'a>(
-    picture: Element<'a, Message>,
-    label: Element<'a, Message>,
-    trailing: Element<'a, Message>,
-) -> Element<'a, Message> {
-    row![picture, container(label).width(Length::Fill), trailing]
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .into()
 }
 
 /// A member's YouTube picture, or their initial on a colour of their own,
@@ -1698,10 +1698,12 @@ fn member_picture<'a>(
 
 /// `person.2.wave.2`.
 pub const PEOPLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="10.5" r="2.4"/><circle cx="15.2" cy="9.5" r="2.1"/><path d="M4.8 20c.3-2.7 1.9-4.2 4.2-4.2s3.9 1.5 4.2 4.2M13.4 14.4c.6-.3 1.2-.4 1.8-.4 2.2 0 3.7 1.4 4 4M5 5.5a5.5 5.5 0 0 0 0 7M3 3.5a8.5 8.5 0 0 0 0 11M19 5.5a5.5 5.5 0 0 1 0 7M21 3.5a8.5 8.5 0 0 1 0 11"/></g></svg>"##;
+/// The menu's ✕.
+const CLOSE: &[u8] = crate::downloads::icons::CLOSE;
+/// Out through a door.
+const LEAVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M20 12H9M16 8l4 4-4 4"/></g></svg>"##;
 /// `crown.fill`.
 const CROWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z" fill="#fff"/></svg>"##;
-/// `info.circle`.
-const INFO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></g></svg>"##;
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,5 @@
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use reqwest::header::HeaderMap;
 
@@ -20,11 +21,43 @@ pub enum Session {
     Mock(MockHandler),
 }
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest wait for more of an answer (URLSession's default).
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn with_timeouts() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+}
+
 impl Session {
     /// Swift `URLSession.shared`.
     pub fn shared() -> Session {
-        static SHARED: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
-        Session::Live(SHARED.clone())
+        Session::Live(Session::client())
+    }
+
+    /// The client of `shared`. A server that stops answering fails the
+    /// request, as after URLSession's `timeoutInterval`; a long download goes on.
+    pub fn client() -> reqwest::Client {
+        static SHARED: LazyLock<reqwest::Client> =
+            LazyLock::new(|| with_timeouts().build().expect("the TLS backend starts"));
+        SHARED.clone()
+    }
+
+    /// This session, but a redirect is the answer: following it could hand
+    /// the sign-in to another host.
+    pub fn without_redirects(&self) -> Session {
+        static DIRECT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+            with_timeouts()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("the TLS backend starts")
+        });
+        match self {
+            Session::Live(_) => Session::Live(DIRECT.clone()),
+            Session::Mock(_) => self.clone(),
+        }
     }
 
     pub fn mock(

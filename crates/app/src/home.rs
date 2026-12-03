@@ -1,31 +1,39 @@
-//! Home (Swift `HomeScreenView`, `KeepListeningStrip`, `MixesRow`,
-//! `RadioDialTile`, `ChipsRowView` and `ShimmerLoadingView`): mood chips,
-//! Keep Listening, Your Mixes, Quick Picks with the pinned songs first,
-//! YouTube's shelves and the account's own sections.
+//! Home (Swift `HomeScreenView`, `KeepListeningStrip`, `RadioDialTile`,
+//! `ChipsRowView` and `ShimmerLoadingView`): mood chips, then Keep Listening
+//! and Quick Picks, with the pinned songs first, in a left column (Swift
+//! `sideColumn`). YouTube's shelves and the account's own sections are beside
+//! it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::mouse;
+use iced::widget::image::FilterMethod;
 use iced::widget::{
-    Row, Space, Stack, button, column, container, image, mouse_area, row, scrollable, stack, svg,
-    text,
+    Row, Space, button, column, container, image, mouse_area, pin, row, scrollable, stack, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians,
-    Subscription, Task,
+    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Point,
+    Radians, Rectangle, Rotation, Size, Subscription, Task, Vector,
 };
 use trop::audio::player_controller::player_controller::State as PlayState;
+use trop::detail::detail_models::PodcastDetailInfo;
+use trop::home::mixes::Mix;
 use trop::networking::models::home_page::{HomePageChip, HomeSection};
-use trop::networking::models::yt_item::{PodcastItem, SongItem, YTItem};
+use trop::networking::models::yt_item::{EpisodeItem, PodcastItem, SongItem, YTItem};
+use trop::services::personalization_service::RadioOptions;
 use trop::settings::settings_store::QuickPicksSize;
+use trop::utilities::connectivity::Connectivity;
 
+use crate::frame::{at, between, frame};
+use crate::glide::Glide;
 use crate::services::{HomeFeed, QUICK_PICKS_COUNT, Services};
 use crate::ui::{self, Covers};
-use crate::{App, Detail, Load, Message, Route, theme};
+use crate::woof_look::blend;
+use crate::{App, Detail, Load, Message, Route, collections, releases, theme, tiles};
 
 /// Home's state in the app.
 pub struct Home {
@@ -36,6 +44,9 @@ pub struct Home {
     pub spread: bool,
     /// When Keep Listening last spread or stacked, for its spring.
     pub spread_at: Option<Instant>,
+    /// Quick Picks' page.
+    pub picks_page: Glide,
+    swipe: Swipe,
     /// Episode video id → its show's browse id, for the podcast tiles.
     pub episode_shows: HashMap<String, String>,
 }
@@ -50,19 +61,25 @@ impl Home {
         if self.spread { moved } else { 1.0 - moved }
     }
 
-    /// Keep Listening's spring is still moving.
-    pub fn spreading(&self) -> bool {
-        self.spread_at.is_some_and(|at| at.elapsed() < SPREAD_TIME)
+    /// Keep Listening's spring or Quick Picks' pages are still moving.
+    pub fn moving(&self) -> bool {
+        self.picks_page.moving() || self.spread_at.is_some_and(|at| at.elapsed() < SPREAD_TIME)
     }
 }
 
 impl Default for Home {
     fn default() -> Self {
+        // Dev aid: WOOF_SPREAD=1 spreads Keep Listening, and WOOF_PICKS=0.5
+        // holds Quick Picks that many pages along.
+        let picks_page = std::env::var("WOOF_PICKS").ok();
+        let picks_page = picks_page.and_then(|page| page.parse().ok());
         Self {
             feed: Load::Loading,
             pins: Vec::new(),
-            spread: false,
+            spread: std::env::var("WOOF_SPREAD").is_ok(),
             spread_at: None,
+            picks_page: Glide::at(picks_page.unwrap_or(0.0)),
+            swipe: Swipe::default(),
             episode_shows: HashMap::new(),
         }
     }
@@ -79,6 +96,14 @@ pub enum Msg {
     ChipsWheel(mouse::ScrollDelta),
     Scrolled(scrollable::Viewport),
     ToggleKeepListening,
+    /// Turns to this page of Quick Picks.
+    PicksPage(usize),
+    /// Scrolled over Quick Picks, which end at this page: by fingers or a
+    /// wheel, or by the glide after a flick.
+    PicksScroll(mouse::ScrollDelta, usize, Glided),
+    /// A mix: its songs, then a radio of the first one.
+    PlayMix(Arc<Vec<SongItem>>),
+    MixRadio(String, Result<Vec<SongItem>, String>),
     /// A podcast tile's play button: the show's episodes.
     PlayShow(String),
     ShowLoaded(Result<Arc<Vec<SongItem>>, String>),
@@ -96,12 +121,28 @@ pub fn load(services: &Arc<Services>) -> Task<Message> {
             services.clone().home_fetch(),
             move |result| Message::HomeLoaded(load, result),
         )),
-        Task::perform(services.clone().home_phase2(), updated),
+        Task::perform(services.clone().home_phase2(load), updated),
     ])
 }
 
 impl App {
     pub(crate) fn update_home(&mut self, msg: Msg) -> Task<Message> {
+        match msg {
+            msg @ (Msg::Updated(..) | Msg::ChipsWheel(..) | Msg::Chip(..) | Msg::Scrolled(..)) => {
+                self.update_home_updated(msg)
+            }
+            msg @ (Msg::ToggleKeepListening | Msg::PicksPage(..) | Msg::PicksScroll(..)) => {
+                self.update_home_toggle_keep_listening(msg)
+            }
+            msg @ (Msg::PlayMix(..)
+            | Msg::MixRadio(..)
+            | Msg::PlayShow(..)
+            | Msg::ShowLoaded(..)
+            | Msg::Pulse) => self.update_home_play_mix(msg),
+        }
+    }
+
+    fn update_home_updated(&mut self, msg: Msg) -> Task<Message> {
         match msg {
             Msg::Updated(load, _) if load != self.services.home_generation() => Task::none(),
             Msg::Updated(_, feed) => {
@@ -111,17 +152,13 @@ impl App {
                 }
                 self.show_home(feed)
             }
-            Msg::ChipsWheel(delta) => {
-                // iced's scroll areas move 60 px per wheel line.
-                let down = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => y * 60.0,
-                    mouse::ScrollDelta::Pixels { y, .. } => y,
-                };
-                iced::widget::operation::scroll_by(
-                    CHIPS_SCROLL,
-                    scrollable::AbsoluteOffset { x: -down, y: 0.0 },
-                )
-            }
+            Msg::ChipsWheel(delta) => iced::widget::operation::scroll_by(
+                crate::shell::CHIPS_SCROLL,
+                scrollable::AbsoluteOffset {
+                    x: -pixels(delta).y,
+                    y: 0.0,
+                },
+            ),
             Msg::Chip(chip) => {
                 if let Load::Loaded(feed) = &mut self.home.feed {
                     let closing = feed.chip.as_deref() == Some(chip.title.as_str());
@@ -152,10 +189,83 @@ impl App {
                     Message::Home(Msg::Updated(load, feed))
                 })
             }
+            _ => unreachable!("`update_home` sends only these here"),
+        }
+    }
+
+    fn update_home_toggle_keep_listening(&mut self, msg: Msg) -> Task<Message> {
+        match msg {
             Msg::ToggleKeepListening => {
                 self.home.spread = !self.home.spread;
                 // ponytail: a toggle mid-spring restarts it from the other end; carry the spring's position if that jump shows.
                 self.home.spread_at = Some(Instant::now());
+                Task::none()
+            }
+            Msg::PicksPage(page) => {
+                self.home.picks_page.go(page as f32, crate::dock::TAB_TIME);
+                Task::none()
+            }
+            Msg::PicksScroll(delta, last, Glided(glided)) => {
+                let delta = pixels(delta);
+                if delta.x.abs() <= delta.y.abs() && delta != Vector::ZERO {
+                    return iced::widget::operation::scroll_by(
+                        ASIDE_SCROLL,
+                        scrollable::AbsoluteOffset {
+                            x: 0.0,
+                            y: -delta.y,
+                        },
+                    );
+                }
+                if glided {
+                    return Task::none();
+                }
+                let page = (self.home.picks_page.target() as usize).min(last);
+                let to = match self.home.swipe.moved(delta.x, Instant::now()) {
+                    Some(Turn::Back) => page.saturating_sub(1),
+                    Some(Turn::On) => (page + 1).min(last),
+                    None => page,
+                };
+                if to == page {
+                    return Task::none();
+                }
+                self.update_home(Msg::PicksPage(to))
+            }
+            _ => unreachable!("`update_home` sends only these here"),
+        }
+    }
+
+    fn update_home_play_mix(&mut self, msg: Msg) -> Task<Message> {
+        match msg {
+            Msg::PlayMix(songs) => {
+                let seed = songs.iter().find(|song| song.is_available());
+                let radio = seed.map_or_else(Task::none, |song| {
+                    let id = song.video_id.clone();
+                    Task::perform(
+                        self.services
+                            .clone()
+                            .radio(id.clone(), RadioOptions::default()),
+                        move |result| {
+                            let songs = result.map(|(songs, _)| songs);
+                            Message::Home(Msg::MixRadio(id.clone(), songs))
+                        },
+                    )
+                });
+                Task::batch([self.update(Message::PlayQueue(songs, 0)), radio])
+            }
+            Msg::MixRadio(seed, Ok(mut songs)) => {
+                let queue = &mut self.player.queue;
+                let queued = queue.songs.clone();
+                let known: HashSet<&str> =
+                    queued.iter().map(|song| song.video_id.as_str()).collect();
+                // Another queue can have replaced the mix meanwhile.
+                if known.contains(seed.as_str()) {
+                    songs.retain(|song| !known.contains(song.video_id.as_str()));
+                    queue.append(&songs);
+                }
+                Task::none()
+            }
+            Msg::MixRadio(_, Err(error)) => {
+                log::warn!("A mix's radio failed: {error}");
                 Task::none()
             }
             Msg::PlayShow(browse_id) => Task::perform(
@@ -174,6 +284,7 @@ impl App {
             }
             Msg::ShowLoaded(_) => self.notify("The show's episodes did not load."),
             Msg::Pulse => Task::none(),
+            _ => unreachable!("`update_home` sends only these here"),
         }
     }
 
@@ -184,17 +295,33 @@ impl App {
         let urls: Vec<String> = feed
             .sections
             .iter()
-            .flat_map(|section| section.items().iter().take(QUICK_PICKS_COUNT))
-            .filter_map(|item| item.thumbnail_url().map(str::to_owned))
+            .flat_map(|section| {
+                let items = section.items();
+                ui::cover_urls(items, usize::MAX, YTItem::are_all_videos(items))
+            })
             .chain(
                 self.home
                     .pins
                     .iter()
                     .filter_map(|song| song.thumbnail_url.clone()),
             )
+            .chain(
+                feed.mixes
+                    .iter()
+                    .filter_map(|mix| mix.songs.first()?.thumbnail_url.clone()),
+            )
+            .collect();
+        let shows: Vec<String> = feed
+            .sections
+            .iter()
+            .flat_map(|section| section.items())
+            .filter_map(|item| match item {
+                YTItem::Podcast(podcast) => podcast.thumbnail_url.clone(),
+                _ => None,
+            })
             .collect();
         self.home.feed = Load::Loaded(feed);
-        self.fetch_covers(urls)
+        Task::batch([self.fetch_covers(urls), self.find_colors(shows)])
     }
 
     /// Swift `PinState.toggle`: pins or unpins the song in Quick Picks.
@@ -220,7 +347,7 @@ impl App {
             Load::Loaded(feed) => feed.chip_loading || feed.loading_more,
             Load::Failed(_) => false,
         };
-        if busy && matches!(self.route(), Route::Home) {
+        if busy && matches!(self.route(), Route::Home) && !Connectivity::is_offline() {
             iced::time::every(Duration::from_millis(50)).map(|_| Message::Home(Msg::Pulse))
         } else {
             Subscription::none()
@@ -228,23 +355,80 @@ impl App {
     }
 }
 
+/// How far a scroll moves, in pixels: iced's scroll areas move 60 per wheel
+/// line.
+fn pixels(delta: mouse::ScrollDelta) -> Vector {
+    match delta {
+        mouse::ScrollDelta::Lines { x, y } => Vector::new(x, y) * 60.0,
+        mouse::ScrollDelta::Pixels { x, y } => Vector::new(x, y),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Glided(bool);
+
+/// A sideways scroll, which turns one page however far it goes. It ends when
+/// the fingers lift or rest.
+#[derive(Default)]
+struct Swipe {
+    last: Option<Instant>,
+    travelled: f32,
+    has_turned: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Turn {
+    Back,
+    On,
+}
+
+impl Swipe {
+    const DISTANCE: f32 = 40.0;
+    const REST: Duration = Duration::from_millis(150);
+
+    fn moved(&mut self, x: f32, now: Instant) -> Option<Turn> {
+        // A touchpad's lift is a scroll by nothing.
+        if x == 0.0 || self.last.is_none_or(|last| now - last > Self::REST) {
+            *self = Self::default();
+        }
+        self.last = Some(now);
+        self.travelled += x;
+        if self.has_turned || self.travelled.abs() < Self::DISTANCE {
+            return None;
+        }
+        self.has_turned = true;
+        Some(if self.travelled > 0.0 {
+            Turn::Back
+        } else {
+            Turn::On
+        })
+    }
+}
+
 // MARK: - Page
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
+    if Connectivity::is_offline() {
+        return crate::offline::view(app);
+    }
+    let side = if app.dock().small {
+        &SMALL_ASIDE
+    } else {
+        &ASIDE
+    };
     let feed = match &app.home.feed {
         Load::Loaded(feed) => feed,
         Load::Loading => {
             let prefs = &app.settings.prefs;
-            return page(
-                placeholders(prefs.show_quick_picks.then_some(prefs.quick_picks_size)),
-                true,
-            );
+            let picks = prefs.show_quick_picks.then_some(prefs.quick_picks_size);
+            return beside(side_placeholders(side, picks), side, placeholders());
         }
         Load::Failed(error) => return ui::status(Some(error), Message::Retry),
     };
     let covers = &app.covers;
     let playing = app.player.song().map(|song| song.video_id.as_str());
     let mut sections: Vec<Element<'_, Message>> = Vec::new();
+    let mut aside = Vec::new();
     if feed.chip_loading {
         // YouTube localises chip titles; "Podcast" matches English and Italian.
         let podcasts = feed
@@ -253,33 +437,20 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .is_some_and(|chip| chip.to_lowercase().contains("podcast"));
         sections.extend(chip_placeholders(podcasts));
     } else {
-        // Swift shows the Recap card in Keep Listening's place.
-        let recap = app.profile.home_card(&app.settings.prefs);
-        let has_recap = recap.is_some();
-        sections.extend(recap);
+        // Swift shows the Recap card in Keep Listening's place. It's too wide
+        // for the column, so here it leads the page.
+        sections.extend(app.profile.home_card(&app.settings.prefs));
+        if !feed.mixes.is_empty() {
+            sections.push(mixes(covers, &feed.mixes));
+        }
         for section in &feed.sections {
             match section {
                 HomeSection::QuickPicks(items) => {
                     let size = app.settings.prefs.quick_picks_size;
-                    let side = pick_side(app.page_width());
-                    sections.extend(quick_picks(
-                        covers,
-                        items,
-                        &app.home.pins,
-                        playing,
-                        size,
-                        side,
-                    ));
+                    aside.extend(quick_picks(covers, items, &app.home, playing, size, side));
                 }
                 HomeSection::KeepListening(items) => {
-                    if !has_recap {
-                        sections.push(keep_listening(
-                            covers,
-                            items,
-                            app.home.spread,
-                            app.home.spread_amount(),
-                        ));
-                    }
+                    aside.push(keep_listening(covers, items, &app.home, side));
                 }
                 section
                     if section
@@ -297,12 +468,22 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         HomeSection::HomePage(shelf, _) => shelf.is_songs_only(),
                         _ => false,
                     };
+                    let items = section.items();
+                    let shape = if rows {
+                        ui::Shelf::Rows
+                    } else if !app.settings.prefs.hide_videos && YTItem::are_all_videos(items) {
+                        ui::Shelf::Videos
+                    } else {
+                        ui::Shelf::Cards
+                    };
                     sections.push(ui::shelf(
                         covers,
                         section.display_title(),
-                        section.items(),
-                        rows,
+                        items,
+                        shape,
+                        &ui::songs_of(items),
                         playing,
+                        app.likes(),
                     ));
                 }
             }
@@ -311,159 +492,219 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             sections.push(cards_placeholder(3));
         }
     }
-    page(sections, !feed.chips.is_empty())
+    beside(aside, side, sections)
 }
 
-const CHIPS_SCROLL: &str = "home-chips";
-/// The chips' glass ids, one per chip from here up.
-const CHIP_GLASS: u64 = 200;
-
-/// Height of the chips row under Home's title, with its gaps above and below.
-pub(crate) const CHIPS: f32 = CHIPS_TOP + CHIP_HEIGHT + 12.0;
-/// Room between the title's tabs and the chips.
-const CHIPS_TOP: f32 = 10.0;
-const CHIP_HEIGHT: f32 = 34.0;
-
-/// Home's mood chips, which stay under the title while the page scrolls:
-/// shimmers while Home loads, nothing when it has none.
-pub(crate) fn chips(app: &App) -> Option<Element<'_, Message>> {
-    let row: Element<'_, Message> = match &app.home.feed {
-        Load::Loading => Row::with_children((0..6).map(|_| shimmer(80.0, CHIP_HEIGHT, 17.0)))
-            .spacing(8)
-            .into(),
-        Load::Loaded(feed) if !feed.chips.is_empty() => {
-            // Frosted, since the page scrolls under them.
-            let chips = Row::with_children(feed.chips.iter().enumerate().map(|(index, chip)| {
-                ui::glass_hug(
-                    CHIP_GLASS + index as u64,
-                    CHIP_HEIGHT / 2.0,
-                    ui::chip(
-                        &chip.title,
-                        feed.chip.as_deref() == Some(chip.title.as_str()),
-                        Message::Home(Msg::Chip(chip.clone())),
-                    ),
-                )
-            }))
-            .spacing(8);
-            let chips = scrollable(chips)
-                .id(CHIPS_SCROLL)
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::hidden(),
-                ))
-                .width(Length::Shrink);
-            // A mouse wheel only turns up and down: that moves the chips sideways.
-            mouse_area(chips)
-                .on_scroll(|delta| Message::Home(Msg::ChipsWheel(delta)))
-                .into()
-        }
-        _ => return None,
-    };
-    Some(
-        container(row)
-            .padding(Padding {
-                top: CHIPS_TOP,
-                left: ui::CONTENT_PADDING.left,
-                right: ui::CONTENT_PADDING.right,
-                ..Padding::ZERO
-            })
-            .height(CHIPS)
-            .into(),
-    )
-}
-
-/// `ui::scroll_page`, reporting the viewport so the next page loads near the
-/// end; `chips` leaves room at the top for the chips row.
-fn page(sections: Vec<Element<'_, Message>>, chips: bool) -> Element<'_, Message> {
-    let mut padding = ui::CONTENT_PADDING;
-    if chips {
-        padding.top += CHIPS;
+/// Home's moods: shimmers while Home loads, nothing offline or when it has none.
+pub(crate) fn chips(app: &App) -> Vec<Element<'_, Message>> {
+    if Connectivity::is_offline() {
+        return Vec::new();
     }
-    scrollable(column(sections).spacing(40).padding(padding))
+    match &app.home.feed {
+        Load::Loading => (0..6)
+            .map(|_| shimmer(80.0, crate::shell::CONTROL, crate::shell::CONTROL / 2.0))
+            .collect(),
+        Load::Loaded(feed) => feed
+            .chips
+            .iter()
+            .map(|chip| {
+                ui::chip(
+                    &chip.title,
+                    feed.chip.as_deref() == Some(chip.title.as_str()),
+                    Message::Home(Msg::Chip(chip.clone())),
+                )
+            })
+            .collect(),
+        Load::Failed(_) => Vec::new(),
+    }
+}
+
+/// `sections` in `ui::scroll_page`, reporting the viewport so the next page
+/// loads near the end. `aside` stays in a column beside them (Swift
+/// `sideColumn`), which scrolls on its own when it's too tall.
+fn beside<'a>(
+    aside: Vec<Element<'a, Message>>,
+    side: &Aside,
+    sections: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut padding = ui::content_padding();
+    let aside = (!aside.is_empty()).then(|| {
+        // What sticks out of the covers takes its room from the page's edge.
+        padding.left -= MARK_ROOM;
+        scrollable(
+            column(aside)
+                .spacing(ASIDE_SPACING)
+                .width(side.width + theme::GUTTER + MARK_ROOM)
+                .padding(ui::content_padding().right(MARK_ROOM)),
+        )
+        .id(ASIDE_SCROLL)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::hidden(),
+        ))
+        .height(Length::Fill)
+    });
+    let page = scrollable(column(sections).spacing(40).padding(padding))
         .id(ui::PAGE_SCROLL)
         .on_scroll(|viewport| Message::Home(Msg::Scrolled(viewport)))
         .direction(theme::scrollbar())
         .style(theme::page_scroll_style)
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(Length::Fill);
+    Row::new().push(aside).push(page).into()
+}
+
+/// The column beside the page.
+struct Aside {
+    width: f32,
+    /// Keep Listening's covers while stacked, and how many show.
+    kept: (f32, usize),
+}
+
+const ASIDE: Aside = Aside {
+    width: 268.0,
+    kept: (104.0, 5),
+};
+const SMALL_ASIDE: Aside = Aside {
+    width: 222.0,
+    kept: (84.0, 4),
+};
+const ASIDE_SCROLL: &str = "home-aside";
+const ASIDE_SPACING: f32 = 26.0;
+/// Between one of its titles and the covers.
+const ASIDE_GAP: f32 = 14.0;
+/// How far a cover's marks and a turned cover's corners reach past it.
+const MARK_ROOM: f32 = 12.0;
+
+/// A title of the column, with its buttons at the end.
+fn aside_title<'a>(
+    title: &'a str,
+    buttons: impl IntoIterator<Item = Element<'a, Message>>,
+) -> Element<'a, Message> {
+    row![ui::section_title(title), Space::new().width(Length::Fill)]
+        .extend(buttons)
+        .align_y(Alignment::Center)
+        .height(ARROW)
+        .into()
+}
+
+pub(crate) const ARROW: f32 = 28.0;
+
+/// A round button whose arrow, which points left, is turned by `turn`.
+pub(crate) fn arrow<'a>(turn: f32, on_press: Option<Message>) -> Element<'a, Message> {
+    let icon = ui::icon(crate::icons::BACK, 16.0)
+        .rotation(Radians(turn))
+        .opacity(if on_press.is_some() { 1.0 } else { 0.3_f32 });
+    button(icon)
+        .padding((ARROW - 16.0) / 2.0)
+        .on_press_maybe(on_press)
+        .style(|_, status| button::Style {
+            background: match status {
+                button::Status::Hovered => Some(Background::Color(theme::hover())),
+                button::Status::Pressed => Some(Background::Color(theme::pressed())),
+                _ => None,
+            },
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        })
         .into()
 }
 
 // MARK: - Quick Picks
 
-const PICK: f32 = ui::ART_MEDIUM;
-/// Space between Quick Picks cards, and between their pages.
+/// Space between Quick Picks' cards.
 const PICK_GAP: f32 = 8.0;
 
-/// Quick Picks cards' side: as many columns as fit at Swift's `artMedium`,
-/// grown to fill the page's `width` exactly.
-fn pick_side(width: f32) -> f32 {
-    let across = ((width + PICK_GAP) / (PICK + PICK_GAP)).floor().max(1.0);
-    ((width - PICK_GAP * (across - 1.0)) / across)
-        .floor()
-        .max(PICK)
+/// The side of `columns` covers across `width`.
+fn pick_side(width: f32, columns: usize) -> f32 {
+    ((width + PICK_GAP) / columns as f32 - PICK_GAP).floor()
 }
 
-/// Pinned songs, then the section's songs that aren't pinned, in pages of the Quick Picks size
-/// that wrap side by side.
+/// Pinned songs, then the section's songs that aren't pinned, in pages of
+/// `size`.
 fn quick_picks<'a>(
     covers: &'a Covers,
     items: &'a [YTItem],
-    pins: &'a [SongItem],
+    home: &'a Home,
     playing: Option<&str>,
     size: QuickPicksSize,
-    side: f32,
+    side: &Aside,
 ) -> Option<Element<'a, Message>> {
-    let pinned: HashSet<&str> = pins.iter().map(|song| song.video_id.as_str()).collect();
-    let picks = items.iter().filter_map(|item| match item {
-        YTItem::Song(song) if !pinned.contains(song.video_id.as_str()) => Some(song),
-        _ => None,
-    });
-    let cards: Vec<(&SongItem, bool)> = pins
-        .iter()
-        .map(|song| (song, true))
-        .chain(picks.map(|song| (song, false)))
-        .take(QUICK_PICKS_COUNT)
-        .collect();
+    let cards = picks(&home.pins, items);
     if cards.is_empty() {
         return None;
     }
     let queue: Arc<Vec<SongItem>> =
         Arc::new(cards.iter().map(|(song, _)| (*song).clone()).collect());
-    let pages = cards
-        .chunks(size.per_page())
-        .enumerate()
-        .map(|(page, cards)| {
-            column(
-                cards
-                    .chunks(size.columns())
-                    .enumerate()
-                    .map(|(line, cards)| {
-                        row(cards.iter().enumerate().map(|(column, (song, is_pinned))| {
-                            let index = page * size.per_page() + line * size.columns() + column;
-                            let is_playing = playing == Some(song.video_id.as_str());
-                            quick_pick(covers, song, *is_pinned, &queue, index, is_playing, side)
-                        }))
-                        .spacing(PICK_GAP)
-                        .into()
-                    }),
-            )
-            .spacing(PICK_GAP)
-            .into()
-        });
-    Some(
-        column![
-            ui::section_title("Quick Picks"),
-            // Pages side by side, as close as the cards inside them, centred.
-            container(ui::sideways(Row::with_children(pages).spacing(PICK_GAP)))
-                .center_x(Length::Fill),
+    let cover = pick_side(side.width, size.columns());
+    let rows = cards.len().div_ceil(size.columns()).min(size.rows()) as f32;
+    let area = Size::new(side.width, rows * (cover + PICK_GAP) - PICK_GAP);
+    // Pins and settings can leave fewer pages than the one it's on.
+    let last = cards.len().div_ceil(size.per_page()) - 1;
+    let page = (home.picks_page.target() as usize).min(last);
+    let at = home.picks_page.value().min(last as f32);
+    let shown = Rectangle::with_size(area).expand(MARK_ROOM);
+    let mut pages = stack![Space::new().width(area.width).height(area.height)];
+    for (number, cards) in cards.chunks(size.per_page()).enumerate() {
+        let away = number as f32 - at;
+        if away.abs() >= 1.0 {
+            continue;
+        }
+        let first = number * size.per_page();
+        let lines = cards.chunks(size.columns()).enumerate();
+        let grid = column(lines.map(|(line, cards)| {
+            let cards = cards.iter().enumerate().map(|(column, (song, is_pinned))| {
+                let index = first + line * size.columns() + column;
+                let is_playing = playing == Some(song.video_id.as_str());
+                quick_pick(covers, song, *is_pinned, &queue, index, is_playing, cover)
+            });
+            row(cards).spacing(PICK_GAP).into()
+        }))
+        .spacing(PICK_GAP);
+        // Far enough apart that no mark of the next one shows.
+        let place = Rectangle {
+            x: away * shown.width,
+            ..Rectangle::with_size(area)
+        };
+        pages = pages.push(frame(shown, place, grid));
+    }
+    let turn = |to: Option<usize>| to.map(|page| Message::Home(Msg::PicksPage(page)));
+    let arrows = (last > 0).then(|| {
+        [
+            arrow(0.0, turn(page.checked_sub(1))),
+            arrow(
+                std::f32::consts::PI,
+                turn(Some(page + 1).filter(|page| *page <= last)),
+            ),
         ]
-        .spacing(14)
-        .into(),
-    )
+    });
+    let title = aside_title("Quick Picks", arrows.into_iter().flatten());
+    let picks = column![title, pages].spacing(ASIDE_GAP);
+    if last == 0 {
+        return Some(picks.into());
+    }
+    let scroll = move |delta| {
+        let glided = Glided(crate::kinetic::gliding());
+        Message::Home(Msg::PicksScroll(delta, last, glided))
+    };
+    Some(mouse_area(picks).on_scroll(scroll).into())
 }
 
-/// Square cover with the title over a dark fade, and a pin when pinned.
-fn quick_pick<'a>(
+/// Quick Picks' songs in their order, and whether each is pinned.
+pub(crate) fn picks<'a>(pins: &'a [SongItem], items: &'a [YTItem]) -> Vec<(&'a SongItem, bool)> {
+    let pinned: HashSet<&str> = pins.iter().map(|song| song.video_id.as_str()).collect();
+    let picks = items.iter().filter_map(|item| match item {
+        YTItem::Song(song) if !pinned.contains(song.video_id.as_str()) => Some(song),
+        _ => None,
+    });
+    pins.iter()
+        .map(|song| (song, true))
+        .chain(picks.map(|song| (song, false)))
+        .take(QUICK_PICKS_COUNT)
+        .collect()
+}
+
+/// Square cover with the title over a dark fade, and its marks.
+pub(crate) fn quick_pick<'a>(
     covers: &'a Covers,
     song: &'a SongItem,
     is_pinned: bool,
@@ -498,41 +739,36 @@ fn quick_pick<'a>(
         border: Border::default().rounded(iced::border::bottom(8)),
         ..container::Style::default()
     });
-    let mut card = stack![
+    let is_playable = crate::downloads::is_playable(song);
+    let card = stack![
         art(
             covers,
             song.thumbnail_url.as_deref(),
             side,
             8.0,
-            0.0,
-            song.is_available()
+            is_playable
         ),
         container(caption).align_bottom(side),
     ];
-    if is_pinned {
-        card = card.push(
-            container(ui::icon(icons::PIN, 12.0).style(|_, _| svg::Style {
-                color: Some(theme::accent()),
-            }))
-            .padding(6)
-            .align_right(side),
-        );
-    }
+    let is_saved = crate::downloads::is_saved(&song.video_id);
+    let card = ui::marked(card, side, is_saved, is_pinned);
     crate::song_menu::on_right_click(
-        ui::clickable(card, Some(Message::PlayQueue(queue.clone(), index)), 0.0),
+        ui::clickable(
+            card,
+            is_playable.then(|| Message::PlayQueue(queue.clone(), index)),
+            0.0,
+        ),
         song,
         None,
     )
 }
 
-/// A cover image tilted by `tilt` radians and faded when unavailable; the
-/// placeholder square until it loads.
+/// A cover, faded when it can't play; the placeholder square until it loads.
 fn art<'a>(
     covers: &'a Covers,
     url: Option<&str>,
     size: f32,
     radius: f32,
-    tilt: f32,
     available: bool,
 ) -> Element<'a, Message> {
     match url.and_then(|url| covers.get(url)) {
@@ -541,31 +777,55 @@ fn art<'a>(
             .height(size)
             .content_fit(ContentFit::Cover)
             .border_radius(radius)
-            .rotation(Radians(tilt))
-            .opacity(if available { 1.0_f32 } else { 0.4 })
+            .opacity(if available { 1.0 } else { ui::GREYED_OUT })
             .into(),
         None => block(size, size, radius, theme::placeholder()),
     }
 }
 
+// MARK: - Your Mixes
+
+const MIX_CARD: Size = Size::new(280.0, 88.0);
+
+/// Swift `MixesRow`.
+fn mixes<'a>(covers: &'a Covers, mixes: &'a [Mix]) -> Element<'a, Message> {
+    let cards = mixes
+        .iter()
+        .map(|mix| tiles::card(covers, mix_card(mix), MIX_CARD));
+    column![
+        ui::section_title("Your Mixes"),
+        ui::sideways(Row::with_children(cards).spacing(12)),
+    ]
+    .spacing(14)
+    .into()
+}
+
+pub(crate) fn mix_card(mix: &Mix) -> tiles::Card<'_> {
+    tiles::Card {
+        title: mix.title.clone(),
+        detail: mix.subtitle.clone(),
+        color: Color::from(mix.color),
+        cover: (mix.songs.first()).and_then(|song| song.thumbnail_url.as_deref()),
+        message: Message::Home(Msg::PlayMix(Arc::new(mix.songs.clone()))),
+    }
+}
+
 // MARK: - Keep Listening
 
-const KEEP_COVER: f32 = 60.0;
-/// The card is frosted glass; this is its glass id.
-const KEEP_GLASS: u64 = 15;
-const KEEP_CARD_RADIUS: f32 = 18.0;
-const KEEP_RADIUS: f32 = 10.0;
-const KEEP_PADDING: f32 = 12.0;
-/// Room for the tilted covers' corners inside the scroll area.
-const TILT_ROOM: f32 = 4.0;
-const STACKED_STEP: f32 = 24.0;
-const SPREAD_STEP: f32 = 66.0;
-const STACKED_LIMIT: usize = 8;
-const TILT_DEGREES: f32 = 5.0;
+const KEEP_RADIUS: f32 = 14.0;
+/// Swift `cardRadius` and `cardPadding`.
+const CARD_RADIUS: f32 = 18.0;
+const CARD_PAD: f32 = 12.0;
+const TILT_DEGREES: f32 = 6.0;
+/// Every other stacked cover is this much lower.
+const KEEP_DROP: f32 = 14.0;
+/// Room for a stacked cover's turned corners.
+const TILT_ROOM: f32 = 6.0;
+/// Swift `strokeBorder(cardColor, lineWidth: 2)`: the cover is this far inside
+/// a picture in the card's colour.
+const KEEP_RING: f32 = 2.0;
 /// How far each layered edge peeks out above a playlist cover.
 const KEEP_EDGE_STEP: f32 = 5.0;
-/// Room above every cover for a playlist's two layered edges.
-const KEEP_LIFT: f32 = 2.0 * KEEP_EDGE_STEP;
 /// Swift `.spring(duration: 0.45, bounce: 0.25)`.
 const SPRING_DURATION: f32 = 0.45;
 const SPRING_BOUNCE: f32 = 0.25;
@@ -580,55 +840,62 @@ fn spring(t: f32) -> f32 {
     ui::spring(t, SPRING_DURATION, SPRING_BOUNCE)
 }
 
-/// Keep Listening as one card: the title on top, covers fanned in a stack
-/// below it, spread out on click. `amount` runs from 0 (stacked) to 1
-/// (spread) while the spring moves; `spread` is where it's going.
+/// Where Keep Listening's cover `index` is, `amount` of the way from the
+/// stack to the row. `lift` is the room above every cover.
+fn keep_place(index: usize, side: &Aside, lift: f32, amount: f32) -> Rectangle {
+    let (size, shown) = side.kept;
+    let width = side.width - 2.0 * CARD_PAD;
+    let step = (width - 2.0 * TILT_ROOM - size) / (shown - 1) as f32;
+    // Those that don't show wait under the last one.
+    let order = index.min(shown - 1);
+    let stacked = Rectangle {
+        x: TILT_ROOM + order as f32 * step,
+        y: TILT_ROOM + (order % 2) as f32 * KEEP_DROP,
+        width: size,
+        height: size + lift,
+    };
+    // Spread, one row inside the card that scrolls sideways, like the phone.
+    let spread = Rectangle {
+        x: index as f32 * (size + PICK_GAP),
+        y: TILT_ROOM + KEEP_DROP / 2.0,
+        width: size,
+        height: size + lift,
+    };
+    between(stacked, spread, amount)
+}
+
+/// Keep Listening as one card: covers fanned in a stack, spread out into a
+/// row of all of them on click, which scrolls sideways inside the card.
 fn keep_listening<'a>(
     covers: &'a Covers,
     items: &'a [YTItem],
-    spread: bool,
-    amount: f32,
+    home: &Home,
+    side: &Aside,
 ) -> Element<'a, Message> {
     let toggle = Message::Home(Msg::ToggleKeepListening);
-    let trailing: Element<'a, Message> = if spread {
-        button(ui::icon(crate::icons::BACK, 16.0).style(|_, _| svg::Style {
-            color: Some(theme::secondary()),
-        }))
-        .padding(6)
-        .on_press(toggle.clone())
-        .style(|_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::pressed())),
-            border: Border::default().rounded(crate::theme::PILL),
-            ..button::Style::default()
-        })
-        .into()
-    } else {
-        text("Click to spread")
-            .size(13)
-            .color(theme::secondary())
-            .into()
-    };
-    let header = row![
-        text("Keep Listening")
-            .size(20)
-            .font(theme::weight(Weight::Bold)),
-        Space::new().width(Length::Fill),
-        trailing,
-    ]
-    .align_y(Alignment::Center)
-    .height(28);
+    let (spread, amount) = (home.spread, home.spread_amount());
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let turn = if spread { quarter } else { -quarter };
+    let title = aside_title("Keep Listening", [arrow(turn, Some(toggle.clone()))]);
 
-    // Stacked, the first eight covers overlap and the rest wait under the
-    // eighth; spread, every cover has its place. The spring moves between them.
-    let stacked = items.len().min(STACKED_LIMIT);
-    let at = |index: usize| {
-        let folded = index.min(stacked.saturating_sub(1)) as f32 * STACKED_STEP;
-        folded + (index as f32 * SPREAD_STEP - folded) * amount
+    let has_playlist = (items.iter()).any(|item| matches!(item, YTItem::Playlist(_)));
+    let lift = if has_playlist {
+        2.0 * KEEP_EDGE_STEP
+    } else {
+        0.0
     };
-    let width = (at(items.len().saturating_sub(1)) + KEEP_COVER).max(KEEP_COVER);
+    let place = |index| keep_place(index, side, lift, amount);
+    let stacked = side.kept.1;
+    let (height, right) =
+        (0..items.len())
+            .map(place)
+            .fold((0.0, 0.0), |(height, right): (f32, f32), at| {
+                (height.max(at.y + at.height), right.max(at.x + at.width))
+            });
+    let room = TILT_ROOM * (1.0 - amount.clamp(0.0, 1.0));
     let songs = ui::songs_of(items);
-    let mut fan = Stack::new().push(Space::new().width(width).height(KEEP_COVER + KEEP_LIFT));
+    let width = side.width - 2.0 * CARD_PAD;
+    let mut fan = stack![Space::new().width(width.max(right)).height(height + room)];
     // The first cover on top: pushed last.
     for (index, item) in items.iter().enumerate().rev() {
         let opacity = if index < stacked {
@@ -639,141 +906,151 @@ fn keep_listening<'a>(
         if opacity <= 0.0 {
             continue;
         }
+        let place = place(index);
         let sign = if index % 2 == 0 { -1.0 } else { 1.0 };
         let tilt = (sign * TILT_DEGREES * (1.0 - amount)).to_radians();
-        let mut cover = keep_cover(covers, item, tilt, opacity);
+        let (mut cover, around) = keep_cover(covers, item, place.width, lift, tilt, opacity);
         if spread {
             let open = ui::clickable(cover, ui::open(item, &songs), 0.0);
-            cover = match item {
-                YTItem::Song(song) => crate::song_menu::on_right_click(open, song, None),
-                _ => open,
-            };
+            let named = crate::downloads::hint(open, item.title().to_owned());
+            cover = ui::item_menu(item, named);
         }
-        fan = fan.push(container(cover).padding(Padding::ZERO.left(at(index))));
+        fan = fan.push(at(around + (place.position() - Point::ORIGIN), cover));
     }
-    // Edge to edge inside the card, so spread covers scroll under its rounded edge.
-    let fan = container(fan).padding([TILT_ROOM, KEEP_PADDING]);
-    let covers_row: Element<'a, Message> = if spread {
-        ui::sideways(fan)
-    } else {
-        container(fan).width(Length::Fill).clip(true).into()
-    };
-    let card = container(
-        column![container(header).padding([0.0, KEEP_PADDING]), covers_row]
-            .spacing(8.0 - TILT_ROOM),
-    )
-    .padding(Padding {
-        top: KEEP_PADDING,
-        bottom: KEEP_PADDING - TILT_ROOM,
-        ..Padding::ZERO
-    })
-    .width(Length::Fill);
-    if spread {
-        matte(card)
-    } else {
-        // Stacked, the whole card spreads it.
-        let card = button(card)
-            .padding(0)
-            .on_press(toggle)
-            .style(|_, status| button::Style {
-                border: Border::default().rounded(KEEP_CARD_RADIUS).width(1).color(
-                    if status == button::Status::Hovered {
-                        Color {
-                            a: 0.2,
-                            ..theme::text()
-                        }
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                ),
+    // Stacked, the whole card spreads it.
+    let fan = scrollable(fan)
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::hidden(),
+        ))
+        .width(width);
+    button(column![title, fan].spacing(ASIDE_GAP))
+        .padding(CARD_PAD)
+        .width(side.width)
+        .on_press_maybe((!spread).then_some(toggle))
+        .style(|_, status| {
+            let lit = match status {
+                button::Status::Hovered => 0.04,
+                button::Status::Pressed => 0.08,
+                _ => 0.0,
+            };
+            button::Style {
+                background: Some(Background::Color(blend(theme::menu(), theme::text(), lit))),
+                border: Border::default().rounded(CARD_RADIUS),
                 text_color: theme::text(),
                 ..button::Style::default()
-            });
-        matte(card)
-    }
+            }
+        })
+        .into()
 }
 
-/// The card's glass, without the bright rim along its edge.
-fn matte<'a>(card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    iced::widget::stack![card.into()]
-        .push_under(crate::glass::matte(
-            KEEP_GLASS,
-            KEEP_CARD_RADIUS,
-            theme::glass_tint(),
-        ))
-        .into()
+/// What `area` needs around its middle once it's turned by `tilt` radians.
+pub(crate) fn turned(area: Rectangle, tilt: f32) -> Rectangle {
+    let (sin, cos) = tilt.abs().sin_cos();
+    let size = Size::new(
+        area.width * cos + area.height * sin,
+        area.width * sin + area.height * cos,
+    );
+    Rectangle::new(
+        area.center() - Vector::new(size.width / 2.0, size.height / 2.0),
+        size,
+    )
 }
 
 /// One Keep Listening cover, `tilt` radians turned: artists round, playlists
 /// with their two layered edges above, every cover ringed in the card's
-/// colour so overlapping covers stay apart.
+/// colour so overlapping covers stay apart. Then where it goes, from the
+/// corner of its place: iced cuts a turned picture off at its own edges, so
+/// each layer gets the room it needs.
 fn keep_cover<'a>(
     covers: &'a Covers,
     item: &YTItem,
+    size: f32,
+    lift: f32,
     tilt: f32,
     opacity: f32,
-) -> Element<'a, Message> {
-    let round = matches!(item, YTItem::Artist(_));
-    let radius = if round { KEEP_COVER / 2.0 } else { KEEP_RADIUS };
-    let art: Element<'a, Message> = match item.thumbnail_url().and_then(|url| covers.get(url)) {
-        Some(handle) => image(handle.clone())
-            .width(KEEP_COVER)
-            .height(KEEP_COVER)
-            .content_fit(ContentFit::Cover)
-            .border_radius(radius)
-            .rotation(Radians(tilt))
-            .opacity(opacity)
-            .into(),
-        None => block(KEEP_COVER, KEEP_COVER, radius, theme::placeholder()),
+) -> (Element<'a, Message>, Rectangle) {
+    let around = turned(Rectangle::with_size(Size::new(size, size + lift)), tilt);
+    let layer = |y: f32, side: f32, height: f32, content: &dyn Fn(Size) -> Element<'a, Message>| {
+        let at_left = Point::new((size - side) / 2.0, y);
+        let area = Rectangle::new(at_left, Size::new(side, height));
+        let area = turned(area, tilt);
+        at(
+            area - (around.position() - Point::ORIGIN),
+            content(area.size()),
+        )
     };
-    let ring = svg(svg::Handle::from_memory(ring(KEEP_COVER, radius, round)))
-        .width(KEEP_COVER)
-        .height(KEEP_COVER)
-        .rotation(Radians(tilt))
-        .opacity(opacity);
-    let mut layers = Stack::new().push(
-        Space::new()
-            .width(KEEP_COVER)
-            .height(KEEP_COVER + KEEP_LIFT),
-    );
+    let turn = Rotation::Solid(Radians(tilt));
+    let round = matches!(item, YTItem::Artist(_));
+    let radius = if round { size / 2.0 } else { KEEP_RADIUS };
+    let picture = |inset: f32, handle: &image::Handle, filter| {
+        let side = size - 2.0 * inset;
+        layer(lift + inset, side, side, &|room| {
+            image(handle.clone())
+                .width(room.width)
+                .height(room.height)
+                .content_fit(ContentFit::Cover)
+                .filter_method(filter)
+                .border_radius(radius - inset)
+                .rotation(turn)
+                .opacity(opacity)
+                .into()
+        })
+    };
+    let [card, empty] = plain();
+    let ring = picture(0.0, card, FilterMethod::Nearest);
+    // Liked Music wears the app's Liked Songs heart, not YouTube's picture.
+    let liked = matches!(item, YTItem::Playlist(playlist) if ui::is_liked(&playlist.id));
+    let cover = item.thumbnail_url().and_then(|url| covers.get(url));
+    let art = match cover {
+        _ if liked => picture(KEEP_RING, liked_fill(), FilterMethod::Nearest),
+        Some(cover) => picture(KEEP_RING, cover, FilterMethod::Linear),
+        None => picture(KEEP_RING, empty, FilterMethod::Nearest),
+    };
+    let mut layers = stack![Space::new().width(around.width).height(around.height)];
     if matches!(item, YTItem::Playlist(_)) {
-        layers = layers.push(
+        let height = size + 2.0 * KEEP_EDGE_STEP;
+        layers = layers.push(layer(0.0, size, height, &|room| {
             // Nearly the cover's width, so the stack reads at this size.
-            ui::playlist_edges(KEEP_COVER, KEEP_EDGE_STEP, 2.5, KEEP_RADIUS)
-                .rotation(Radians(tilt))
-                .opacity(opacity),
-        );
+            ui::playlist_edges(size, KEEP_EDGE_STEP, 2.5, KEEP_RADIUS)
+                .width(room.width)
+                .height(room.height)
+                .rotation(turn)
+                .opacity(opacity)
+                .into()
+        }));
     }
-    layers
-        .push(container(stack![art, ring]).padding(Padding::ZERO.top(KEEP_LIFT)))
-        .into()
+    layers = layers.push(ring).push(art);
+    if liked {
+        let side = size * 0.6;
+        layers = layers.push(layer(lift + (size - side) / 2.0, side, side, &|room| {
+            crate::stickers::sticker(crate::stickers::HEART, room.width, 0.0)
+                .width(room.width)
+                .height(room.height)
+                .rotation(turn)
+                .opacity(opacity)
+                .into()
+        }));
+    }
+    (layers.into(), around)
 }
 
-/// Swift `strokeBorder(cardColor, lineWidth: 2)`: a 2 px ring inside a cover's
-/// edge, in the glass card's tint.
-fn ring(size: f32, radius: f32, round: bool) -> Vec<u8> {
-    let [r, g, b, a] = theme::glass_tint().into_rgba8();
-    let colour = format!(
-        r#"#{r:02X}{g:02X}{b:02X}" stroke-opacity="{:.2}"#,
-        f32::from(a) / 255.0
-    );
-    let shape = if round {
-        format!(
-            r#"<circle cx="{c}" cy="{c}" r="{rr}""#,
-            c = size / 2.0,
-            rr = size / 2.0 - 1.0
-        )
-    } else {
-        format!(
-            r#"<rect x="1" y="1" width="{w}" height="{w}" rx="{rx}""#,
-            w = size - 2.0,
-            rx = radius - 1.0
-        )
-    };
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">{shape} fill="none" stroke="{colour}" stroke-width="2"/></svg>"#
-    )
-    .into_bytes()
+/// Liked Songs' pink, as a picture that can be turned.
+fn liked_fill() -> &'static image::Handle {
+    static PINK: OnceLock<image::Handle> = OnceLock::new();
+    PINK.get_or_init(|| image::Handle::from_rgba(1, 1, vec![0xFF, 0x2D, 0x55, 0xFF]))
+}
+
+/// Pictures of one colour that can be turned: the card's, and the one of a
+/// cover that hasn't loaded, over it.
+pub(crate) fn plain() -> &'static [image::Handle; 2] {
+    static DARK: OnceLock<[image::Handle; 2]> = OnceLock::new();
+    static LIGHT: OnceLock<[image::Handle; 2]> = OnceLock::new();
+    let kept = if theme::light() { &LIGHT } else { &DARK };
+    kept.get_or_init(|| {
+        let (card, over) = (theme::menu(), theme::placeholder());
+        let empty = blend(card, Color { a: 1.0, ..over }, over.a);
+        [card, empty].map(|color| image::Handle::from_rgba(1, 1, color.into_rgba8().to_vec()))
+    })
 }
 
 // MARK: - Podcast shelves
@@ -782,14 +1059,14 @@ const DIAL_WIDTH: f32 = 150.0;
 const DIAL_HEIGHT: f32 = 248.0;
 const DIAL_ART: f32 = ui::ART_MEDIUM;
 const DIAL_INSET: f32 = 12.0;
-const DIAL_PLAY: f32 = 44.0;
+const DIAL_PLAY: f32 = releases::PLAY;
 /// #FFCF4A.
 const NEEDLE: Color = Color::from_rgb(1.0, 0.81, 0.29);
 
 /// A shelf with podcasts: radio-dial tiles for the shows, tiles for the rest.
 fn podcasts<'a>(app: &'a App, section: &'a HomeSection) -> Element<'a, Message> {
     let songs = ui::songs_of(section.items());
-    let cards = section.items().iter().take(10).map(|item| match item {
+    let cards = section.items().iter().map(|item| match item {
         YTItem::Podcast(podcast) => dial(app, podcast),
         item => ui::tile(
             &app.covers,
@@ -798,14 +1075,12 @@ fn podcasts<'a>(app: &'a App, section: &'a HomeSection) -> Element<'a, Message> 
             &songs,
             false,
             ui::lifts(section.items()),
+            ui::TILE,
         ),
     });
     column![
         ui::section_title(section.display_title()),
-        Row::with_children(cards)
-            .spacing(20)
-            .wrap()
-            .vertical_spacing(24),
+        ui::sideways(Row::with_children(cards).spacing(12)),
     ]
     .spacing(14)
     .into()
@@ -867,71 +1142,25 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
         .color(white(0.75))
         .wrapping(text::Wrapping::None),
         Space::new().height(Length::Fill),
-        tuning_scale(progress.clamp(0.0, 1.0)),
+        tuning_scale(progress.clamp(0.0, 1.0), text_width - DIAL_PLAY - 10.0),
     ];
-    let [from, to] = backdrop(show);
-    let fill = Linear::new(Radians(2.4))
-        .add_stop(0.0, from)
-        .add_stop(1.0, to);
-    let card = button(
-        container(content)
-            .padding(DIAL_INSET)
-            .width(DIAL_WIDTH)
-            .height(DIAL_HEIGHT)
-            .style(move |_| container::Style {
-                background: Some(Background::Gradient(Gradient::Linear(fill))),
-                border: Border::default().rounded(18),
-                ..container::Style::default()
-            }),
-    )
-    .padding(0)
-    .on_press(Message::Navigate(Route::Podcast(podcast.browse_id.clone())))
-    .style(|_, status| button::Style {
-        border: Border::default().rounded(18).width(2).color(
-            if status == button::Status::Hovered {
-                Color {
-                    a: 0.35,
-                    ..theme::text()
-                }
-            } else {
-                Color::TRANSPARENT
-            },
-        ),
-        text_color: theme::text(),
-        ..button::Style::default()
-    });
+    let tint = releases::colors(app, podcast.thumbnail_url.as_deref());
+    let face = releases::backdrop(
+        tint,
+        Size::new(DIAL_WIDTH, DIAL_HEIGHT),
+        container(content).padding(DIAL_INSET),
+    );
+    let card = releases::opens(face, Route::Podcast(podcast.browse_id.clone()));
     // Over the card rather than inside its button, so its clicks never open the page.
-    let play = button(
-        container(
-            ui::icon(
-                if playing {
-                    crate::icons::PAUSE
-                } else {
-                    crate::icons::PLAY
-                },
-                18.0,
-            )
-            .style(|_, _| svg::Style {
-                color: Some(theme::background()),
-            }),
-        )
-        .center(DIAL_PLAY),
-    )
-    .padding(0)
-    .on_press(if current {
-        Message::TogglePlay
-    } else {
-        Message::Home(Msg::PlayShow(podcast.browse_id.clone()))
-    })
-    .style(|_, status| button::Style {
-        background: Some(Background::Color(if status == button::Status::Hovered {
-            theme::accent_hover()
+    let play = releases::play_button(
+        playing,
+        None,
+        if current {
+            Message::TogglePlay
         } else {
-            theme::accent()
-        })),
-        border: Border::default().rounded(DIAL_PLAY / 2.0),
-        ..button::Style::default()
-    });
+            Message::Home(Msg::PlayShow(podcast.browse_id.clone()))
+        },
+    );
     stack![
         card,
         container(play)
@@ -942,19 +1171,111 @@ fn dial<'a>(app: &'a App, podcast: &'a PodcastItem) -> Element<'a, Message> {
     .into()
 }
 
+/// Swift `CurrentEpisodeCard`, over a show's episodes: the one the player
+/// holds, else the unfinished one listened to last.
+pub fn episode_card<'a>(
+    app: &'a App,
+    podcast: &'a PodcastDetailInfo,
+    songs: &Arc<Vec<SongItem>>,
+) -> Option<Element<'a, Message>> {
+    const WIDTH: f32 = 560.0;
+    const ART: f32 = 70.0;
+    let player = &app.player;
+    let held = player.song().and_then(|song| {
+        let is_held = |episode: &EpisodeItem| episode.video_id == song.video_id;
+        podcast.episodes.iter().position(is_held)
+    });
+    let playing = held.is_some() && player.state == PlayState::Playing;
+    let (index, at, length) = match held {
+        Some(index) => (index, player.position, player.duration),
+        None => {
+            let (index, saved) = collections::latest_in_progress(&podcast.episodes, &app.episodes)?;
+            (index, saved.position, saved.duration)
+        }
+    };
+    let progress = (at / length.max(1.0)) as f32;
+    let episode = &podcast.episodes[index];
+    let white = |alpha| Color::from_rgba(1.0, 1.0, 1.0, alpha);
+    let status = if playing {
+        Some(on_air())
+    } else if length > 0.0 {
+        Some(capsule(collections::minutes_left(length - at), white(0.2)))
+    } else {
+        None
+    };
+    let room = WIDTH - 2.0 * DIAL_INSET;
+    // Two lines: the words of the first can leave some of it empty.
+    let lines =
+        |words: &str, width: f32, size: f32| text(ui::fit(words, width * 1.8, size)).size(size);
+    let title_room = room - ART - 12.0;
+    let title = column![]
+        .push(status)
+        .push(
+            lines(&episode.title, title_room, 14.0)
+                .font(theme::weight(Weight::Semibold))
+                .color(white(1.0))
+                .width(title_room),
+        )
+        .spacing(6);
+    let cover = ui::cover(&app.covers, episode.thumbnail_url.as_deref(), ART, 10.0);
+    let about = episode.description_text.as_deref().unwrap_or_default();
+    let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+    let about = (!about.is_empty()).then(|| {
+        lines(&about, room, 12.0)
+            .color(white(0.75))
+            .width(Length::Fill)
+    });
+    let length = (episode.duration > 0).then(|| ui::clock(episode.duration as f64));
+    let date = episode.publish_date.clone().filter(|date| !date.is_empty());
+    let facts: Vec<String> = date.into_iter().chain(length).collect();
+    let height = if about.is_some() { 206.0 } else { 168.0 };
+    let content = column![row![cover, title].spacing(12)]
+        .push(about)
+        .push(
+            text(facts.join(" · "))
+                .size(11)
+                .font(theme::weight(Weight::Semibold))
+                .color(white(0.7)),
+        )
+        .push(Space::new().height(Length::Fill))
+        .push(tuning_scale(
+            progress.clamp(0.0, 1.0),
+            room - DIAL_PLAY - 10.0,
+        ))
+        .spacing(8);
+    let size = Size::new(WIDTH, height);
+    let tint = releases::colors(app, podcast.thumbnail_url.as_deref());
+    let face = releases::backdrop(tint, size, container(content).padding(DIAL_INSET));
+    let press = if held.is_some() {
+        Message::TogglePlay
+    } else {
+        Message::PlayQueue(songs.clone(), index)
+    };
+    let play = container(releases::play_button(playing, None, press))
+        .padding(DIAL_INSET)
+        .align_right(size.width)
+        .align_bottom(size.height);
+    Some(stack![face, play].into())
+}
+
 /// Red capsule that blinks slowly: one blink every 1.6 s.
 fn on_air<'a>() -> Element<'a, Message> {
     let phase = (START.elapsed().as_secs_f32() % 1.6) / 0.8;
     let alpha = 1.0 - 0.65 * if phase < 1.0 { phase } else { 2.0 - phase };
+    capsule("ON AIR", Color::from_rgba(1.0, 0.23, 0.19, alpha))
+}
+
+/// A small white label on a coloured card.
+fn capsule<'a>(label: impl text::IntoFragment<'a>, color: Color) -> Element<'a, Message> {
     container(
-        text("ON AIR")
+        text(label)
             .size(9)
             .font(theme::weight(Weight::Black))
             .color(Color::WHITE),
     )
     .padding([3, 6])
     .style(move |_| container::Style {
-        background: Some(Background::Color(Color::from_rgba(1.0, 0.23, 0.19, alpha))),
+        background: Some(Background::Color(color)),
         border: Border::default().rounded(8),
         ..container::Style::default()
     })
@@ -962,10 +1283,9 @@ fn on_air<'a>() -> Element<'a, Message> {
 }
 
 /// A tick every 7 px, every fifth one full height, with a glowing needle at
-/// `progress`; room is left at the right for the play button.
-fn tuning_scale<'a>(progress: f32) -> Element<'a, Message> {
+/// `progress`.
+fn tuning_scale<'a>(progress: f32, width: f32) -> Element<'a, Message> {
     const HEIGHT: f32 = 22.0;
-    let width = DIAL_WIDTH - 2.0 * DIAL_INSET - DIAL_PLAY - 10.0;
     let ticks = Row::with_children((0..=(width / 7.0) as usize).map(|i| {
         block(
             1.0,
@@ -985,23 +1305,6 @@ fn tuning_scale<'a>(progress: f32) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .clip(true)
         .into()
-}
-
-/// The card's two colours: Swift takes them from the artwork; here a palette
-/// picked from the show id, so a show keeps its colours.
-// ponytail: palette instead of artwork colours; extract them from the cover
-// (`ui_image_color_extraction`) if the tiles look too alike.
-fn backdrop(show: &str) -> [Color; 2] {
-    let index = show.bytes().map(usize::from).sum::<usize>() % theme::PALETTES.len();
-    let (first, last) = theme::PALETTES[index];
-    let mix = |c: Color, black: f32| {
-        Color::from_rgb(
-            c.r * (1.0 - black),
-            c.g * (1.0 - black),
-            c.b * (1.0 - black),
-        )
-    };
-    [mix(first, 0.1), mix(last, 0.45)]
 }
 
 // MARK: - Placeholders (Swift `ShimmerLoadingView`)
@@ -1033,34 +1336,49 @@ fn shimmer<'a>(width: f32, height: f32, radius: f32) -> Element<'a, Message> {
     block(width, height, radius, pulse())
 }
 
-/// Home before the first page: chips, Keep Listening, Quick Picks, then card
-/// and song shelves, in the order `HomeViewModel` sorts sections.
-fn placeholders<'a>(quick_picks: Option<QuickPicksSize>) -> Vec<Element<'a, Message>> {
-    let mut sections = Vec::new();
-    // Keep Listening folded: the title, then the tilted covers' places.
-    let mut fan = Stack::new();
-    for index in (0..6).rev() {
-        fan = fan.push(
-            container(shimmer(KEEP_COVER, KEEP_COVER, 10.0))
-                .padding(Padding::ZERO.left(index as f32 * STACKED_STEP)),
-        );
-    }
-    sections.push(ui::glass_hug(
-        KEEP_GLASS,
-        KEEP_CARD_RADIUS,
-        container(column![shimmer(140.0, 22.0, 6.0), container(fan).padding([4, 0])].spacing(10))
-            .padding(12)
-            .width(Length::Fill),
-    ));
-    if let Some(size) = quick_picks {
-        let grid = column((0..size.rows()).map(|_| {
-            row((0..size.columns()).map(|_| shimmer(PICK, PICK, 8.0)))
-                .spacing(8)
+/// The column before the first page: Keep Listening stacked, then Quick Picks.
+fn side_placeholders<'a>(
+    side: &Aside,
+    quick_picks: Option<QuickPicksSize>,
+) -> Vec<Element<'a, Message>> {
+    let shown = side.kept.1;
+    let places = (0..shown)
+        .rev()
+        .map(|index| keep_place(index, side, 0.0, 0.0));
+    let height = side.kept.0 + KEEP_DROP + 2.0 * TILT_ROOM;
+    let fan = places.fold(
+        stack![
+            Space::new()
+                .width(side.width - 2.0 * CARD_PAD)
+                .height(height)
+        ],
+        |fan, at| {
+            fan.push(
+                pin(shimmer(at.width, at.height, KEEP_RADIUS))
+                    .x(at.x)
+                    .y(at.y),
+            )
+        },
+    );
+    let grid = quick_picks.map(|size| {
+        let cover = pick_side(side.width, size.columns());
+        let line = |_| {
+            row((0..size.columns()).map(|_| shimmer(cover, cover, 8.0)))
+                .spacing(PICK_GAP)
                 .into()
-        }))
-        .spacing(8);
-        sections.push(titled(grid.into()));
-    }
+        };
+        titled(column((0..size.rows()).map(line)).spacing(PICK_GAP).into())
+    });
+    let kept = container(titled(fan.into()))
+        .padding(CARD_PAD)
+        .width(side.width)
+        .style(|_| crate::dock::fill(theme::menu(), CARD_RADIUS));
+    std::iter::once(kept.into()).chain(grid).collect()
+}
+
+/// The page before the first one loads: card and song shelves.
+fn placeholders<'a>() -> Vec<Element<'a, Message>> {
+    let mut sections = Vec::new();
     sections.push(cards_placeholder(5));
     sections.push(titled(
         Row::with_children((0..8).map(|_| {
@@ -1085,7 +1403,7 @@ fn placeholders<'a>(quick_picks: Option<QuickPicksSize>) -> Vec<Element<'a, Mess
 /// A mood chip's feed: no local sections; the Podcasts chip has dial tiles.
 fn chip_placeholders<'a>(podcasts: bool) -> Vec<Element<'a, Message>> {
     if !podcasts {
-        return placeholders(None).split_off(1);
+        return placeholders();
     }
     (0..3)
         .map(|_| {
@@ -1133,7 +1451,9 @@ pub mod icons {
 
 #[cfg(test)]
 mod tests {
-    use super::{PICK, PICK_GAP, SPREAD_TIME, pick_side, spring};
+    use std::time::{Duration, Instant};
+
+    use super::*;
 
     #[test]
     fn keep_listening_springs_with_a_small_bounce() {
@@ -1147,16 +1467,40 @@ mod tests {
         assert_eq!(spring(SPREAD_TIME.as_secs_f32()), 1.0);
     }
 
-    /// The columns that fit fill the page edge to edge.
     #[test]
-    fn quick_picks_fill_the_page() {
-        for width in [574.0, 770.0, 1200.0] {
-            let side = pick_side(width);
-            assert!(side >= PICK);
-            let across = ((width + PICK_GAP) / (side + PICK_GAP)).floor();
-            let used = across * side + (across - 1.0) * PICK_GAP;
-            assert!(width - used < across, "{width}: {used}");
+    fn a_swipe_turns_one_page() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut swipe = Swipe::default();
+        let mut turns = (0..20).filter_map(|n| swipe.moved(-30.0, ms(n * 10)));
+        assert_eq!(turns.next(), Some(Turn::On));
+        assert_eq!(turns.next(), None);
+        // Lifting the fingers, or resting them, starts another.
+        assert_eq!(swipe.moved(0.0, ms(200)), None);
+        assert_eq!(swipe.moved(60.0, ms(210)), Some(Turn::Back));
+        assert_eq!(swipe.moved(60.0, ms(300)), None);
+        assert_eq!(swipe.moved(60.0, ms(600)), Some(Turn::Back));
+    }
+
+    /// Stacked, every turned cover stays in the card; spread, they make one
+    /// row that runs on past it, to scroll sideways.
+    #[test]
+    fn keep_listening_stacks_in_its_card_and_spreads_in_a_row() {
+        for side in [&ASIDE, &SMALL_ASIDE] {
+            let width = side.width - 2.0 * CARD_PAD;
+            for index in 0..14 {
+                let tilt = TILT_DEGREES.to_radians();
+                let at = turned(keep_place(index, side, 10.0, 0.0), tilt);
+                assert!(at.x >= -1.0 && at.x + at.width <= width + 1.0, "{at:?}");
+            }
+            let row: Vec<_> = (0..14).map(|i| keep_place(i, side, 10.0, 1.0)).collect();
+            assert!(
+                row.windows(2)
+                    .all(|p| p[0].y == p[1].y && p[0].x + p[0].width < p[1].x)
+            );
+            assert!(row[13].x + row[13].width > width);
+            let last = keep_place(side.kept.1 - 1, side, 0.0, 0.0);
+            assert_eq!(last.x + last.width, width - TILT_ROOM);
         }
-        assert_eq!(pick_side(50.0), PICK);
     }
 }

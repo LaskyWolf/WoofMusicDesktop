@@ -14,15 +14,24 @@ use iced::{Color, Element, Length, Rectangle, mouse, wgpu};
 /// Distance the shader may sample outside the glass (refraction + blur),
 /// in logical px. Matches `bend` + colour split + `blur` in glass.wgsl.
 const MARGIN: f32 = 32.0;
+/// Glass whose copy of the window is at least this wide has it rounded out
+/// to steps of this, physical px.
+const WIDE: u32 = 512;
+const STEP: u32 = 256;
 
 /// A glass surface. `id` must be unique among the glass surfaces on screen.
 pub fn glass<'a, Message: 'a>(id: u64, radius: f32, tint: Color) -> Element<'a, Message> {
     frosted(id, radius, tint, BLUR)
 }
 
-/// Glass without the bright rim along its edge.
-pub fn matte<'a, Message: 'a>(id: u64, radius: f32, tint: Color) -> Element<'a, Message> {
-    shade(id, radius, tint, BLUR, 0.0)
+/// Glass without the bright rim along its edge. `blur` in logical px.
+pub fn matte<'a, Message: 'a>(
+    id: u64,
+    radius: f32,
+    tint: Color,
+    blur: f32,
+) -> Element<'a, Message> {
+    shade(id, radius, tint, blur, 0.0, 0.0)
 }
 
 /// Glass with a stronger blur, for text over a busy page. `blur` in logical px.
@@ -32,16 +41,27 @@ pub fn frosted<'a, Message: 'a>(
     tint: Color,
     blur: f32,
 ) -> Element<'a, Message> {
-    shade(id, radius, tint, blur, 1.0)
+    shade(id, radius, tint, blur, 1.0, 0.0)
 }
 
-/// `rim`: how bright the edge's highlight is, 0 to 1.
+/// A clear lens over what's under it. At a `lift` of 0 it would change
+/// nothing; at 1 it bends and enlarges it.
+pub fn lens<'a, Message: 'a>(id: u64, radius: f32, lift: f32) -> Element<'a, Message> {
+    let tint = Color {
+        a: 0.05 * lift,
+        ..Color::WHITE
+    };
+    shade(id, radius, tint, 0.0, lift, lift.max(f32::MIN_POSITIVE))
+}
+
+/// `rim`: how bright the edge's highlight is, 0 to 1. `lens`: see `lens`.
 fn shade<'a, Message: 'a>(
     id: u64,
     radius: f32,
     tint: Color,
     blur: f32,
     rim: f32,
+    lens: f32,
 ) -> Element<'a, Message> {
     iced::widget::shader(Glass {
         id,
@@ -49,6 +69,7 @@ fn shade<'a, Message: 'a>(
         tint,
         blur,
         rim,
+        lens,
     })
     .width(Length::Fill)
     .height(Length::Fill)
@@ -56,7 +77,7 @@ fn shade<'a, Message: 'a>(
 }
 
 /// The controls' blur, logical px.
-const BLUR: f32 = 7.0;
+pub const BLUR: f32 = 7.0;
 
 struct Glass {
     id: u64,
@@ -64,6 +85,7 @@ struct Glass {
     tint: Color,
     blur: f32,
     rim: f32,
+    lens: f32,
 }
 
 impl<Message> shader::Program<Message> for Glass {
@@ -77,6 +99,7 @@ impl<Message> shader::Program<Message> for Glass {
             tint: self.tint,
             blur: self.blur,
             rim: self.rim,
+            lens: self.lens,
         }
     }
 }
@@ -88,6 +111,7 @@ pub struct Primitive {
     tint: Color,
     blur: f32,
     rim: f32,
+    lens: f32,
 }
 
 #[repr(C)]
@@ -247,6 +271,18 @@ impl shader::Primitive for Primitive {
         let y1 = (rect.y + rect.height + margin)
             .ceil()
             .clamp(0.0, size.height as f32) as u32;
+        // A wide one is a panel, which grows: in steps, so it doesn't take a
+        // new texture each frame.
+        let [x0, y0, x1, y1] = if x1 - x0 >= WIDE {
+            [
+                x0 / STEP * STEP,
+                y0 / STEP * STEP,
+                x1.next_multiple_of(STEP).min(size.width),
+                y1.next_multiple_of(STEP).min(size.height),
+            ]
+        } else {
+            [x0, y0, x1, y1]
+        };
         let region = [x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)];
 
         let stale = pipeline.instances.get(&self.id).is_none_or(|instance| {
@@ -277,7 +313,7 @@ impl shader::Primitive for Primitive {
                 f32::from(u8::from(pipeline.can_copy.load(Ordering::Relaxed))),
                 self.blur,
                 self.rim,
-                0.0,
+                self.lens,
             ],
         };
         queue.write_buffer(&instance.uniforms, 0, uniforms.bytes());

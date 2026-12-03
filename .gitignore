@@ -1,2 +1,4 @@
 /target
 *.AppImage
+/mpv
+/mpv-download

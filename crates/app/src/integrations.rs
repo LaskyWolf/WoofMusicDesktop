@@ -26,7 +26,6 @@ use trop::listen_brainz::listen_brainz::ListenBrainz;
 use trop::listen_brainz::listen_brainz_defaults::ListenBrainzSettings;
 use trop::networking::models::yt_item::SongItem;
 use trop::odesli::odesli::Odesli;
-use trop::odesli::odesli_defaults::OdesliSettings;
 
 use super::{PlayState, Player};
 
@@ -51,7 +50,6 @@ pub struct Status {
     pub last_fm_user: Option<String>,
     pub scrobbling: bool,
     pub listen_brainz_user: Option<String>,
-    pub share_links: bool,
     /// An Odesli API key is saved, so Spotify and Apple Music links open.
     pub odesli_connected: bool,
     /// All the Last.fm and Discord options, for the Settings groups.
@@ -65,7 +63,6 @@ pub enum Action {
     Status,
     SetDiscord(bool),
     SetScrobbling(bool),
-    SetShareLinks(bool),
     /// Saves the Last.fm options (the sign-in stays as it is).
     SetLastFmOptions(Box<LastFMSettings>),
     SetDiscordOptions(Box<DiscordSettings>),
@@ -189,8 +186,6 @@ struct Worker {
     listen_brainz: ListenBrainz,
     discord: Discord,
     discord_path: PathBuf,
-    odesli: OdesliSettings,
-    odesli_path: PathBuf,
     /// The last tick, so a settings change applies to Discord at once.
     now: Option<Box<Now>>,
 }
@@ -200,11 +195,10 @@ impl Worker {
         Self::at(
             defaults_path(LastFMSettings::default_path(), "woofmusic-last_fm.json"),
             defaults_path(DiscordSettings::default_path(), "woofmusic-discord.json"),
-            defaults_path(OdesliSettings::default_path(), "woofmusic-odesli.json"),
         )
     }
 
-    fn at(last_fm_path: PathBuf, discord_path: PathBuf, odesli_path: PathBuf) -> Self {
+    fn at(last_fm_path: PathBuf, discord_path: PathBuf) -> Self {
         Self {
             last_fm: LastFMIntegration::new(Session::shared(), last_fm_path.clone()),
             last_fm_path,
@@ -217,8 +211,6 @@ impl Worker {
             ),
             discord: Discord::new(DiscordSettings::load(&discord_path)),
             discord_path,
-            odesli: OdesliSettings::load(&odesli_path),
-            odesli_path,
             now: None,
         }
     }
@@ -308,10 +300,6 @@ impl Worker {
                 settings.save(&self.last_fm_path).map_err(save_error)
             }
             Action::SetScrobbling(enabled) => self.last_fm.set_enabled(enabled).map_err(save_error),
-            Action::SetShareLinks(enabled) => {
-                self.odesli.share_links = enabled;
-                self.odesli.save(&self.odesli_path).map_err(save_error)
-            }
             Action::LastFmSignOut => {
                 self.last_fm.logout();
                 Ok(())
@@ -368,7 +356,6 @@ impl Worker {
             }),
             scrobbling: self.last_fm.is_enabled(),
             listen_brainz_user: self.listen_brainz.user_name().map(str::to_owned),
-            share_links: self.odesli.share_links,
             odesli_connected: Odesli::new(Session::shared()).is_connected(),
             last_fm_options: self.last_fm.settings(),
             discord_options: self.discord.settings.clone(),
@@ -609,11 +596,7 @@ mod tests {
     use std::path::Path;
 
     fn worker(dir: &Path) -> Worker {
-        Worker::at(
-            dir.join("last_fm.json"),
-            dir.join("discord.json"),
-            dir.join("odesli.json"),
-        )
+        Worker::at(dir.join("last_fm.json"), dir.join("discord.json"))
     }
 
     fn scratch(name: &str) -> PathBuf {

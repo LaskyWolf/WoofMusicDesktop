@@ -17,6 +17,7 @@ use super::listen_brainz_service::{
     TrackMetadata,
 };
 use crate::last_fm::last_fm_integration::PlayingSong;
+use crate::services::download_covers::LocalSong;
 
 /// Sends the songs you play to ListenBrainz, the open alternative to Last.fm.
 /// A song counts once half of it, or 4 minutes, has played: ListenBrainz's
@@ -170,6 +171,7 @@ impl ListenBrainz {
         if self.incognito || np.title.is_empty() || np.artist.is_empty() {
             return;
         }
+        let is_on_youtube = !LocalSong::is_local(&np.video_id);
         let listen = ListenBrainzListen {
             listened_at: listened_at.map(|time| {
                 time.duration_since(UNIX_EPOCH)
@@ -183,8 +185,9 @@ impl ListenBrainz {
                 additional_info: AdditionalInfo {
                     media_player: ListenBrainzDefaults::CLIENT_NAME.into(),
                     submission_client: ListenBrainzDefaults::CLIENT_NAME.into(),
-                    music_service: "music.youtube.com".into(),
-                    origin_url: format!("https://music.youtube.com/watch?v={}", np.video_id),
+                    music_service: is_on_youtube.then(|| "music.youtube.com".into()),
+                    origin_url: is_on_youtube
+                        .then(|| format!("https://music.youtube.com/watch?v={}", np.video_id)),
                     duration_ms: (np.duration * 1000.0) as i64,
                 },
             },

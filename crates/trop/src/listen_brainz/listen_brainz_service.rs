@@ -45,8 +45,11 @@ pub struct TrackMetadata {
 pub struct AdditionalInfo {
     pub media_player: String,
     pub submission_client: String,
-    pub music_service: String,
-    pub origin_url: String,
+    /// Absent, like the link, for a song from the user's files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub music_service: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_url: Option<String>,
     pub duration_ms: i64,
 }
 

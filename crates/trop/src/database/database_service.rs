@@ -25,7 +25,7 @@ type Result<T> = rusqlite::Result<T>;
 type Migration = fn(&Connection) -> Result<()>;
 
 /// Swift `registerMigrations`, in GRDB `DatabaseMigrator` order.
-pub const MIGRATIONS: [(&str, Migration); 11] = [
+pub const MIGRATIONS: [(&str, Migration); 12] = [
     ("v1", m::v1),
     ("v2", m::v2),
     ("v3", m::v3),
@@ -37,6 +37,7 @@ pub const MIGRATIONS: [(&str, Migration); 11] = [
     ("v9", m::v9),
     ("v10", m::v10),
     ("v11", m::v11),
+    ("v12", m::v12),
 ];
 
 /// GRDB `DatabaseMigrator.migrate`: runs each missing migration in its own
@@ -111,6 +112,40 @@ impl LibrarySongSort {
             Self::Artist => "Artist",
             Self::MostPlayed => "Most Played",
         }
+    }
+}
+
+/// Swift `TopPeriod`: the plays My Top 100 counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TopPeriod {
+    #[default]
+    AllTime,
+    Year,
+    Month,
+    Day,
+}
+
+impl TopPeriod {
+    pub const ALL: [Self; 4] = [Self::AllTime, Self::Year, Self::Month, Self::Day];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::AllTime => "All Time",
+            Self::Year => "Past Year",
+            Self::Month => "Past Month",
+            Self::Day => "Past 24 Hours",
+        }
+    }
+
+    /// When it starts; `None` for all time.
+    pub fn from(self) -> Option<SystemTime> {
+        let span = match self {
+            Self::AllTime => return None,
+            Self::Year => jiff::Span::new().years(1),
+            Self::Month => jiff::Span::new().months(1),
+            Self::Day => jiff::Span::new().days(1),
+        };
+        Some(jiff::Zoned::now().saturating_sub(span).into())
     }
 }
 
@@ -327,7 +362,8 @@ impl DatabaseService {
             .collect()
     }
 
-    fn insert_in<T: Record>(
+    /// `insert_on_conflict` inside a `write` block.
+    pub fn insert_in<T: Record>(
         db: &Connection,
         record: &T,
         on_conflict: ConflictResolution,
@@ -379,16 +415,51 @@ impl DatabaseService {
 // MARK: Playback Transactions
 
 impl DatabaseService {
-    pub fn increment_total_play_time(&self, song_id: &str, play_time_ms: i64) -> Result<()> {
-        self.conn().execute(
-            "UPDATE song SET total_play_time = total_play_time + ? WHERE id = ?",
-            params![play_time_ms, song_id],
+    /// Saves a play and returns its id, or `None` if this play was already saved.
+    pub fn add_event(&self, song_id: &str, play_time_ms: i64) -> Result<Option<i64>> {
+        let db = self.conn();
+        let saved = db.execute(
+            "INSERT OR IGNORE INTO event (song_id, timestamp, play_time) VALUES (?, ?, ?)",
+            params![song_id, DbDate(SystemTime::now()), play_time_ms],
         )?;
-        Ok(())
+        // When nothing is saved, SQLite still gives the previous row's id.
+        Ok((saved > 0).then(|| db.last_insert_rowid()))
+    }
+
+    /// `event_id` is the play this time belongs to, once it is saved.
+    pub fn add_play_time(
+        &self,
+        song_id: &str,
+        event_id: Option<i64>,
+        play_time_ms: i64,
+    ) -> Result<()> {
+        self.write(|db| {
+            db.execute(
+                "UPDATE song SET total_play_time = total_play_time + ? WHERE id = ?",
+                params![play_time_ms, song_id],
+            )?;
+            if let Some(id) = event_id {
+                db.execute(
+                    "UPDATE event SET play_time = play_time + ? WHERE id = ?",
+                    params![play_time_ms, id],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn increment_play_count(&self, song_id: &str, year: i64, month: i64) -> Result<()> {
-        self.conn().execute(
+        Self::increment_play_count_in(&self.conn(), song_id, year, month)
+    }
+
+    /// `increment_play_count` inside a `write` block.
+    pub fn increment_play_count_in(
+        db: &Connection,
+        song_id: &str,
+        year: i64,
+        month: i64,
+    ) -> Result<()> {
+        db.execute(
             "INSERT INTO play_count (song_id, year, month, count)
              VALUES (?, ?, ?, 1)
              ON CONFLICT(song_id, year, month) DO UPDATE SET
@@ -517,6 +588,18 @@ impl DatabaseService {
 
     pub fn fetch_liked_song_ids(&self) -> Result<Vec<String>> {
         Self::strings(&self.conn(), "SELECT id FROM song WHERE liked = 1")
+    }
+
+    /// Likes a song here only: YouTube isn't told (Swift `LikeStore.toggle`
+    /// for a song from the user's files).
+    pub fn set_liked(&self, song_id: &str, liked: bool) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE song SET liked = ?, modify_date = ? WHERE id = ?",
+                rusqlite::params![liked, DbDate(SystemTime::now()), song_id],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn fetch_all_liked_song_count(&self) -> Result<i64> {

@@ -1,0 +1,127 @@
+//! `App::handle`: likes, radio and adding to playlists.
+
+use crate::*;
+
+impl App {
+    pub(crate) fn handle_liked(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Liked(song, liked, result) => match result {
+                Ok(()) => {
+                    // Liked Songs reads the database: open it fresh.
+                    let page = self.reload_page(Route::LikedSongs);
+                    if LocalSong::is_local(&song.video_id) {
+                        Task::batch([page, self.reload_library()])
+                    } else if liked
+                        && self.liked.contains(&song.video_id)
+                        && self.settings.prefs.auto_download_on_like
+                    {
+                        // Swift `LikeStore`: only once YouTube has taken the like.
+                        Task::batch([
+                            page,
+                            Task::done(Message::Download(downloads::Msg::Start(song))),
+                        ])
+                    } else {
+                        page
+                    }
+                }
+                Err(error) => {
+                    log::warn!("Like failed: {error}");
+                    if liked {
+                        self.liked.remove(&song.video_id);
+                    } else {
+                        self.liked.insert(song.video_id.clone());
+                    }
+                    self.notify(if liked {
+                        "Could not like the song."
+                    } else {
+                        "Could not remove the like."
+                    })
+                }
+            },
+            Message::Radio(video_id, result) => self.radio_loaded(video_id, result),
+            Message::PlayWithRadio(song) => {
+                if !downloads::is_playable(&song) {
+                    return self.play(Arc::new(vec![*song]), 0);
+                }
+                let id = song.video_id.clone();
+                let play = self.update(Message::PlayQueue(Arc::new(vec![*song]), 0));
+                let radio = Task::perform(
+                    self.services
+                        .clone()
+                        .radio(id.clone(), RadioOptions::default()),
+                    move |result| Message::RadioAdded(id.clone(), result),
+                );
+                Task::batch([play, radio])
+            }
+            Message::RadioAdded(id, Ok((songs, _))) if songs.len() > 1 => {
+                self.follow_with_radio(&id, songs);
+                Task::none()
+            }
+            Message::RadioAdded(_, result) => {
+                if let Err(error) = result {
+                    log::warn!("Radio failed: {error}");
+                }
+                Task::none()
+            }
+            _ => unreachable!("`handle` sends only these here"),
+        }
+    }
+
+    pub(crate) fn handle_autoplay_radio(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::AutoplayRadio(video_id, result) => {
+                let still_here = self
+                    .player
+                    .song()
+                    .is_some_and(|song| song.video_id == video_id)
+                    && self.player.state == PlayState::Stopped;
+                let Ok((songs, _)) = result else {
+                    return Task::none();
+                };
+                // A radio starts with the song it is built from, which just ended.
+                let songs: Vec<SongItem> = songs
+                    .into_iter()
+                    .filter(|song| song.video_id != video_id)
+                    .collect();
+                if !still_here || songs.is_empty() {
+                    return Task::none();
+                }
+                self.player.queue.set(&songs, 0);
+                self.start()
+            }
+            Message::AddedToPlaylist(id, name, result) => match result {
+                Ok(()) => {
+                    // Read again when they open. The one on screen keeps its rows meanwhile.
+                    let route = self.route().clone();
+                    let open = route.key();
+                    self.details.retain(|key, _| Some(key) == open.as_ref());
+                    let page = if matches!(route, Route::Playlist(_)) {
+                        self.reload_page(route)
+                    } else {
+                        Task::none()
+                    };
+                    // The Library lists a new playlist and the new song count.
+                    Task::batch([
+                        page,
+                        self.notify(&format!("Added to {name}")),
+                        self.reload_library(),
+                    ])
+                }
+                Err(error) => {
+                    log::warn!("Add to playlist failed: {error}");
+                    if let Some(menu) = &mut self.menu {
+                        menu.added.remove(&id);
+                    }
+                    self.notify(&format!("Could not add to {name}."))
+                }
+            },
+            Message::ClearNotice(id) => {
+                if self.notice.as_ref().is_some_and(|(shown, _)| *shown == id) {
+                    self.notice = None;
+                }
+                Task::none()
+            }
+            _ => unreachable!("`handle` sends only these here"),
+        }
+    }
+}

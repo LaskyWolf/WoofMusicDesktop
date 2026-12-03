@@ -6,7 +6,7 @@ struct Uniforms {
     region: vec4<f32>, // where `backdrop` was copied from, physical px: x, y, width, height
     params: vec4<f32>, // window width, window height, corner radius (px), scale factor
     tint: vec4<f32>,   // tint colour, alpha = strength
-    flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied; y: blur (logical px); z: rim brightness
+    flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied; y: blur (logical px); z: rim brightness; w: 0 for glass, else how far a lens has lifted off, up to 1
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -76,8 +76,13 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if u.flags.x > 0.5 {
         // Refraction: the rim bends light from just outside the glass inward,
         // with a colour split that grows with the bend, like a lens edge.
-        let bend = curve * 22.0 * scale;
-        let base = px + n * bend;
+        // A lens also enlarges what's under its middle 1.16 times, as iOS's does
+        // <https://github.com/sdegenaar/liquid_glass_widgets/pull/541>, and leaves
+        // its colours alone.
+        let lens = u.flags.w;
+        let is_lens = lens > 0.0;
+        let bend = curve * 22.0 * scale * select(1.0, lens, is_lens);
+        let base = px + n * bend - local * 0.14 * lens * depth;
         let blur = u.flags.y * scale;
         col = vec3(
             frosted(base + n * bend * 0.06, blur).r,
@@ -85,8 +90,13 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             frosted(base - n * bend * 0.06, blur).b,
         );
         let luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(luma), col, 1.25); // slight saturation lift
+        col = mix(vec3(luma), col, select(1.25, 1.0, is_lens)); // slight saturation lift
         col = mix(col, u.tint.rgb, u.tint.a);
+        if is_lens {
+            // It also reaches past the dock, over the see-through window.
+            let uv = clamp((base - u.region.xy) / u.region.zw, vec2(0.0), vec2(1.0));
+            alpha = textureSampleLevel(backdrop, backdrop_sampler, uv, 0.0).a;
+        }
     } else {
         // No backdrop on this GPU: a translucent tint, still with the rim.
         col = u.tint.rgb;
@@ -102,5 +112,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     col += vec3(1.0) * curve * 0.06 * (key + fill) * u.flags.z;
 
     let a = alpha * coverage;
+    if u.flags.w > 0.0 && u.flags.x > 0.5 {
+        // What it copied already has its alpha multiplied in.
+        return vec4(clamp(col, vec3(0.0), vec3(1.0)) * coverage, a);
+    }
     return vec4(clamp(col, vec3(0.0), vec3(1.0)) * a, a);
 }

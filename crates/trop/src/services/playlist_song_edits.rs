@@ -7,12 +7,13 @@
 //! stripped; local playlists keep using `MutationService`. Callers reload the
 //! playlist afterwards.
 
-use serde_json::json;
 use swiftytube::networking::inner_tube_decode::JsonDict;
 use swiftytube::networking::playlist_edits::PlaylistEditAction;
 use swiftytube::sync::library_sync_models::SyncError;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 
+use super::download_covers::LocalSong;
+use super::playlist_reorder::PlaylistReorder;
 use super::sync_bridge::SyncBridge;
 
 pub struct PlaylistSongEdits;
@@ -23,6 +24,9 @@ impl PlaylistSongEdits {
         song_id: &str,
         playlist_id: &str,
     ) -> Result<(), SyncError> {
+        if LocalSong::is_local(song_id) {
+            return Err(SyncError::Store(LocalSong::NOT_ON_YOUTUBE.into()));
+        }
         if !Self::is_synced(bridge, playlist_id)? {
             return bridge
                 .mutations
@@ -33,7 +37,10 @@ impl PlaylistSongEdits {
             video_id: song_id.to_owned(),
             set_video_id: None,
         };
-        Self::edit(bridge, playlist_id, vec![action.dictionary()]).await
+        // Not `edit`: YouTube also refuses a song that's already there, and
+        // then there's nothing to do.
+        Self::send(bridge, playlist_id, vec![action.dictionary()]).await?;
+        Ok(())
     }
 
     pub async fn remove(
@@ -77,48 +84,63 @@ impl PlaylistSongEdits {
         Ok(())
     }
 
-    /// Rust-only: moves the row at `from` one place up or down, by its
-    /// `playlistSetVideoId`. Synced playlists only: local ones keep no order.
+    /// Moves the row at `from` to `to`, then saves the new order here too.
+    /// `rows` are the playlist's songs with their `playlistSetVideoId`.
+    /// Synced playlists only: the desktop app makes no local ones.
+    /// With `keep_order`, YouTube's order is then made the page's: see `keep_order`.
     pub async fn move_song(
         bridge: &SyncBridge,
         playlist_id: &str,
-        set_video_ids: &[Option<String>],
+        mut rows: Vec<(String, Option<String>)>,
         from: usize,
-        up: bool,
+        to: usize,
+        keep_order: bool,
     ) -> Result<(), SyncError> {
-        let Some(action) = Self::move_action(set_video_ids, from, up) else {
+        if from == to || from.max(to) >= rows.len() {
+            return Ok(());
+        }
+        let moved = rows.remove(from);
+        rows.insert(to, moved);
+        let (song_ids, set_video_ids): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let Some(action) = PlaylistReorder::action(to, &set_video_ids) else {
             return Ok(());
         };
-        Self::edit(bridge, playlist_id, vec![action]).await
+        Self::edit(bridge, playlist_id, vec![action]).await?;
+        if keep_order {
+            Self::keep_order(bridge, playlist_id, &set_video_ids).await?;
+        }
+        bridge.store.save_playlist_order(&song_ids, playlist_id)?;
+        Ok(())
     }
 
-    /// `ACTION_MOVE_VIDEO_BEFORE` (ytmusicapi `moveItem`): the row goes right
-    /// before its new successor, or to the end without one. `None` when the
-    /// row cannot move that way or a needed row has no set id.
-    pub fn move_action(
-        set_video_ids: &[Option<String>],
-        from: usize,
-        up: bool,
-    ) -> Option<JsonDict> {
-        let moved = set_video_ids.get(from)?.as_deref()?;
-        let successor = if up {
-            Some(set_video_ids.get(from.checked_sub(1)?)?.as_deref()?)
-        } else if from + 1 >= set_video_ids.len() {
-            return None;
-        } else {
-            match set_video_ids.get(from + 2) {
-                None => None,
-                Some(id) => Some(id.as_deref()?),
-            }
-        };
-        let mut action = json!({ "action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": moved });
-        if let Some(successor) = successor {
-            action["movedSetVideoIdSuccessor"] = successor.into();
+    /// YouTube can show a playlist sorted, such as newest first, and keep
+    /// another order for moves. A move can bring that one back, so after the
+    /// first move this puts the page's order on YouTube, in one request so an
+    /// interruption can't leave it half done.
+    async fn keep_order(
+        bridge: &SyncBridge,
+        playlist_id: &str,
+        page: &[Option<String>],
+    ) -> Result<(), SyncError> {
+        let rows = bridge
+            .playlist_detail()
+            .fetch_playlist_rows(playlist_id, 100, false)
+            .await?;
+        let saved: Vec<Option<String>> = rows
+            .rows
+            .iter()
+            .map(|row| {
+                let data = row
+                    .get("musicResponsiveListItemRenderer")?
+                    .get("playlistItemData")?;
+                Some(data.get("playlistSetVideoId")?.as_str()?.to_owned())
+            })
+            .collect();
+        let repairs = PlaylistReorder::repairs(&saved, page);
+        if !repairs.is_empty() {
+            Self::edit(bridge, playlist_id, repairs).await?;
         }
-        match action {
-            serde_json::Value::Object(dict) => Some(dict),
-            _ => None,
-        }
+        Ok(())
     }
 
     pub fn bare_id(playlist_id: &str) -> &str {
@@ -131,15 +153,28 @@ impl PlaylistSongEdits {
         Ok(saved.is_none_or(|p| p.browse_id.is_some()))
     }
 
+    /// Sends changes to a synced playlist. YouTube can refuse one in an answer
+    /// that looks fine except for its status.
     async fn edit(
         bridge: &SyncBridge,
         playlist_id: &str,
         actions: Vec<JsonDict>,
     ) -> Result<(), SyncError> {
-        bridge
-            .client
-            .edit_playlist(Self::bare_id(playlist_id), actions, None, None)
-            .await?;
+        let answer = Self::send(bridge, playlist_id, actions).await?;
+        if answer.get("status").and_then(|status| status.as_str()) == Some("STATUS_FAILED") {
+            return Err(SyncError::Store(
+                "YouTube Music didn't accept the change. Try again.".into(),
+            ));
+        }
         Ok(())
+    }
+
+    async fn send(
+        bridge: &SyncBridge,
+        playlist_id: &str,
+        actions: Vec<JsonDict>,
+    ) -> Result<JsonDict, SyncError> {
+        let id = Self::bare_id(playlist_id);
+        Ok(bridge.client.edit_playlist(id, actions, None, None).await?)
     }
 }

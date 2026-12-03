@@ -22,6 +22,7 @@ use super::shorts::Shorts;
 use crate::database::database_service::{DatabaseService, HistoryEntry};
 use crate::database::entities::event::Event;
 use crate::networking::models::yt_item::{SongItem, YTArtist};
+use crate::services::download_covers::LocalSong;
 
 /// One song in the merged history: a play from this app (it has an `event`,
 /// so it can be deleted) or one only YouTube Music knows about.
@@ -85,6 +86,16 @@ impl HistoryViewModel {
         self.rebuild();
     }
 
+    /// The limit that reads every play, or `None` when they're all read.
+    pub fn load_all_local(&mut self) -> Option<i64> {
+        if !self.has_more_local {
+            return None;
+        }
+        self.has_more_local = false;
+        self.local_limit = i64::MAX;
+        Some(self.local_limit)
+    }
+
     /// The limit for the next `PAGE_SIZE` older plays, or `None` when there are none.
     pub fn load_more_local(&mut self) -> Option<i64> {
         if !self.has_more_local {
@@ -114,10 +125,16 @@ impl HistoryViewModel {
         self.rebuild();
     }
 
-    /// Deletes plays from this app. Blocking: call it off the UI thread.
+    /// Deletes plays from this app, and lists them for play sync. Blocking:
+    /// call it off the UI thread.
     pub fn delete_events(db: &DatabaseService, ids: &[i64]) -> rusqlite::Result<()> {
         db.write(|tx| {
             for id in ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO deleted_play (song_id, timestamp)
+                     SELECT song_id, timestamp FROM event WHERE id = ?",
+                    [id],
+                )?;
                 tx.execute("DELETE FROM event WHERE id = ?", [id])?;
             }
             Ok(())
@@ -434,7 +451,8 @@ pub fn song_from_entry(entry: &HistoryEntry) -> SongItem {
         None => SongItem {
             video_id: entry.event.song_id.clone(),
             title: entry.event.song_id.clone(),
-            thumbnail_url: Some(ArtworkURLs::fallback(&entry.event.song_id)),
+            thumbnail_url: (!LocalSong::is_local(&entry.event.song_id))
+                .then(|| ArtworkURLs::fallback(&entry.event.song_id)),
             ..SongItem::default()
         },
     }

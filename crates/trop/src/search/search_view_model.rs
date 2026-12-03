@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::database_service::HistoryEntry;
 use crate::networking::models::yt_item::{ArtistItem, YTItem};
-use crate::search::search_parser::SearchSection;
+use crate::search::search_parser::{SearchSection, VIDEOS_TITLE};
 
 /// Result ordering for the search screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,8 +40,15 @@ impl std::fmt::Display for SearchSort {
     }
 }
 
-/// Canonical display order: songs first, then albums, artists, playlists, podcasts.
-pub const DISPLAY_ORDER: [&str; 5] = ["Songs", "Albums", "Artists", "Playlists", "Podcasts"];
+/// Canonical display order: songs first, then videos, albums, artists, playlists, podcasts.
+pub const DISPLAY_ORDER: [&str; 6] = [
+    "Songs",
+    VIDEOS_TITLE,
+    "Albums",
+    "Artists",
+    "Playlists",
+    "Podcasts",
+];
 pub const MAX_HISTORY_ENTRIES: usize = 20;
 const MAX_MATCHING_HISTORY_ENTRIES: usize = 3;
 
@@ -82,9 +89,7 @@ pub fn extract_hero(results: &mut Vec<SearchSection>, query: &str) -> Option<Her
     if !is_artist_search {
         prepend(results, "Artists", vec![YTItem::Artist(artist)]);
     }
-    if !card_songs.is_empty() {
-        prepend(results, "Songs", card_songs);
-    }
+    prepend(results, "Songs", card_songs);
     results.retain(|section| !section.items.is_empty());
     hero
 }
@@ -92,14 +97,37 @@ pub fn extract_hero(results: &mut Vec<SearchSection>, query: &str) -> Option<Her
 /// Puts `items` first in the section titled `title` (added when missing),
 /// without listing an item twice.
 fn prepend(results: &mut Vec<SearchSection>, title: &str, items: Vec<YTItem>) {
+    let listed = items_of(results, title);
+    set_items(results, title, items.into_iter().chain(listed));
+}
+
+/// The main results have only a few videos. `found` adds those of YouTube's
+/// Videos filter (Swift `addVideos`).
+pub fn add_videos(results: &mut Vec<SearchSection>, found: Vec<SearchSection>) {
+    let more = found
+        .into_iter()
+        .flat_map(|section| section.items)
+        .filter(YTItem::is_music_video);
+    let listed = items_of(results, VIDEOS_TITLE);
+    set_items(results, VIDEOS_TITLE, listed.into_iter().chain(more));
+}
+
+fn items_of(results: &[SearchSection], title: &str) -> Vec<YTItem> {
+    let section = results.iter().find(|section| section.title == title);
+    section.map_or_else(Vec::new, |section| section.items.clone())
+}
+
+/// Replaces a section's items, or adds the section. A repeated item is listed once.
+fn set_items(results: &mut Vec<SearchSection>, title: &str, items: impl Iterator<Item = YTItem>) {
+    let mut seen = HashSet::new();
+    let items: Vec<YTItem> = items
+        .filter(|item| seen.insert(item.id().to_owned()))
+        .collect();
+    if items.is_empty() {
+        return;
+    }
     match results.iter_mut().find(|section| section.title == title) {
-        Some(section) => {
-            let mut seen = HashSet::new();
-            let merged = items.into_iter().chain(section.items.drain(..));
-            section.items = merged
-                .filter(|item| seen.insert(item.id().to_owned()))
-                .collect();
-        }
+        Some(section) => section.items = items,
         None => results.push(SearchSection::new(title, items, None)),
     }
 }
@@ -118,7 +146,7 @@ fn comparable(text: &str) -> String {
 /// Lowercase without accents, like Swift's case- and diacritic-insensitive folding.
 // ponytail: folds Latin accents only; add unicode-normalization if other
 // scripts' marks need folding.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| match c {
@@ -149,8 +177,8 @@ pub fn available_filters(results: &[SearchSection]) -> Vec<&'static str> {
         .collect()
 }
 
-/// Results ordered for display, with the active sort applied to Songs (and
-/// Albums for Date Released). `recency`: latest play per video id.
+/// Results ordered for display, with the active sort applied to Songs and
+/// Videos (and Albums for Date Released). `recency`: latest play per video id.
 pub fn display_sections(
     results: &[SearchSection],
     sort: SearchSort,
@@ -181,14 +209,14 @@ fn sorted_items(
     // reversed for newest / most first.
     match (section.title.as_str(), sort) {
         (_, SearchSort::Relevant) => {}
-        ("Songs" | "Albums", SearchSort::Date) => {
+        ("Songs" | VIDEOS_TITLE | "Albums", SearchSort::Date) => {
             items.sort_by_key(|item| std::cmp::Reverse(year(item)))
         }
-        ("Songs", SearchSort::Rating) => {
+        ("Songs" | VIDEOS_TITLE, SearchSort::Rating) => {
             // Search results expose view counts (not likes): most-watched first.
             items.sort_by_key(|item| std::cmp::Reverse(views(item)))
         }
-        ("Songs", SearchSort::Recent) => items.sort_by_key(|item| {
+        ("Songs" | VIDEOS_TITLE, SearchSort::Recent) => items.sort_by_key(|item| {
             std::cmp::Reverse(item.video_id().and_then(|id| recency.get(id)).copied())
         }),
         _ => {}

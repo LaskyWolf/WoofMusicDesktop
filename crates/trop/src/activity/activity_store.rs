@@ -1,14 +1,18 @@
 //! Trop/Activity/ActivityView.swift, the data half: `ActivityItem`,
-//! `ActivityJSON` and the seen list of `ActivityStore`.
+//! `ActivityJSON` and the saved lists of `ActivityStore`.
 //!
-//! Swift keeps the seen ids in `UserDefaults`; here they are a JSON array in
-//! `activity_defaults.json`, next to the other defaults files.
+//! Swift keeps the seen and heard ids in `UserDefaults`; here each is a JSON
+//! array in its own file, next to the other defaults files.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
+
+use super::release_match::ReleaseMatch;
+use crate::database::entities::song_entity::SongEntity;
+use crate::networking::models::yt_item::SongItem;
 
 /// One entry of Activity: a new release from a followed artist.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +23,36 @@ pub struct ActivityItem {
     pub thumbnail: Option<String>,
     /// The album page it opens (Swift `DetailRoute.album`).
     pub album_id: Option<String>,
+    pub release: ReleaseMatch,
     pub is_read: bool,
+}
+
+/// Plays checked on each load, for releases heard before they were listed.
+pub const HISTORY_LIMIT: i64 = 500;
+
+/// The entries whose release one of these played songs belongs to.
+pub fn heard_in_history(items: &[ActivityItem], songs: &[SongEntity]) -> HashSet<String> {
+    let includes = |item: &ActivityItem, song: &SongEntity| {
+        let artist = song.artist_name.as_deref().unwrap_or_default();
+        (item.release).includes(artist, &song.title, song.album_name.as_deref(), None)
+    };
+    items
+        .iter()
+        .filter(|item| songs.iter().any(|song| includes(item, song)))
+        .map(|item| item.id.clone())
+        .collect()
+}
+
+/// The entries this song belongs to.
+pub fn heard(items: &[ActivityItem], song: &SongItem) -> HashSet<String> {
+    let artists: Vec<&str> = song.artists.iter().map(|a| a.name.as_str()).collect();
+    let artists = artists.join(", ");
+    let (album, album_id) = (song.album.as_deref(), song.album_id.as_deref());
+    items
+        .iter()
+        .filter(|item| (item.release).includes(&artists, &song.title, album, album_id))
+        .map(|item| item.id.clone())
+        .collect()
 }
 
 /// Unread entries, for the sidebar badge (Swift `ActivityStore.unseen`).
@@ -27,7 +60,7 @@ pub fn unseen(items: &[ActivityItem]) -> usize {
     items.iter().filter(|item| !item.is_read).count()
 }
 
-/// The ids already opened or shown, newest last.
+/// The ids already seen, and those of releases already played, newest last.
 pub struct SeenIds;
 
 impl SeenIds {
@@ -36,6 +69,11 @@ impl SeenIds {
     pub fn default_path() -> Option<PathBuf> {
         IncrementalSyncService::default_defaults_path()
             .map(|path| path.with_file_name("activity_defaults.json"))
+    }
+
+    /// Releases already played, which leave the list.
+    pub fn heard_path() -> Option<PathBuf> {
+        Self::default_path().map(|path| path.with_file_name("activity_heard.json"))
     }
 
     /// Empty when the file is missing or unreadable.
@@ -60,10 +98,9 @@ impl SeenIds {
         added.sort();
         saved.extend(added);
         let start = saved.len().saturating_sub(Self::LIMIT);
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, serde_json::to_vec(&saved[start..])?));
+        let written = serde_json::to_vec(&saved[start..])
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| crate::settings::settings_store::write_whole(path, &bytes));
         if let Err(error) = written {
             log::warn!("Activity seen list not saved: {error}");
         }

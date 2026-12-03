@@ -31,14 +31,32 @@ pub fn transparent() -> bool {
 /// The colour under everything: see-through over a blur, else black.
 pub fn color() -> Color {
     if BLURRED.load(Ordering::Relaxed) {
-        // Two thirds: exact even where the window's format keeps 2 bits of
-        // alpha (Rgb10a2 on Vulkan).
+        // Two thirds: exact even where the window's only format keeps 2 bits
+        // of alpha (Rgb10a2 on Vulkan). Light text colours need more of it
+        // to stay readable over a dark desktop.
+        let a = if crate::theme::light() {
+            0.85
+        } else {
+            2.0 / 3.0
+        };
         Color {
-            a: 2.0 / 3.0,
+            a,
             ..crate::theme::background()
         }
     } else {
         crate::theme::background()
+    }
+}
+
+/// `color` as iced clears the window with it: times its own alpha, like all
+/// that's drawn over it. The compositor expects that of a see-through window.
+pub fn clear() -> Color {
+    let color = color();
+    Color {
+        r: color.r * color.a,
+        g: color.g * color.a,
+        b: color.b * color.a,
+        a: color.a,
     }
 }
 
@@ -58,6 +76,7 @@ mod wayland {
         ext_background_effect_manager_v1::{self as manager, ExtBackgroundEffectManagerV1},
         ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
     };
+    use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
     /// Whether the compositor said it can blur.
     #[derive(Default)]
@@ -99,6 +118,7 @@ mod wayland {
     delegate_noop!(State: ignore wl_compositor::WlCompositor);
     delegate_noop!(State: ignore wl_region::WlRegion);
     delegate_noop!(State: ignore wl_surface::WlSurface);
+    delegate_noop!(State: ignore XdgActivationV1);
 
     /// Binds the manager on `connection` and waits for its capabilities.
     fn manager(
@@ -116,31 +136,52 @@ mod wayland {
         state.blur.then_some((manager, globals, queue, state))
     }
 
-    /// Asks for the blur behind the whole of the window's surface, on
-    /// winit's own connection. The window's next frame applies it.
-    pub fn blur(window: &dyn iced::window::Window) -> bool {
+    /// The window's surface, on winit's own connection.
+    fn surface(window: &dyn iced::window::Window) -> Option<(Connection, wl_surface::WlSurface)> {
         let (Ok(display), Ok(handle)) = (window.display_handle(), window.window_handle()) else {
-            return false;
+            return None;
         };
         let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) =
             (display.as_raw(), handle.as_raw())
         else {
-            return false;
+            return None;
         };
         // Safety: both pointers come from winit, which keeps the display and
         // the surface alive as long as the window.
         let connection = Connection::from_backend(unsafe {
             Backend::from_foreign_display(display.display.as_ptr().cast())
         });
-        let Ok(id) = (unsafe {
+        let id = unsafe {
             ObjectId::from_ptr(
                 wl_surface::WlSurface::interface(),
                 handle.surface.as_ptr().cast(),
             )
-        }) else {
+        };
+        let surface = wl_surface::WlSurface::from_id(&connection, id.ok()?).ok()?;
+        Some((connection, surface))
+    }
+
+    /// Brings the window forward. `token` is from the program the user used.
+    pub fn activate(window: &dyn iced::window::Window, token: String) -> bool {
+        let Some((connection, surface)) = surface(window) else {
             return false;
         };
-        let Ok(surface) = wl_surface::WlSurface::from_id(&connection, id) else {
+        let Ok((globals, queue)) = registry_queue_init::<State>(&connection) else {
+            return false;
+        };
+        let Ok(activation) = globals.bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ())
+        else {
+            return false;
+        };
+        activation.activate(token, &surface);
+        activation.destroy();
+        connection.flush().is_ok()
+    }
+
+    /// Asks for the blur behind the whole of the window's surface. The
+    /// window's next frame applies it.
+    pub fn blur(window: &dyn iced::window::Window) -> bool {
+        let Some((connection, surface)) = surface(window) else {
             return false;
         };
         let Some((manager, globals, queue, _)) = manager(&connection) else {
@@ -196,6 +237,9 @@ mod wayland {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+pub use wayland::activate;
 
 /// Asks for the blur once the window exists: the compositor on Wayland, DWM
 /// (Mica) on Windows. Where it is refused, the background stays black.

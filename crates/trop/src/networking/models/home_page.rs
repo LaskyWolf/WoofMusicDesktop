@@ -32,8 +32,11 @@ pub struct HomePageSection {
 }
 
 impl HomePageSection {
+    /// Shown as song rows. Music videos are songs too, but a shelf of them shows cards.
     pub fn is_songs_only(&self) -> bool {
-        !self.items.is_empty() && self.items.iter().all(|i| matches!(i, YTItem::Song(_)))
+        !self.items.is_empty()
+            && !YTItem::are_all_videos(&self.items)
+            && self.items.iter().all(|i| matches!(i, YTItem::Song(_)))
     }
 }
 

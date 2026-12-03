@@ -411,7 +411,7 @@ impl<'a> PlaylistDetailService<'a> {
 
     /// Rows delivered outside any shelf: later continuation pages arrive as
     /// `onResponseReceivedActions[].appendContinuationItemsAction.continuationItems`.
-    fn continuation_action_items(json: &JsonDict) -> Vec<&JsonDict> {
+    pub(super) fn continuation_action_items(json: &JsonDict) -> Vec<&JsonDict> {
         let mut actions = as_dict_list(json.get("onResponseReceivedActions")).unwrap_or_default();
         actions.extend(as_dict_list(json.get("onResponseReceivedEndpoints")).unwrap_or_default());
         actions
@@ -429,7 +429,7 @@ impl<'a> PlaylistDetailService<'a> {
     /// Next-page token carried by a trailing `continuationItemRenderer`
     /// (`continuationEndpoint.continuationCommand.token`, occasionally nested
     /// in `commandExecutorCommand.commands[]`).
-    fn trailing_continuation_token<'j>(items: &[&'j JsonDict]) -> Option<&'j str> {
+    pub(super) fn trailing_continuation_token<'j>(items: &[&'j JsonDict]) -> Option<&'j str> {
         for item in items {
             let Some(endpoint) =
                 InnerTubeDecode::dict(&["continuationItemRenderer", "continuationEndpoint"], item)

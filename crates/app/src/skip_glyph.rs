@@ -5,13 +5,18 @@
 use std::time::{Duration, Instant};
 
 use iced::widget::{Space, container, row, svg};
-use iced::{Alignment, Element, Length, Subscription, window};
+use iced::{Alignment, Element, Subscription, window};
 
 use crate::{Message, theme};
 
 const DURATION: Duration = Duration::from_millis(270);
 /// Triangle width in 24-unit icon space.
 const WIDTH: f32 = 9.0;
+
+/// How wide a glyph of `size` is: it leaves room for the triangle rolling in.
+pub fn width(size: f32) -> f32 {
+    size * 1.5
+}
 
 const RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="3 5 9 14"><path d="M3 6.2v11.6a.8.8 0 0 0 1.2.7l8.6-5.8a.8.8 0 0 0 0-1.4L4.2 5.5a.8.8 0 0 0-1.2.7z" fill="#fff"/></svg>"##;
 const LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="12 5 9 14"><path d="M21 6.2v11.6a.8.8 0 0 1-1.2.7l-8.6-5.8a.8.8 0 0 1 0-1.4l8.6-5.8a.8.8 0 0 1 1.2.7z" fill="#fff"/></svg>"##;
@@ -84,7 +89,7 @@ impl Skip {
         };
         // Room for the extra triangle on both sides; the box clips what rolls out.
         container(triangles.align_y(Alignment::Center))
-            .width(Length::Fixed(size + 12.0 * unit))
+            .width(width(size))
             .height(size)
             .center_y(size)
             .align_x(if backwards {

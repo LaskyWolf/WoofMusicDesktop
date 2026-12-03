@@ -10,6 +10,7 @@ use swiftytube::networking::inner_tube_decode::{
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 
 use super::home_page_parser::HomePageParser;
+use crate::utilities::video_match::Track;
 use swiftytube::streaming::video_availability::VideoAvailability;
 use swiftytube::sync::artist_credits::{ArtistCredit, ArtistCredits};
 
@@ -100,6 +101,15 @@ pub enum YTItem {
 }
 
 impl YTItem {
+    pub fn is_music_video(&self) -> bool {
+        matches!(self, Self::Song(song) if song.is_music_video())
+    }
+
+    /// A shelf of music videos only, which shows wide cards.
+    pub fn are_all_videos(items: &[Self]) -> bool {
+        !items.is_empty() && items.iter().all(Self::is_music_video)
+    }
+
     pub fn id(&self) -> &str {
         match self {
             YTItem::Song(s) => &s.video_id,
@@ -356,9 +366,32 @@ pub struct SongItem {
 }
 
 impl SongItem {
-    /// True for music-video results (subtitle starts with "Video").
+    /// The types with a moving picture. Songs have a still cover, and uploads have no video.
+    pub const VIDEO_TYPES: [&str; 3] = [
+        "MUSIC_VIDEO_TYPE_OMV",
+        "MUSIC_VIDEO_TYPE_UGC",
+        "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC",
+    ];
+
+    /// A row without a type can still say "Video" in its subtitle.
     pub fn is_music_video(&self) -> bool {
-        self.is_video == Some(true)
+        match &self.music_video_type {
+            Some(kind) => Self::VIDEO_TYPES.contains(&kind.as_str()),
+            None => self.is_video == Some(true),
+        }
+    }
+
+    /// Saved songs keep all their artists in one name, so each part counts too.
+    pub fn match_track(&self) -> Track {
+        let artists = self.artists.iter().flat_map(|artist| {
+            let parts = artist.name.split([',', '&']).map(str::trim);
+            std::iter::once(artist.name.as_str()).chain(parts)
+        });
+        Track {
+            title: self.title.clone(),
+            artists: artists.map(str::to_owned).collect(),
+            duration: self.duration,
+        }
     }
 
     /// Unavailable songs show greyed out and never enter the queue or the download counts.

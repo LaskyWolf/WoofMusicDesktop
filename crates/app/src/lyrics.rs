@@ -2,20 +2,17 @@
 //! with its Edit Lyrics and Search Lyrics sheets, the karaoke greeting (`KaraokeCountdownOverlay`) and the lyric share card
 //! (`LyricShareComposer`, `ShareCardStudio`), saved as a PNG.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::advanced::widget::Id;
-use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::font::Weight;
 use iced::widget::{
     Space, button, column, container, image, mouse_area, opaque, row, scrollable, slider, stack,
     text, text_editor, text_input, toggler,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Rectangle, Shadow,
-    Subscription, Task, Vector, window,
+    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Subscription, Task,
+    Vector,
 };
 use trop::audio::lyrics::lyrics_manager::LyricSearchResult;
 use trop::audio::lyrics::lyrics_view;
@@ -38,8 +35,14 @@ const PICK_SCROLL: &str = "lyric-share-lines";
 #[derive(Default)]
 pub struct State {
     menu_open: bool,
+    /// The song whose lines were scrolled by hand.
+    free: Option<String>,
+    /// The offset as it was typed: "-" and "1." aren't numbers yet.
+    offset: String,
     /// The karaoke switch, saved by the lyrics service.
     pub karaoke: bool,
+    /// When the karaoke switch last changed.
+    changed: Option<Instant>,
     greeting: Option<Greeting>,
     composer: Option<Composer>,
     sheet: Option<Sheet>,
@@ -94,7 +97,8 @@ struct Search {
     artist: String,
     duration: f64,
     query: String,
-    searching: bool,
+    /// What it searches for, until the results come.
+    searching: Option<String>,
     /// `None` until a search ends.
     results: Option<Vec<LyricSearchResult>>,
     expanded: Option<u64>,
@@ -152,11 +156,70 @@ pub enum Message {
     Frame,
     /// Reloads the lyrics when word-timed ones arrived in the background.
     CheckRefresh,
-    ShareCard,
+    /// With this line picked, or the one playing now.
+    ShareCard(Option<usize>),
     Pick(usize),
     /// Opens the studio with the picked lines.
     Next,
     CloseComposer,
+    /// The song's lines were scrolled by hand.
+    Free(String),
+    /// They follow the song again.
+    Follow,
+    /// What was typed as the offset, in seconds.
+    Offset(String),
+}
+
+/// How long the play button takes to come back after a greeting, s.
+const PLAY_BACK: f32 = 0.5;
+/// Lines stop cascading in by then, s: 9 × 0.08 delay and a 0.55 s spring.
+const CASCADE: f32 = 1.4;
+
+/// SwiftUI `.spring(duration:bounce:)` from 0 to 1, `t` seconds in.
+pub fn spring(t: f32, duration: f32, bounce: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let omega = std::f32::consts::TAU / duration;
+    let zeta = 1.0 - bounce;
+    let damped = omega * (1.0 - zeta * zeta).sqrt();
+    let decay = (-zeta * omega * t).exp();
+    1.0 - decay * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
+}
+
+/// How far an offset that's typed can go either way, in seconds.
+const MAX_OFFSET: f64 = 10.0;
+/// Swift keeps this many characters of it.
+const OFFSET_LENGTH: usize = 7;
+
+/// Digits, a "-" in front and one point.
+fn offset_text(typed: &str) -> String {
+    let mut text = String::new();
+    for character in typed.chars() {
+        let fits = character.is_ascii_digit()
+            || character == '.' && !text.contains('.')
+            || character == '-' && text.is_empty();
+        if fits && text.len() < OFFSET_LENGTH {
+            text.push(character);
+        }
+    }
+    text
+}
+
+fn typed_offset(text: &str) -> f64 {
+    let offset: f64 = text.parse().unwrap_or(0.0);
+    // -0 is 0, and shows as it.
+    offset.clamp(-MAX_OFFSET, MAX_OFFSET) + 0.0
+}
+
+fn change_offset(prefs: &SettingsStore, offset: f64) -> Task<Msg> {
+    let prefs = SettingsStore {
+        lyrics_offset_seconds: offset,
+        ..prefs.clone()
+    };
+    Task::done(crate::Message::Settings(crate::settings::Message::Change(
+        prefs,
+    )))
 }
 
 /// What `update` reads from the app.
@@ -196,6 +259,37 @@ impl State {
     }
 
     pub fn update(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
+        match message {
+            message @ (Message::ToggleMenu
+            | Message::CloseMenu
+            | Message::Refetch
+            | Message::Copy
+            | Message::EditLyrics) => self.update_toggle_menu(message, cx),
+            message @ (Message::SearchLyrics
+            | Message::Edit(..)
+            | Message::SaveEdit
+            | Message::Query(..)) => self.update_search_lyrics(message, cx),
+            message @ (Message::Search
+            | Message::Found(..)
+            | Message::SearchOnline
+            | Message::Expand(..)) => self.update_search(message, cx),
+            message @ (Message::Choose(..)
+            | Message::CloseSheet
+            | Message::Karaoke(..)
+            | Message::Frame) => self.update_choose(message, cx),
+            message @ Message::CheckRefresh => self.update_check_refresh(message, cx),
+            message @ (Message::ShareCard(..) | Message::Pick(..)) => {
+                self.update_share_card(message, cx)
+            }
+            message @ (Message::Next
+            | Message::CloseComposer
+            | Message::Free(..)
+            | Message::Follow
+            | Message::Offset(..)) => self.update_next(message, cx),
+        }
+    }
+
+    fn update_toggle_menu(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
         match message {
             Message::ToggleMenu => {
                 self.menu_open = !self.menu_open;
@@ -238,6 +332,12 @@ impl State {
                 });
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_search_lyrics(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
+        match message {
             Message::SearchLyrics => {
                 self.menu_open = false;
                 let Some(song) = cx.song else {
@@ -248,7 +348,7 @@ impl State {
                     artist: ui::artists(&song.artists),
                     duration: song.duration as f64,
                     query: song.title.clone(),
-                    searching: false,
+                    searching: None,
                     results: None,
                     expanded: None,
                 }));
@@ -278,6 +378,12 @@ impl State {
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_search(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
+        match message {
             Message::Search => {
                 let Some(Sheet::Search(search)) = &mut self.sheet else {
                     return Task::none();
@@ -285,10 +391,10 @@ impl State {
                 let Some((title, artist)) = split_query(&search.query, &search.artist) else {
                     return Task::none();
                 };
-                search.searching = true;
+                let query = search.query.clone();
+                search.searching = Some(query.clone());
                 search.results = None;
                 search.expanded = None;
-                let query = search.query.clone();
                 Task::perform(
                     cx.services
                         .clone()
@@ -298,10 +404,9 @@ impl State {
             }
             Message::Found(query, results) => {
                 if let Some(Sheet::Search(search)) = &mut self.sheet
-                    && search.searching
-                    && search.query == query
+                    && search.searching.as_ref() == Some(&query)
                 {
-                    search.searching = false;
+                    search.searching = None;
                     search.results = Some(results);
                 }
                 Task::none()
@@ -324,6 +429,12 @@ impl State {
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_choose(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
+        match message {
             Message::Choose(id) => {
                 let Some(Sheet::Search(search)) = &self.sheet else {
                     return Task::none();
@@ -343,6 +454,7 @@ impl State {
             }
             Message::Karaoke(on) => {
                 self.karaoke = on;
+                self.changed = Some(Instant::now());
                 cx.services.set_karaoke(on, cx.song);
                 let mut prefs = cx.prefs.clone();
                 if on {
@@ -366,12 +478,18 @@ impl State {
                 if self
                     .greeting
                     .as_ref()
-                    .is_some_and(|g| g.frozen.is_none() && g.time() > g.length())
+                    .is_some_and(|g| g.frozen.is_none() && g.time() > g.length() + PLAY_BACK)
                 {
                     self.greeting = None;
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_check_refresh(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
+        match message {
             Message::CheckRefresh if cx.lyrics.is_some() && self.dev_sheet.is_some() => {
                 match self.dev_sheet.take().as_deref() {
                     Some("search") => {
@@ -383,7 +501,7 @@ impl State {
             }
             Message::CheckRefresh if cx.lyrics.is_some() && self.dev_share.is_some() => {
                 let step = self.dev_share.take();
-                let open = self.update(Message::ShareCard, cx);
+                let open = self.update(Message::ShareCard(None), cx);
                 if let Some(composer) = &mut self.composer
                     && step.as_deref() == Some("style")
                 {
@@ -402,7 +520,13 @@ impl State {
                 self.refresh_token = token;
                 Task::done(crate::Message::RetryLyrics)
             }
-            Message::ShareCard => {
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_share_card(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
+        match message {
+            Message::ShareCard(line) => {
                 self.menu_open = false;
                 let (Some(song), Some(lyrics)) = (cx.song, cx.lyrics) else {
                     return Task::none();
@@ -414,9 +538,12 @@ impl State {
                     .collect();
                 // The line playing now starts ticked (Swift `loadLinesIfNeeded`).
                 let t = cx.time + cx.prefs.lyrics_offset_seconds;
-                let current = lines
-                    .iter()
-                    .rposition(|line| line.start_time.is_some_and(|start| start <= t));
+                let current = match line.and_then(|line| lyrics.lines.get(line)) {
+                    Some(picked) => lines.iter().position(|line| std::ptr::eq(*line, picked)),
+                    None => lines
+                        .iter()
+                        .rposition(|line| line.start_time.is_some_and(|start| start <= t)),
+                };
                 self.composer = Some(Composer {
                     title: song.title.clone(),
                     artist: ui::artists(&song.artists),
@@ -449,6 +576,12 @@ impl State {
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_next(&mut self, message: Message, cx: Context<'_>) -> Task<Msg> {
+        match message {
             Message::Next => {
                 let Some(composer) = &self.composer else {
                     return Task::none();
@@ -475,6 +608,21 @@ impl State {
                 self.composer = None;
                 Task::none()
             }
+            Message::Free(song) => {
+                self.free = Some(song);
+                Task::none()
+            }
+            Message::Follow => {
+                self.free = None;
+                Task::none()
+            }
+            Message::Offset(typed) => {
+                let typed = offset_text(&typed);
+                let offset = typed_offset(&typed);
+                self.offset = typed;
+                change_offset(cx.prefs, offset)
+            }
+            _ => unreachable!("`update` sends only these here"),
         }
     }
 
@@ -494,6 +642,52 @@ impl State {
             );
         }
         Subscription::batch(list)
+    }
+
+    /// Swift `FullPlayerView`'s `.easeInOut(duration: 0.25)` on `showsKaraoke`:
+    /// 1 with karaoke on, 0 off, in between just after the switch.
+    pub fn karaoke_shift(&self) -> f32 {
+        let on = f32::from(u8::from(self.karaoke));
+        let Some(changed) = self.changed else {
+            return on;
+        };
+        let x = (changed.elapsed().as_secs_f32() / 0.25).min(1.0);
+        let eased = x * x * (3.0 - 2.0 * x);
+        if self.karaoke { eased } else { 1.0 - eased }
+    }
+
+    /// Seconds since karaoke came on, while its lines still cascade in.
+    pub fn cascade_time(&self) -> Option<f32> {
+        let t = self.changed?.elapsed().as_secs_f32();
+        (self.karaoke && t < CASCADE).then_some(t)
+    }
+
+    /// Swift `KaraokeCountdownOverlay` `replacesPlayButton`: the play button's
+    /// size, 0 while the mascot stands in its place.
+    pub fn play_scale(&self) -> f32 {
+        let Some(greeting) = &self.greeting else {
+            return 1.0;
+        };
+        let t = greeting.time();
+        let length = greeting.length();
+        if t < length {
+            1.0 - spring(t, 0.3, 0.3)
+        } else {
+            spring(t - length, 0.35, 0.3)
+        }
+    }
+
+    /// The karaoke greeting, standing where the play button is.
+    pub fn greeting(&self) -> Option<Element<'_, Msg>> {
+        self.greeting
+            .as_ref()
+            .filter(|g| g.time() < g.length())
+            .map(greeting_view)
+    }
+
+    /// The song's lines were scrolled by hand, so they don't follow it.
+    pub fn is_free(&self, video_id: &str) -> bool {
+        self.free.as_deref() == Some(video_id)
     }
 
     /// True while a sheet is open: Escape closes it.
@@ -539,33 +733,30 @@ impl State {
         video_id: &'a str,
         prefs: &'a SettingsStore,
     ) -> Element<'a, Msg> {
-        let more = button(ui::icon(MORE, 22.0))
-            .padding(8)
-            .on_press(crate::Message::Lyrics(Message::ToggleMenu))
-            .style(move |_, status| button::Style {
-                background: (self.menu_open || status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::pressed())),
-                border: Border::default().rounded(crate::theme::PILL),
-                ..button::Style::default()
-            });
-        let mut layers = stack![column![row![Space::new().width(Length::Fill), more], lines]];
-        if let Some(greeting) = &self.greeting {
-            layers = layers.push(
-                container(greeting_view(greeting))
-                    .width(Length::Fill)
-                    .align_x(Alignment::Center),
-            );
-        }
+        let mut layers = stack![lines];
         if self.menu_open {
             let catcher = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                 .on_press(crate::Message::Lyrics(Message::CloseMenu));
             layers = layers.push(catcher).push(
-                container(opaque(self.menu(lyrics, video_id, prefs)))
-                    .padding([48, 0])
-                    .align_right(Length::Fill),
+                container(opaque(self.menu(lyrics, video_id, prefs))).align_right(Length::Fill),
             );
         }
         layers.into()
+    }
+
+    /// The "⋯" that opens the options, at the end of the card's tabs.
+    pub fn more_button<'a>(&self) -> Element<'a, Msg> {
+        let open = self.menu_open;
+        button(ui::icon(MORE, 22.0))
+            .padding(8)
+            .on_press(crate::Message::Lyrics(Message::ToggleMenu))
+            .style(move |_, status| button::Style {
+                background: (open || status == button::Status::Hovered)
+                    .then_some(Background::Color(theme::pressed())),
+                border: Border::default().rounded(crate::theme::PILL),
+                ..button::Style::default()
+            })
+            .into()
     }
 
     fn menu<'a>(
@@ -605,6 +796,12 @@ impl State {
             }
         };
         let offset = prefs.lyrics_offset_seconds;
+        // Typed, unless it changed some other way since.
+        let offset_text = if typed_offset(&self.offset) == offset {
+            self.offset.clone()
+        } else {
+            offset.to_string()
+        };
         let set_offset = move |value: f64| {
             crate::Message::Settings(crate::settings::Message::Change(SettingsStore {
                 lyrics_offset_seconds: ((value * 100.0).round() / 100.0).clamp(-3.0, 3.0),
@@ -619,15 +816,20 @@ impl State {
                 .size(14)
                 .font(theme::weight(Weight::Medium))
                 .width(Length::Fill),
-            text(prefs.offset_description())
+            text_input("0", &offset_text)
+                .on_input(|typed| crate::Message::Lyrics(Message::Offset(typed)))
                 .size(13)
-                .color(theme::secondary()),
+                .padding([4, 8])
+                .width(64)
+                .align_x(Alignment::End)
+                .style(ui::field_style),
+            text("s").size(13).color(theme::secondary()),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
         if offset != 0.0 {
             offset_title = offset_title.push(
-                button(text("Reset").size(13).color(theme::accent()))
+                button(text("Reset").size(13).color(theme::accent_text()))
                     .padding([2, 6])
                     .on_press(set_offset(0.0))
                     .style(|_, _| button::Style::default()),
@@ -647,13 +849,12 @@ impl State {
         ]
         .spacing(6)
         .padding([8, 14]);
-        let karaoke_note = (self.karaoke
-            && lyrics.is_some_and(|lyrics| !lyrics.lines.iter().any(|l| l.words.is_some())))
-        .then(|| {
-            text("No word-timed lyrics found")
-                .size(12)
-                .color(theme::secondary())
-        });
+        let karaoke_note =
+            (self.karaoke && lyrics.is_some_and(|lyrics| !lyrics.has_words())).then(|| {
+                text("No word-timed lyrics found")
+                    .size(12)
+                    .color(theme::secondary())
+            });
         let copied = self.copied.as_deref() == Some(video_id);
         let list = column![
             action("Edit Lyrics…", Some(Message::EditLyrics)),
@@ -663,7 +864,7 @@ impl State {
                 if copied { "Copied" } else { "Copy Lyrics" },
                 has_lines.then_some(Message::Copy),
             ),
-            action("Share Card…", has_lines.then_some(Message::ShareCard)),
+            action("Share Card…", has_lines.then_some(Message::ShareCard(None))),
             divider(),
             offset,
             switch_row(
@@ -684,11 +885,13 @@ impl State {
         ]
         .spacing(2)
         .padding(6);
+        // It scrolls where the lyrics' card is shorter than the menu.
+        let list = scrollable(list).direction(theme::no_scrollbar());
         // A solid panel: the lyrics under it would show through glass.
         container(list)
             .width(MENU_WIDTH)
             .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba8(0x1C, 0x1C, 0x1E, 0.97))),
+                background: Some(Background::Color(theme::menu())),
                 border: Border::default().rounded(18).width(1).color(theme::hover()),
                 shadow: Shadow {
                     color: Color {
@@ -724,7 +927,7 @@ fn sheet_panel<'a>(
         .width(560)
         .padding(22)
         .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba8(0x1C, 0x1C, 0x1E, 0.98))),
+            background: Some(Background::Color(theme::menu())),
             border: Border::default().rounded(22).width(1).color(theme::hover()),
             shadow: Shadow {
                 color: Color {
@@ -757,7 +960,7 @@ fn sheet_button<'a>(label: &'a str, message: Option<Message>, strong: bool) -> E
         })),
         border: Border::default().rounded(crate::theme::PILL),
         text_color: match (strong && enabled, enabled) {
-            (true, _) => theme::background(),
+            (true, _) => theme::ON_ACCENT,
             (_, true) => theme::text(),
             _ => Color {
                 a: 0.4,
@@ -786,7 +989,7 @@ fn edit_sheet<'a>(title: &'a str, content: &'a text_editor::Content) -> Element<
             let focused = matches!(status, text_editor::Status::Focused { .. });
             text_editor::Style {
                 // Solid: the editor draws in its own layer, over which glass would show the page.
-                background: Background::Color(Color::from_rgb8(0x2A, 0x2A, 0x2D)),
+                background: Background::Color(theme::editor()),
                 border: Border::default().rounded(12).width(1).color(if focused {
                     theme::accent()
                 } else {
@@ -818,7 +1021,7 @@ fn search_sheet(search: &Search) -> Element<'_, Msg> {
         sheet_button("Search Online", Some(Message::SearchOnline), false),
         sheet_button(
             "Search",
-            (!search.searching).then_some(Message::Search),
+            search.searching.is_none().then_some(Message::Search),
             true
         ),
     ]
@@ -830,7 +1033,7 @@ fn search_sheet(search: &Search) -> Element<'_, Msg> {
             .padding([24, 0])
     };
     match &search.results {
-        _ if search.searching => body = body.push(note("Searching…")),
+        _ if search.searching.is_some() => body = body.push(note("Loading…")),
         Some(results) if results.is_empty() => body = body.push(note("Lyrics not found")),
         Some(results) => {
             let rows = results
@@ -838,8 +1041,7 @@ fn search_sheet(search: &Search) -> Element<'_, Msg> {
                 .map(|result| result_row(result, search.expanded));
             body = body.push(
                 scrollable(column(rows).spacing(4).padding(Padding::ZERO.right(16)))
-                    .direction(theme::scrollbar())
-                    .style(theme::scroll_style)
+                    .direction(theme::no_scrollbar())
                     .height(Length::Shrink),
             );
         }
@@ -881,7 +1083,7 @@ fn result_row(result: &LyricSearchResult, expanded: Option<u64>) -> Element<'_, 
     .spacing(6)
     .align_y(Alignment::Center);
     if result.is_synced() {
-        caption = caption.push(text("Synced").size(12).color(theme::accent()));
+        caption = caption.push(text("Synced").size(12).color(theme::accent_text()));
     }
     let chevron = button(ui::icon(
         if open {
@@ -933,28 +1135,7 @@ fn switch_row<'a>(
         toggler(on)
             .on_toggle(message)
             .size(20)
-            .style(|theme, status| {
-                let on = matches!(
-                    status,
-                    toggler::Status::Active { is_toggled: true }
-                        | toggler::Status::Hovered { is_toggled: true }
-                );
-                toggler::Style {
-                    background: Background::Color(if on {
-                        theme::accent()
-                    } else {
-                        theme::pressed()
-                    }),
-                    foreground: Background::Color(if on {
-                        theme::background()
-                    } else {
-                        theme::text()
-                    }),
-                    background_border_width: 0.0,
-                    foreground_border_width: 0.0,
-                    ..toggler::default(theme, status)
-                }
-            }),
+            .style(crate::settings::toggle_style),
     ]
     .spacing(12)
     .padding([8, 14])
@@ -1060,7 +1241,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
         .size(15)
         .font(theme::weight(Weight::Bold))
         .color(if composer.full {
-            theme::CLOSE
+            theme::readable(theme::CLOSE)
         } else {
             theme::secondary()
         });
@@ -1086,7 +1267,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
         let on = composer.picked.contains(&index);
         let mark: Element<'_, Msg> = if on {
             container(ui::icon(TICK, 16.0).style(|_, _| iced::widget::svg::Style {
-                color: Some(theme::background()),
+                color: Some(theme::ON_ACCENT),
             }))
             .center(22)
             .style(|_| container::Style {
@@ -1138,8 +1319,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
     .padding([0, 8]);
     let list = scrollable(lines)
         .id(PICK_SCROLL)
-        .direction(theme::scrollbar())
-        .style(theme::scroll_style)
+        .direction(theme::no_scrollbar())
         .height(Length::Fill);
     ui::glass_panel(
         11,
@@ -1150,134 +1330,25 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
     )
 }
 
-/// Finds the bounds of the container with `target` as its id.
-pub(crate) fn find_bounds(target: Id) -> impl Operation<Rectangle> {
-    struct Find {
-        target: Id,
-        found: Option<Rectangle>,
-    }
-    impl Operation<Rectangle> for Find {
-        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-            if id == Some(&self.target) {
-                self.found = Some(bounds);
-            }
-        }
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Rectangle>)) {
-            operate(self);
-        }
-        fn finish(&self) -> Outcome<Rectangle> {
-            self.found.map_or(Outcome::None, Outcome::Some)
-        }
-    }
-    Find {
-        target,
-        found: None,
-    }
-}
-
-/// Cuts the card out of the window screenshot and writes it as a PNG in the
-/// Pictures folder; a taken name gets " 2", " 3"…
-pub(crate) fn save_card(
-    shot: &window::Screenshot,
-    bounds: Option<Rectangle>,
-    name: &str,
-) -> Result<PathBuf, String> {
-    let bounds = bounds.ok_or("the card was not on screen")?;
-    let region = card_region(bounds, shot.size, shot.scale_factor)?;
-    let card = shot.crop(region).map_err(|error| format!("{error:?}"))?;
-    let folder = dirs::picture_dir()
-        .or_else(dirs::home_dir)
-        .ok_or("there is no Pictures folder")?
-        .join("WoofMusic");
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let clean = clean_file_name(name);
-    let path = (1..)
-        .map(|n| match n {
-            1 => folder.join(format!("{clean}.png")),
-            n => folder.join(format!("{clean} {n}.png")),
-        })
-        .find(|path| !path.exists())
-        .expect("some name is free");
-    crate::save_png(&path.to_string_lossy(), &card).map_err(|error| error.to_string())?;
-    Ok(path)
-}
-
-/// The card's pixels inside the window screenshot. A card cut off by a small
-/// window is refused: cropping it would save a shifted or partial image.
-fn card_region(
-    bounds: Rectangle,
-    window: iced::Size<u32>,
-    scale: f32,
-) -> Result<Rectangle<u32>, String> {
-    let (x, y) = ((bounds.x * scale).round(), (bounds.y * scale).round());
-    let (width, height) = (
-        (bounds.width * scale).round(),
-        (bounds.height * scale).round(),
-    );
-    if x < 0.0 || y < 0.0 || x + width > window.width as f32 || y + height > window.height as f32 {
-        return Err("the whole card must be on screen: make the window taller".into());
-    }
-    Ok(Rectangle {
-        x: x as u32,
-        y: y as u32,
-        width: width as u32,
-        height: height as u32,
-    })
-}
-
-/// A name every file system takes: no separators or control characters, at
-/// most 60 characters (a name over 255 bytes cannot be created), never empty.
-fn clean_file_name(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || "/\\:*?\"<>|".contains(c) {
-                '-'
-            } else {
-                c
-            }
-        })
-        .take(60)
-        .collect();
-    match clean.trim().trim_matches('.') {
-        "" => "Woof card".into(),
-        name => name.to_owned(),
-    }
-}
-
 const MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></g></svg>"##;
-const MINUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 12h12" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
-const PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 12h12M12 6v12" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
+pub(crate) const MINUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 12h12" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
+pub(crate) const PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 12h12M12 6v12" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
 const CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="1.8"/></svg>"##;
 const TICK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 #[cfg(test)]
 mod tests {
-    use super::{card_region, clean_file_name, split_query};
-    use iced::{Rectangle, Size};
+    use super::{offset_text, split_query, typed_offset};
 
     #[test]
-    fn a_card_cut_off_by_the_window_is_not_cropped() {
-        let window = Size::new(1100, 700);
-        let card = |y| Rectangle::new(iced::Point::new(10.0, y), Size::new(360.0, 400.0));
-        let region = card_region(card(20.0), window, 1.25).unwrap();
-        assert_eq!((region.x, region.y, region.width), (13, 25, 450));
-        // Below the window's bottom, or above its top.
-        assert!(card_region(card(300.0), window, 1.25).is_err());
-        assert!(card_region(card(-30.0), window, 1.25).is_err());
-    }
-
-    #[test]
-    fn a_card_name_is_a_valid_short_file_name() {
-        assert_eq!(
-            clean_file_name("AC/DC – Back: In Black"),
-            "AC-DC – Back- In Black"
-        );
-        assert_eq!(clean_file_name("a\nb\0c"), "a-b-c");
-        assert_eq!(clean_file_name(".."), "Woof card");
-        assert_eq!(clean_file_name("  "), "Woof card");
-        // Room is left for " 12.png" under the 255-byte limit.
-        assert!(clean_file_name(&"😀".repeat(500)).len() + 8 <= 255);
+    fn a_typed_offset_keeps_only_a_number_up_to_ten_seconds() {
+        assert_eq!(offset_text("-1.2.5s-"), "-1.25");
+        assert_eq!(offset_text("123456789"), "1234567");
+        assert_eq!(typed_offset("-1.25"), -1.25);
+        assert_eq!(typed_offset("250"), 10.0);
+        for unfinished in ["", "-", ".", "-0"] {
+            assert_eq!(typed_offset(unfinished).to_string(), "0");
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@
 
 use serde_json::{Value, json};
 use swiftytube::auth::sapisid_auth::SAPISIDAuth;
+use swiftytube::networking::http_client::Session;
 use swiftytube::networking::inner_tube_decode::{InnerTubeDecode, JsonDict, as_string};
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
@@ -54,7 +55,7 @@ impl PlaylistCoverUploader {
             .map(|(key, value)| format!("{key}={value}"))
             .collect::<Vec<_>>()
             .join("; ");
-        let http = reqwest::Client::new();
+        let http = Session::client();
         let signed = |url: &str| {
             http.post(url)
                 .header("Cookie", &cookie)

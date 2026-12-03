@@ -4,7 +4,9 @@
 //! and Go To submenus. The playing song's menu also has the Sleep Timer
 //! and Listen Together.
 
-use std::time::Instant;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
@@ -20,17 +22,20 @@ use trop::audio::sleep_timer::{self, SleepTimer};
 use trop::database::entities::playlist_entity::PlaylistEntity;
 use trop::networking::models::yt_item::{SongItem, YTArtist};
 use trop::services::artist_kind_service;
+use trop::services::download_covers::LocalSong;
 use trop::services::personalization_service::{RadioOptions, RadioStyle};
 
+use crate::glide::Glide;
+use crate::popover::Grow;
 use crate::services::SongDetails;
 use crate::{Message, Route, theme, ui};
 
-const WIDTH: f32 = 232.0;
+pub(crate) const WIDTH: f32 = 268.0;
 /// Song Details lists long values: its panel is wider.
 const DETAILS_WIDTH: f32 = 380.0;
-pub(crate) const ITEM: f32 = 36.0;
-pub(crate) const PAD: f32 = 6.0;
-/// The glass shader's id for the menu panel (1–3 are the sidebar, player bar and queue).
+pub(crate) const ITEM: f32 = 40.0;
+pub(crate) const PAD: f32 = 8.0;
+/// The glass shader's id for the menu panel (`dock` and `player` list theirs).
 pub(crate) const GLASS: u64 = 4;
 
 /// An open menu.
@@ -43,17 +48,71 @@ pub struct Menu {
     pub page: Page,
     /// Window position of the click that opened `page`: a submenu lands there.
     pub opened_at: Point,
+    /// The song's row, on a page where songs can be selected.
+    pub row: Option<PageRow>,
+    /// The playlists picked since the menu opened.
+    pub added: HashSet<String>,
+    /// How far the panel has grown out of the click, and the submenu out of its row.
+    pub grown: Glide,
+    pub sub_grown: Glide,
 }
+
+#[derive(Clone, Copy)]
+pub struct PageRow {
+    pub index: usize,
+    /// It's in a playlist whose songs the user can change.
+    pub is_removable: bool,
+}
+
+impl Menu {
+    pub fn new(song: SongItem, at: Point) -> Self {
+        Self {
+            song,
+            at,
+            queue_index: None,
+            page: Page::Actions,
+            opened_at: at,
+            row: None,
+            added: HashSet::new(),
+            grown: Self::growing(),
+            sub_grown: Glide::at(1.0),
+        }
+    }
+
+    fn growing() -> Glide {
+        let mut glide = Glide::at(0.0);
+        glide.go(1.0, GROW);
+        glide
+    }
+
+    /// Shows `page`, a submenu growing out of the row at `at`.
+    pub fn open(&mut self, page: Page, at: Point) {
+        if !matches!(page, Page::Actions) && matches!(self.page, Page::Actions) {
+            self.sub_grown = Self::growing();
+        }
+        self.page = page;
+        self.opened_at = at;
+    }
+
+    pub fn moving(&self) -> bool {
+        self.grown.moving() || self.sub_grown.moving()
+    }
+}
+
+/// How long a panel takes to grow out of the click.
+const GROW: Duration = Duration::from_millis(240);
 
 /// What the menu panel lists.
 #[derive(Clone, Debug)]
 pub enum Page {
     Actions,
-    /// After Add to Playlist: the playlists, `None` while they load.
-    Playlists(Option<Vec<PlaylistEntity>>),
+    /// After Add to Playlist: the playlists and their song counts, `None`
+    /// while they load.
+    Playlists(Option<Vec<(PlaylistEntity, i64)>>),
     /// New Playlist from Add to Playlist: the name typed so far.
     NewPlaylist(String),
-    Sleep,
+    /// With the minutes typed.
+    Sleep(String),
     /// Swift's More submenu: Start Radio, Pin, Share Lyrics Card.
     More,
     /// Swift's Remove from… submenu: the queue and the download.
@@ -66,8 +125,12 @@ pub enum Page {
     Artists,
     /// Swift `SongDetailsView`: `None` while the extras load.
     Details(Option<Box<SongDetails>>),
+    /// Listen Together's room, and its pages.
+    Together(crate::together::MenuPage),
     /// Remove Download asks before deleting the file.
     ConfirmRemove,
+    /// And so does removing the song from the playlist on show.
+    ConfirmUnlist,
 }
 
 /// What the menu needs from the app to label its items.
@@ -81,11 +144,17 @@ pub struct Context<'a> {
     pub account: bool,
     /// The menu's song is the one playing: Sleep Timer and Speed apply to it.
     pub playing: bool,
+    pub covers: &'a ui::Covers,
+    /// The playing song has a music video, and whether it shows.
+    pub video: Option<bool>,
     pub sleep: &'a SleepTimer,
-    /// The Listen Together room's code, while in one.
-    pub room: Option<&'a str>,
-    /// In a room, not its host: songs can be suggested.
-    pub guest: bool,
+    /// The last countdown's length.
+    pub sleep_minutes: u64,
+    /// The Listen Together room, and the name and server it uses.
+    pub together: &'a crate::together::Room,
+    pub prefs: &'a trop::settings::settings_store::SettingsStore,
+    /// The account's name and photo.
+    pub profile: Option<(&'a str, Option<&'a str>)>,
     /// The playing song's lyrics are loaded: Share Lyrics Card is offered.
     pub lyrics: bool,
     pub window: Size,
@@ -115,8 +184,6 @@ pub enum Action {
     GoTo(Route),
     /// Asks the Listen Together host to play the song.
     Suggest,
-    /// Opens the Listen Together panel.
-    ListenTogether,
     /// Opens the share card studio for the song.
     ShareCard,
     /// Opens the lyric picker for a share card of the playing song.
@@ -132,14 +199,24 @@ pub enum Action {
     /// Pins the song to Home's Quick Picks, or unpins it.
     Pin(bool),
     RemoveFromQueue(usize),
+    /// Stops the song and empties the queue.
+    StopAndClear,
+    RemoveFromPlaylist,
+    /// Selects the song on its page, to pick others too.
+    Select,
     Open(Page),
+    /// Shows the playing song's music video, or hides it.
+    Video,
     /// Starts a countdown of this many minutes, or turns the timer off.
     Sleep(Option<u64>),
+    SleepMinutes(String),
     SleepAtSongEnd,
 }
 
-/// Height of the Like, Add to Playlist and Share row.
-const COMPACT: f32 = 58.0;
+/// Height of the Like, Add to Playlist and Share row, as the dock's tabs.
+const COMPACT: f32 = 68.0;
+/// Beside what's in a row.
+pub(crate) const ROW_INSET: f32 = 14.0;
 /// Height of the line between sections.
 const GAP: f32 = 9.0;
 /// Swift's destructive red, for Remove from….
@@ -148,7 +225,7 @@ const RED: iced::Color = iced::Color::from_rgb(1.0, 0.27, 0.23);
 /// The menu over the whole window: a click outside closes it. A submenu
 /// opens on top of the actions, over the row that opened it (as iOS's);
 /// the actions stay dimmed under it, and a click on them goes back.
-pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
+pub fn view<'a>(menu: &'a Menu, context: Context<'a>) -> Element<'a, Message> {
     let window = context.window;
     let (actions, width, height) = panel(menu, &Page::Actions, &context, GLASS);
     // Below and right of the cursor, flipped where the window ends.
@@ -162,17 +239,33 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
     } else {
         menu.at.y
     };
-    let place = |panel, x: f32, y: f32| {
+    let place = |panel: Element<'a, Message>, x: f32, y: f32| {
         container(panel).padding(Padding {
             top: y,
             left: x,
             ..Padding::ZERO
         })
     };
+    // Grows out of the click `from`, as the popovers do.
+    let grow =
+        |(list, glass): (Element<'a, Message>, u64), from, x, y, width, height, grown: f32| {
+            Element::from(Grow {
+                from: Rectangle::new(from, Size::ZERO),
+                at: Point::new(x, y),
+                upward: false,
+                room: Size::new(width, height),
+                grown,
+                surface: crate::dock::surface(glass, RADIUS * grown),
+                content: list,
+            })
+        };
     let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
         .on_press(Message::CloseMenu)
         .on_right_press(Message::CloseMenu);
-    let mut layers = iced::widget::stack![backdrop, place(actions, x, y)];
+    let mut layers = iced::widget::stack![
+        backdrop,
+        grow(actions, menu.at, x, y, width, height, menu.grown.value())
+    ];
     if !matches!(menu.page, Page::Actions) {
         let back = Message::MenuAction(Action::Open(Page::Actions));
         let dim = mouse_area(
@@ -194,58 +287,55 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'_>) -> Element<'a, Message> {
         let sub_y = (menu.opened_at.y - PAD - ITEM / 2.0)
             .min(window.height - sub_height - theme::INSET)
             .max(theme::INSET);
-        layers = layers
-            .push(place(dim.into(), x, y))
-            .push(place(sub, sub_x, sub_y));
+        layers = layers.push(place(dim.into(), x, y)).push(grow(
+            sub,
+            menu.opened_at,
+            sub_x,
+            sub_y,
+            sub_width,
+            sub_height,
+            menu.sub_grown.value(),
+        ));
     }
     layers.into()
 }
 
 /// The submenu panel's glass id, apart from the actions' under it.
 const SUB_GLASS: u64 = 17;
-/// The menu panels' corner radius, round as iOS 26's menus.
-const RADIUS: f32 = 20.0;
+/// The menu panels' corner radius: a row's capsule fits its corners.
+pub(crate) const RADIUS: f32 = ITEM / 2.0 + PAD;
 /// A row's highlight, concentric with the panel: its radius less the margin.
 const ROW_RADIUS: f32 = RADIUS - PAD;
 /// How far right a submenu sits from the actions under it.
 const SUB_NUDGE: f32 = 12.0;
-/// Blur under the menu, logical px: frosted enough to read over covers.
-const FROST: f32 = 20.0;
-/// The glass's neutral tint, thicker so the rows read over any page.
-fn menu_tint() -> iced::Color {
-    iced::Color {
-        a: 0.78,
-        ..theme::glass_tint()
-    }
-}
-
 /// One page's glass panel, with its width and height.
 fn panel<'a>(
     menu: &'a Menu,
     page: &'a Page,
-    context: &Context<'_>,
+    context: &Context<'a>,
     glass: u64,
-) -> (Element<'a, Message>, f32, f32) {
+) -> ((Element<'a, Message>, u64), f32, f32) {
     let window = context.window;
     let one = |items| vec![items];
     // A submenu's name on top goes back (as iOS's).
-    let submenu = |icon, title, items| vec![vec![back(icon, title)], items];
+    let submenu = |icon, title, items| vec![vec![back(icon, title, Page::Actions)], items];
     let sections: Vec<Vec<Element<'a, Message>>> = match page {
         Page::Actions => actions(menu, context),
-        Page::More => submenu(icons::MORE_CIRCLE, "More", more_items(context)),
+        Page::More => submenu(icons::MORE_CIRCLE, "More", more_items(menu, context)),
         Page::Remove => submenu(icons::REMOVE, "Remove from…", remove_items(menu, context)),
         Page::GoTo => submenu(icons::GO_TO, "Go To", go_to_items(&menu.song)),
-        Page::Sleep => one(sleep_items(context.sleep)),
+        Page::Sleep(minutes) => one(sleep_items(context.sleep, minutes)),
         Page::Radio(options) => one(radio_items(options)),
         Page::Playlists(list) => one({
             let mut items = vec![item(icons::PLUS, "New Playlist…", Action::NewPlaylist)];
             match list {
                 None => items.push(note("Loading playlists…")),
-                Some(list) => items.extend(list.iter().map(|playlist| {
-                    item(
-                        icons::PLAYLIST,
-                        &playlist.name,
-                        Action::AddTo(playlist.id.clone(), playlist.name.clone()),
+                Some(list) => items.extend(list.iter().map(|(playlist, count)| {
+                    playlist_row(
+                        context.covers,
+                        playlist,
+                        *count,
+                        menu.added.contains(&playlist.id),
                     )
                 })),
             }
@@ -254,29 +344,62 @@ fn panel<'a>(
         Page::NewPlaylist(name) => one(new_playlist_items(name)),
         Page::Artists => one(artist_items(&menu.song)),
         Page::Details(details) => one(detail_items(&menu.song, details.as_deref())),
+        Page::Together(page) => {
+            context
+                .together
+                .menu_sections(*page, context.prefs, context.profile, context.covers)
+        }
         Page::ConfirmRemove => one(vec![
             note("Remove this download?"),
             red_item(icons::DOWNLOAD, "Remove Download", Action::RemoveDownload),
             item(icons::BACK, "Cancel", Action::Open(Page::Remove)),
         ]),
+        Page::ConfirmUnlist => one(vec![
+            note("Remove it from this playlist?"),
+            red_item(
+                icons::PLAYLIST,
+                "Remove from Playlist",
+                Action::RemoveFromPlaylist,
+            ),
+            item(icons::BACK, "Cancel", Action::Open(Page::Remove)),
+        ]),
     };
-    // Like, Add to Playlist and Share over the actions (Swift's compact `ControlGroup`).
-    let top = matches!(page, Page::Actions).then(|| (compact_row(context), COMPACT));
+    // Like, Add to Playlist and Share (Swift's compact `ControlGroup`) over
+    // the actions.
+    let top = matches!(page, Page::Actions).then(|| (compact_row(&menu.song, context), COMPACT));
     let width = match page {
         Page::Details(_) => DETAILS_WIDTH,
+        Page::Together(_) => crate::together::MENU_WIDTH,
         _ => WIDTH,
     };
-    frame(top, sections, width, glass, window)
+    let (list, width, height) = rows(top, sections, width, window);
+    ((list, glass), width, height)
 }
 
 /// A frosted menu panel `width` wide: `top` (with its height) over the
 /// `sections` of `ITEM`-tall rows, a hairline between each. Returns it with
 /// its width and height, at most the window's.
-fn frame<'a>(
+pub(crate) fn frame<'a>(
     top: Option<(Element<'a, Message>, f32)>,
     sections: Vec<Vec<Element<'a, Message>>>,
     width: f32,
     glass: u64,
+    window: Size,
+) -> (Element<'a, Message>, f32, f32) {
+    let (list, width, height) = rows(top, sections, width, window);
+    let panel = iced::widget::stack![
+        // The dock's own glass. A press between the rows stays in the menu.
+        iced::widget::opaque(crate::dock::surface(glass, RADIUS)),
+        list
+    ];
+    (panel.into(), width, height)
+}
+
+/// `frame`'s rows, without the glass under them.
+fn rows<'a>(
+    top: Option<(Element<'a, Message>, f32)>,
+    sections: Vec<Vec<Element<'a, Message>>>,
+    width: f32,
     window: Size,
 ) -> (Element<'a, Message>, f32, f32) {
     let sections: Vec<_> = sections.into_iter().filter(|s| !s.is_empty()).collect();
@@ -301,13 +424,8 @@ fn frame<'a>(
     let list = scrollable(list.padding(PAD)).direction(scrollable::Direction::Vertical(
         scrollable::Scrollbar::hidden(),
     ));
-    let panel = iced::widget::stack![
-        crate::glass::frosted(glass, RADIUS, menu_tint(), FROST),
-        list
-    ]
-    .width(width)
-    .height(height);
-    (panel.into(), width, height)
+    let list = container(list).width(width).height(height);
+    (list.into(), width, height)
 }
 
 /// The menu's sections, as Swift's: the adder, the queue, then Download,
@@ -328,7 +446,8 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
         item(icons::PLAY_NEXT, "Play Next", Action::PlayNext),
         item(icons::ADD_QUEUE, "Add to Queue", Action::AddToQueue),
     ];
-    if context.guest {
+    let is_local = LocalSong::is_local(&song.video_id);
+    if context.together.is_guest() && !is_local {
         queue.push(item(
             crate::together::PEOPLE,
             "Suggest to Room",
@@ -340,10 +459,18 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
     // Swift `DownloadMenuButton`: nothing once saved.
     if context.downloading {
         rest.push(item_note(icons::DOWNLOAD, "Downloading…"));
-    } else if !context.downloaded {
+    } else if !context.downloaded && !is_local {
         rest.push(item(icons::DOWNLOAD, "Download", Action::Download));
     }
     if context.playing {
+        rest.extend(context.video.map(|is_shown| {
+            let (icon, label) = if is_shown {
+                (icons::PICTURE, "Hide Video")
+            } else {
+                (icons::VIDEO, "Show Video")
+            };
+            item(icon, label, Action::Video)
+        }));
         let sleep = match context.sleep.summary(Instant::now()) {
             Some(summary) => format!("Sleep Timer · {summary}"),
             None => "Sleep Timer…".to_owned(),
@@ -353,19 +480,28 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
         } else {
             icons::MOON
         };
-        rest.push(item(moon, &sleep, Action::Open(Page::Sleep)));
-        let together = context.room.map_or("Listen Together…".to_owned(), |code| {
-            format!("Listen Together · {code}")
-        });
+        let left = context.sleep.left(Instant::now());
+        let minutes = left.map_or(context.sleep_minutes, |left| left.as_secs().div_ceil(60));
         rest.push(item(
+            moon,
+            &sleep,
+            Action::Open(Page::Sleep(minutes.to_string())),
+        ));
+        let together = (context.together.room_code())
+            .map_or("Listen Together".to_owned(), |code| {
+                format!("Together · {code}")
+            });
+        rest.push(opens(
             crate::together::PEOPLE,
             &together,
-            Action::ListenTogether,
+            Page::Together(crate::together::MenuPage::Main),
+            theme::text(),
         ));
     }
     rest.push(opens(icons::MORE_CIRCLE, "More", Page::More, theme::text()));
     sections.push(rest);
-    if context.downloaded || menu.queue_index.is_some() {
+    let is_removable = menu.row.is_some_and(|row| row.is_removable);
+    if context.downloaded || menu.queue_index.is_some() || is_removable || context.playing {
         sections.push(vec![opens(
             icons::REMOVE,
             "Remove from…",
@@ -382,24 +518,39 @@ fn actions<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Vec<Element<'a, Messag
     sections
 }
 
+/// A row's capsule, under the pointer.
+fn row_style(_: &iced::Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: match status {
+            button::Status::Pressed => Some(theme::pressed()),
+            button::Status::Hovered => Some(theme::hover()),
+            _ => None,
+        }
+        .map(Background::Color),
+        border: Border::default().rounded(ROW_RADIUS),
+        text_color: theme::text(),
+        ..button::Style::default()
+    }
+}
+
 /// Swift's compact row: Like, Add to Playlist and Share side by side,
 /// each its glyph over its name. Like and Add to Playlist need an account.
-fn compact_row<'a>(context: &Context<'_>) -> Element<'a, Message> {
-    let cell = |icon: &'static [u8], label: &'static str, action: Action| {
+fn compact_row<'a>(song: &SongItem, context: &Context<'_>) -> Element<'a, Message> {
+    let cell = |icon: &'static [u8], tint, label: &'static str, action: Action| {
         button(
             container(
                 column![
-                    ui::icon(icon, 20.0),
-                    text(label).size(11).font(theme::weight(Weight::Medium)),
+                    ui::icon(icon, 24.0).style(move |_, _| svg::Style { color: Some(tint) }),
+                    text(label).size(12).font(theme::weight(Weight::Semibold)),
                 ]
-                .spacing(5)
+                .spacing(4)
                 .align_x(Alignment::Center),
             )
-            .center_x(Length::Fill),
+            .center(Length::Fill),
         )
         .width(Length::Fill)
         .height(COMPACT)
-        .padding([10, 2])
+        .padding(0)
         .on_press(Message::MenuAction(action))
         .style(|_, status| button::Style {
             background: Some(Background::Color(
@@ -416,19 +567,30 @@ fn compact_row<'a>(context: &Context<'_>) -> Element<'a, Message> {
         .into()
     };
     let mut cells: Vec<Element<'a, Message>> = Vec::new();
-    if context.account {
+    // A song from the user's files is liked only here, and can't join a
+    // playlist: those are all on YouTube Music.
+    let is_local = LocalSong::is_local(&song.video_id);
+    if context.account || is_local {
         cells.push(if context.liked {
-            cell(icons::HEART_FILL, "Unlike", Action::Like(false))
+            cell(icons::HEART_FILL, RED, "Unlike", Action::Like(false))
         } else {
-            cell(icons::HEART, "Like", Action::Like(true))
+            cell(icons::HEART, theme::text(), "Like", Action::Like(true))
         });
+    }
+    if context.account && !is_local {
         cells.push(cell(
             icons::ADD_PLAYLIST,
-            "Add to Playlist",
+            theme::text(),
+            "Playlist",
             Action::AddToPlaylist,
         ));
     }
-    cells.push(cell(icons::SHARE, "Share", Action::ShareCard));
+    cells.push(cell(
+        icons::SHARE,
+        theme::text(),
+        "Share",
+        Action::ShareCard,
+    ));
     iced::widget::Row::from_vec(cells)
         .spacing(6)
         .width(Length::Fill)
@@ -437,8 +599,11 @@ fn compact_row<'a>(context: &Context<'_>) -> Element<'a, Message> {
 
 /// Swift's More: Start Radio, Pin to Quick Picks, and Share Lyrics Card
 /// for the playing song once its lyrics are in.
-fn more_items<'a>(context: &Context<'_>) -> Vec<Element<'a, Message>> {
-    let mut items = vec![item(icons::RADIO, "Start Radio…", Action::StartRadio)];
+fn more_items<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Element<'a, Message>> {
+    let mut items = Vec::new();
+    if !LocalSong::is_local(&menu.song.video_id) {
+        items.push(item(icons::RADIO, "Start Radio…", Action::StartRadio));
+    }
     items.push(if context.pinned {
         item(
             crate::home::icons::PIN_SLASH,
@@ -459,11 +624,14 @@ fn more_items<'a>(context: &Context<'_>) -> Vec<Element<'a, Message>> {
             Action::ShareLyrics,
         ));
     }
+    if menu.row.is_some() {
+        items.push(item(icons::CHECK_CIRCLE, "Select", Action::Select));
+    }
     items
 }
 
-/// Swift's Remove from…: here the queue, when the menu came from it, and
-/// the download, after asking.
+/// Swift's Remove from…: the queue, when the menu came from it, and after
+/// asking the playlist on show and the download.
 fn remove_items<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Element<'a, Message>> {
     let mut items = Vec::new();
     if let Some(index) = menu.queue_index {
@@ -473,11 +641,25 @@ fn remove_items<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Element<'a, Messa
             Action::RemoveFromQueue(index),
         ));
     }
+    if menu.row.is_some_and(|row| row.is_removable) {
+        items.push(red_item(
+            icons::PLAYLIST,
+            "from Playlist",
+            Action::Open(Page::ConfirmUnlist),
+        ));
+    }
     if context.downloaded {
         items.push(red_item(
             icons::DOWNLOAD,
             "from Downloads",
             Action::Open(Page::ConfirmRemove),
+        ));
+    }
+    if context.playing {
+        items.push(red_item(
+            icons::REMOVE,
+            "Stop and Clear Queue",
+            Action::StopAndClear,
         ));
     }
     items
@@ -504,17 +686,19 @@ fn go_to_items<'a>(song: &SongItem) -> Vec<Element<'a, Message>> {
     if let Some(id) = song.album_id.clone() {
         items.push(item(icons::ALBUM, "Album", Action::GoTo(Route::Album(id))));
     }
-    items.push(item(
-        icons::SPARKLES,
-        "Similar Songs…",
-        Action::GoTo(Route::Similar(song.video_id.clone())),
-    ));
+    if !LocalSong::is_local(&song.video_id) {
+        items.push(item(
+            icons::SPARKLES,
+            "Similar Songs…",
+            Action::GoTo(Route::Similar(song.video_id.clone())),
+        ));
+    }
     items.push(item(icons::INFO, "Song Details…", Action::ShowDetails));
     items
 }
 
 /// A hairline between sections.
-fn separator<'a>() -> Element<'a, Message> {
+pub(crate) fn separator<'a>() -> Element<'a, Message> {
     container(
         container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style {
             background: Some(Background::Color(theme::pressed())),
@@ -522,12 +706,12 @@ fn separator<'a>() -> Element<'a, Message> {
         }),
     )
     .center_y(GAP)
-    .padding([0, 4])
+    .padding([0.0, ROW_INSET])
     .into()
 }
 
 /// A row opening a submenu, a chevron at its end.
-fn opens<'a>(
+pub(crate) fn opens<'a>(
     icon: &'static [u8],
     label: &str,
     page: Page,
@@ -542,8 +726,8 @@ fn opens<'a>(
     )
 }
 
-/// A submenu's name on top: back to the actions.
-fn back<'a>(icon: &'static [u8], title: &str) -> Element<'a, Message> {
+/// A submenu's name on top: back to `to`.
+pub(crate) fn back<'a>(icon: &'static [u8], title: &str, to: Page) -> Element<'a, Message> {
     let content = row![
         ui::icon(icons::BACK, 18.0).style(|_, _| svg::Style {
             color: Some(theme::secondary())
@@ -558,10 +742,10 @@ fn back<'a>(icon: &'static [u8], title: &str) -> Element<'a, Message> {
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    button(container(content).center_y(ITEM).padding([0, 10]))
+    button(container(content).center_y(ITEM).padding([0.0, ROW_INSET]))
         .width(Length::Fill)
         .padding(0)
-        .on_press(Message::MenuAction(Action::Open(Page::Actions)))
+        .on_press(Message::MenuAction(Action::Open(to)))
         .style(|_, status| button::Style {
             background: Some(Background::Color(
                 if matches!(status, button::Status::Hovered | button::Status::Pressed) {
@@ -579,7 +763,16 @@ fn back<'a>(icon: &'static [u8], title: &str) -> Element<'a, Message> {
 
 /// A destructive row, in red.
 fn red_item<'a>(icon: &'static [u8], label: &str, action: Action) -> Element<'a, Message> {
-    menu_row(icon, label, None, RED, Message::MenuAction(action))
+    red_button(icon, label, Message::MenuAction(action))
+}
+
+/// A menu row that removes something.
+pub(crate) fn red_button<'a>(
+    icon: &'static [u8],
+    label: &str,
+    message: Message,
+) -> Element<'a, Message> {
+    menu_row(icon, label, None, RED, message)
 }
 
 /// The song's artists the picker lists: no blank names, each name once
@@ -618,7 +811,7 @@ fn item_note<'a>(icon: &'static [u8], label: &str) -> Element<'a, Message> {
             ui::icon(icon, 18.0).style(|_, _| svg::Style {
                 color: Some(theme::secondary())
             }),
-            text(ui::fit(label, WIDTH - 60.0, 14.0))
+            text(ui::fit(label, WIDTH - 76.0, 14.0))
                 .size(14)
                 .color(theme::secondary())
                 .wrapping(text::Wrapping::None),
@@ -627,7 +820,7 @@ fn item_note<'a>(icon: &'static [u8], label: &str) -> Element<'a, Message> {
         .align_y(Alignment::Center),
     )
     .center_y(ITEM)
-    .padding([0, 10])
+    .padding([0.0, ROW_INSET])
     .into()
 }
 
@@ -710,7 +903,7 @@ fn heading<'a>(label: &'a str) -> Element<'a, Message> {
             .color(theme::secondary()),
     )
     .center_y(ITEM)
-    .padding([0, 10])
+    .padding([0.0, ROW_INSET])
     .into()
 }
 
@@ -728,21 +921,77 @@ fn detail<'a>(label: &'a str, value: &str) -> Element<'a, Message> {
         .align_y(Alignment::Center),
     )
     .center_y(ITEM)
-    .padding([0, 10])
+    .padding([0.0, ROW_INSET])
     .into()
 }
 
-/// Swift `SleepTimerSheet`: End of Song, the countdowns, and Off while one runs.
-fn sleep_items<'a>(timer: &SleepTimer) -> Vec<Element<'a, Message>> {
-    let mut items = vec![checked(
+/// A playlist to add the song to, or a tick once it's there.
+fn playlist_row<'a>(
+    covers: &'a ui::Covers,
+    playlist: &'a PlaylistEntity,
+    count: i64,
+    is_added: bool,
+) -> Element<'a, Message> {
+    const COVER: f32 = 28.0;
+    let end: Element<'a, Message> = if is_added {
+        ui::icon(icons::CHECK, 18.0)
+            .style(|_, _| svg::Style {
+                color: Some(theme::accent_text()),
+            })
+            .into()
+    } else {
+        let count = match count {
+            0 => String::new(),
+            count => count.to_string(),
+        };
+        text(count).size(13).color(theme::secondary()).into()
+    };
+    let content = row![
+        ui::cover(covers, playlist.thumbnail_url.as_deref(), COVER, 7.0),
+        text(ui::fit(&playlist.name, WIDTH - 124.0, 14.0))
+            .size(14)
+            .font(theme::weight(Weight::Semibold))
+            .wrapping(text::Wrapping::None)
+            .width(Length::Fill),
+        end,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let add = Action::AddTo(playlist.id.clone(), playlist.name.clone());
+    button(container(content).center_y(ITEM))
+        .width(Length::Fill)
+        .padding(Padding {
+            left: (ITEM - COVER) / 2.0 + 2.0,
+            right: ROW_INSET,
+            ..Padding::ZERO
+        })
+        .on_press(Message::MenuAction(add))
+        .style(row_style)
+        .into()
+}
+
+/// Swift `SleepTimerSheet`: what's left, End of Song, the countdowns, any
+/// other length, and Off while one runs.
+fn sleep_items<'a>(timer: &SleepTimer, minutes: &'a str) -> Vec<Element<'a, Message>> {
+    let now = Instant::now();
+    let mut items = Vec::new();
+    if let (Some(left), Some(clock)) = (timer.left(now), timer.clock(now)) {
+        let ends = jiff::Zoned::now().saturating_add(left);
+        items.push(note(format!(
+            "{clock} left · pauses at {}",
+            ends.strftime("%H:%M")
+        )));
+    } else if timer.stops_at_song_end {
+        items.push(note("Pauses when this song ends"));
+    }
+    items.push(checked(
         "End of Song",
         Action::SleepAtSongEnd,
         timer.stops_at_song_end,
-    )];
+    ));
     items.extend(sleep_timer::PRESETS.iter().map(|&minutes| {
         let label = match minutes {
             60 => "1 hour".to_owned(),
-            90 => "1 hour 30 min".to_owned(),
             m => format!("{m} minutes"),
         };
         checked(
@@ -751,6 +1000,26 @@ fn sleep_items<'a>(timer: &SleepTimer) -> Vec<Element<'a, Message>> {
             timer.minutes == Some(minutes),
         )
     }));
+    let typed = minutes.parse::<u64>().ok().filter(|minutes| *minutes > 0);
+    let start = typed.map(|minutes| Message::MenuAction(Action::Sleep(Some(minutes))));
+    let custom = row![
+        text_input("15", minutes)
+            .on_input(|minutes| Message::MenuAction(Action::SleepMinutes(minutes)))
+            .on_submit_maybe(start.clone())
+            .size(14)
+            .padding([6, 10])
+            .width(56)
+            .align_x(Alignment::Center)
+            .style(ui::field_style),
+        text("minutes")
+            .size(14)
+            .font(theme::weight(Weight::Semibold))
+            .width(Length::Fill),
+        crate::playlist_edit::pill("Start", None, start, false),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    items.push(container(custom).center_y(ITEM).padding([0, 4]).into());
     if timer.is_active() {
         items.push(item(
             crate::downloads::icons::CLOSE,
@@ -830,7 +1099,7 @@ fn radio_items<'a>(options: &RadioOptions) -> Vec<Element<'a, Message>> {
         container(tracks)
             .center_y(ITEM)
             .padding(Padding {
-                left: 10.0,
+                left: ROW_INSET,
                 right: 4.0,
                 ..Padding::ZERO
             })
@@ -850,7 +1119,7 @@ fn checked<'a>(label: &str, action: Action, on: bool) -> Element<'a, Message> {
     let mark: Element<'a, Message> = if on {
         ui::icon(icons::CHECK, 18.0)
             .style(|_, _| svg::Style {
-                color: Some(theme::accent()),
+                color: Some(theme::accent_text()),
             })
             .into()
     } else {
@@ -859,22 +1128,16 @@ fn checked<'a>(label: &str, action: Action, on: bool) -> Element<'a, Message> {
     let content = row![
         text(label.to_owned())
             .size(14)
-            .font(theme::weight(Weight::Medium))
+            .font(theme::weight(Weight::Semibold))
             .width(Length::Fill),
         mark,
     ]
     .align_y(Alignment::Center);
-    button(container(content).center_y(ITEM).padding([0, 10]))
+    button(container(content).center_y(ITEM).padding([0.0, ROW_INSET]))
         .width(Length::Fill)
         .padding(0)
         .on_press(Message::MenuAction(action))
-        .style(|_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::pressed())),
-            border: Border::default().rounded(ROW_RADIUS),
-            text_color: theme::text(),
-            ..button::Style::default()
-        })
+        .style(row_style)
         .into()
 }
 
@@ -899,16 +1162,11 @@ fn menu_row<'a>(
     tint: iced::Color,
     message: Message,
 ) -> Element<'a, Message> {
-    let glyph = if tint == theme::text() {
-        theme::secondary()
-    } else {
-        tint
-    };
     let mut content = row![
-        ui::icon(icon, 18.0).style(move |_, _| svg::Style { color: Some(glyph) }),
-        text(ui::fit(label, WIDTH - 84.0, 14.0))
+        ui::icon(icon, 20.0).style(move |_, _| svg::Style { color: Some(tint) }),
+        text(ui::fit(label, WIDTH - 104.0, 14.0))
             .size(14)
-            .font(theme::weight(Weight::Medium))
+            .font(theme::weight(Weight::Semibold))
             .color(tint)
             .wrapping(text::Wrapping::None)
             .width(Length::Fill),
@@ -920,24 +1178,18 @@ fn menu_row<'a>(
             color: Some(theme::secondary()),
         }));
     }
-    button(container(content).center_y(ITEM).padding([0, 10]))
+    button(container(content).center_y(ITEM).padding([0.0, ROW_INSET]))
         .width(Length::Fill)
         .padding(0)
         .on_press(message)
-        .style(|_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(theme::pressed())),
-            border: Border::default().rounded(ROW_RADIUS),
-            text_color: theme::text(),
-            ..button::Style::default()
-        })
+        .style(row_style)
         .into()
 }
 
-pub(crate) fn note<'a>(label: &'a str) -> Element<'a, Message> {
+pub(crate) fn note<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     container(text(label).size(14).color(theme::secondary()))
         .center_y(ITEM)
-        .padding([0, 10])
+        .padding([0.0, ROW_INSET])
         .into()
 }
 
@@ -945,10 +1197,10 @@ pub(crate) fn note<'a>(label: &'a str) -> Element<'a, Message> {
 pub fn on_right_click<'a>(
     content: impl Into<Element<'a, Message>>,
     song: &SongItem,
-    queue_index: Option<usize>,
+    row: Option<(Arc<Vec<SongItem>>, usize)>,
 ) -> Element<'a, Message> {
     mouse_area(content)
-        .on_right_press(Message::SongMenu(Box::new(song.clone()), queue_index))
+        .on_right_press(Message::SongMenu(Box::new(song.clone()), row))
         .into()
 }
 
@@ -1100,6 +1352,10 @@ pub mod icons {
     pub const MOON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M14 3h3.2l-3.2 3.6h3.2M18.6 8.2h2.6l-2.6 3h2.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
     /// `moon.zzz.fill`: the sleep timer is running.
     pub const MOON_FILL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M14 3h3.2l-3.2 3.6h3.2M18.6 8.2h2.6l-2.6 3h2.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+    /// `play.rectangle`.
+    pub const VIDEO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="#fff" stroke-width="2"/><path d="M10 9.2v5.6a.5.5 0 0 0 .8.4l4-2.8a.5.5 0 0 0 0-.8l-4-2.8a.5.5 0 0 0-.8.4z" fill="#fff"/></svg>"##;
+    /// `photo`.
+    pub const PICTURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3.5 16.5l4.5-4 3.5 3 4-4.5 5 5"/></g><circle cx="8.2" cy="9.2" r="1.4" fill="#fff"/></svg>"##;
     /// `text.insert`.
     pub const PLAY_NEXT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M11 6h10M3 12h18M3 18h18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 3.2v5.6a.5.5 0 0 0 .8.4l4-2.8a.5.5 0 0 0 0-.8l-4-2.8a.5.5 0 0 0-.8.4z" fill="#fff"/></svg>"##;
     /// `text.append`.
@@ -1119,6 +1375,8 @@ pub mod icons {
     /// `music.mic`: go to an artist.
     pub const MIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="15.5" cy="8.5" r="5" fill="#fff"/><path d="M11.4 12.6L4.6 19.4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>"##;
     pub const DOWNLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></g></svg>"##;
+    /// `doc.on.doc`.
+    pub const COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="8.5" y="8.5" width="11.5" height="12" rx="2.5"/><path d="M5.5 15.5A1.8 1.8 0 0 1 4 13.7V5.8A2.3 2.3 0 0 1 6.300 3.5H13.500a1.8 1.8 0 0 1 1.8 1.500"/></g></svg>"##;
     pub const LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></g></svg>"##;
     /// `square.and.arrow.up`.
     pub const SHARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4M8 11H6v9h12v-9h-2"/></g></svg>"##;

@@ -18,6 +18,7 @@ use swiftytube::sync::artist_credits::ArtistCredits;
 use swiftytube::sync::browse_lens::BrowseLens;
 use swiftytube::sync::library_browse_parser::LibraryBrowseParser;
 
+use super::download_covers::LocalSong;
 use crate::database::database_service::DatabaseService;
 use crate::database::entities::song_entity::SongEntity;
 use crate::networking::models::home_page::HomeSection;
@@ -319,6 +320,9 @@ async fn next(
     video_id: Option<String>,
     playlist_id: String,
 ) -> Result<JsonDict, String> {
+    if video_id.as_deref().is_some_and(LocalSong::is_local) {
+        return Err(LocalSong::NOT_ON_YOUTUBE.to_owned());
+    }
     let args = NextArgs {
         video_id,
         playlist_id: Some(playlist_id),

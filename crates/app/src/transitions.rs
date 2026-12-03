@@ -65,6 +65,11 @@ impl Transitions {
         lock(&self.shared.state).mixing_into().map(str::to_owned)
     }
 
+    /// The last few transitions, newest first.
+    pub fn history(&self) -> Vec<crossfade::Transition> {
+        lock(&self.shared.state).history().to_vec()
+    }
+
     /// Swift `Crossfade.tick`, every app tick while a song is loaded.
     pub fn tick(&mut self, np: &NowPlayingState, services: &Arc<Services>) -> Task<Message> {
         let shared = &self.shared;
@@ -233,15 +238,27 @@ async fn make_plan(
 /// crossfade is then placed by time alone and AutoMix falls back to it.
 // ponytail: a reset doesn't kill a running ffmpeg; it ends on its own within `seconds` of audio or its 15 s network timeout.
 async fn analyze(url: String, seconds: f64, from_end: bool) -> Option<TrackAnalysis> {
+    let samples = decode(url, seconds, from_end).await?;
+    track_analyzer::analyze(&samples, track_analyzer::SAMPLE_RATE)
+}
+
+/// `seconds` of `url`'s sound, mono at `track_analyzer::SAMPLE_RATE`.
+pub(crate) async fn decode(url: String, seconds: f64, from_end: bool) -> Option<Vec<f32>> {
     static MISSING: Once = Once::new();
     let work = move || {
         let args = crossfade::ffmpeg_args(&url, seconds, from_end, "pipe:1");
-        let output = match std::process::Command::new("ffmpeg")
+        let mut ffmpeg = std::process::Command::new("ffmpeg");
+        ffmpeg
             .args(&args)
             .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-        {
+            .stderr(std::process::Stdio::null());
+        // No console window.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut ffmpeg,
+            windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+        );
+        let output = match ffmpeg.output() {
             Ok(output) => output,
             Err(_) => {
                 MISSING.call_once(|| {
@@ -253,8 +270,7 @@ async fn analyze(url: String, seconds: f64, from_end: bool) -> Option<TrackAnaly
         if !output.status.success() {
             return None;
         }
-        let samples = crossfade::samples_from_f32le(&output.stdout);
-        track_analyzer::analyze(&samples, track_analyzer::SAMPLE_RATE)
+        Some(crossfade::samples_from_f32le(&output.stdout))
     };
     tokio::task::spawn_blocking(work).await.ok().flatten()
 }
@@ -321,6 +337,11 @@ async fn beat_mix(
 ) -> f64 {
     let player = &shared.player;
     apply(&beat.start_effects(strength), outgoing, incoming);
+    // A tape stop slows the outgoing deck from its own speed, pitch and all;
+    // the guard puts both back however the mix ends, even cut short.
+    let _tape = (beat.style() == trop::audio::mix_planner::Style::TapeStop)
+        .then(|| TapeGuard::new(outgoing));
+    let base_speed = _tape.as_ref().map_or(1.0, |tape| tape.speed);
     if let Some((bar, repeats)) = &beat.loop_bar {
         let _ = outgoing.set("ab-loop-a", &fmt(bar.start));
         let _ = outgoing.set("ab-loop-b", &fmt(bar.end));
@@ -351,6 +372,9 @@ async fn beat_mix(
         if let Some(speed) = step.speed {
             let _ = incoming.set("speed", &fmt(speed));
         }
+        if let Some(speed) = step.outgoing_speed {
+            let _ = outgoing.set("speed", &fmt(base_speed * speed));
+        }
         if step.t >= 0.5 {
             promote_now(shared, plan);
         }
@@ -367,6 +391,30 @@ async fn beat_mix(
         tokio::time::sleep(Duration::from_secs_f64(tail)).await;
     }
     beat.final_speed()
+}
+
+/// The outgoing deck's speed and pitch correction before a tape stop, put
+/// back when the mix is over or cancelled.
+struct TapeGuard {
+    deck: MpvDeck,
+    speed: f64,
+}
+
+impl TapeGuard {
+    fn new(deck: &MpvDeck) -> Self {
+        let _ = deck.set("audio-pitch-correction", "no");
+        Self {
+            deck: deck.clone(),
+            speed: deck.speed(),
+        }
+    }
+}
+
+impl Drop for TapeGuard {
+    fn drop(&mut self) {
+        let _ = self.deck.set("speed", &fmt(self.speed));
+        let _ = self.deck.set("audio-pitch-correction", "yes");
+    }
 }
 
 /// Swaps the decks once, halfway through the mix.
@@ -398,12 +446,13 @@ async fn ease_speed(deck: MpvDeck, from: f64) {
     }
 }
 
-/// The spare deck paused and back to rest; with `active`, the playing deck
-/// at full volume without effects too. Pause, never stop: the spare keeps its
-/// audio output open for the next mix.
+/// The spare deck stopped and back to rest; with `active`, the playing deck
+/// at full volume without effects too. Stop, not pause: a paused deck keeps
+/// its audio output open, a second stream in the system's volume mixer. The
+/// next mix loads its song early, so the output opens again in time.
 fn settle(player: &PlayerController, active: bool) {
     if let Some(spare) = player.spare() {
-        let _ = spare.set("pause", "yes");
+        let _ = spare.command("stop", &[]);
         let _ = spare.set("volume", &crossfade::fmt(100.0 * player.volume()));
         let _ = spare.set("speed", "1");
         clear_effects(player, &spare);

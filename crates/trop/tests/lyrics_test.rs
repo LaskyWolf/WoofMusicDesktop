@@ -521,7 +521,7 @@ async fn genius_scrapes_the_lyrics_containers() {
     assert_eq!(
         texts(&lines),
         [
-            "Sample Song Lyrics[Verse 1]",
+            "[Verse 1]",
             "First sample line",
             "Rock & roll 'n' blues",
             "Third line",

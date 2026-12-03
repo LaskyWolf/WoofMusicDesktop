@@ -19,8 +19,10 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::activity_store::{ActivityItem, ActivityJson};
+use super::release_match::ReleaseMatch;
 use crate::database::database_service::DatabaseService;
 use crate::services::library_pages::LibraryPages;
+use crate::utilities::song_title::SongTitle;
 
 pub struct ReleaseFeed;
 
@@ -180,7 +182,7 @@ pub fn pick(
     // An album and a single often share a title: list it once.
     let mut titles = HashSet::new();
     for candidate in candidates {
-        let key = DeezerDates::key(&candidate.title);
+        let key = SongTitle::key(&candidate.title);
         let Some(&date) = dates.get(&key) else {
             continue;
         };
@@ -196,6 +198,11 @@ pub fn pick(
                 time: Some(relative_day(date, today)),
                 thumbnail: ActivityJson::last_thumbnail(thumbnails.as_ref()),
                 album_id: Some(candidate.album.clone()),
+                release: ReleaseMatch {
+                    artist: artist.to_owned(),
+                    title: candidate.title.clone(),
+                    album_id: candidate.album.clone(),
+                },
                 is_read: seen.contains(&id),
                 id,
             },
@@ -281,14 +288,14 @@ impl DeezerDates {
                     .finish()
             )))
         .await;
-        // Only the same name, compared by `key` because YouTube pads some names with
+        // Only the same name, compared by `SongTitle::key` because YouTube pads some names with
         // invisible characters. Several artists can share it: the most followed is
         // almost always the right one.
         let Some(found) = search
             .and_then(|search| search.data)
             .unwrap_or_default()
             .into_iter()
-            .filter(|found| Self::key(&found.name) == Self::key(artist))
+            .filter(|found| SongTitle::key(&found.name) == SongTitle::key(artist))
             .max_by_key(|found| found.nb_fan.unwrap_or(0))
         else {
             return HashMap::new();
@@ -312,20 +319,11 @@ impl DeezerDates {
                 continue;
             };
             dates
-                .entry(Self::key(&album.title))
+                .entry(SongTitle::key(&album.title))
                 .and_modify(|known| *known = (*known).min(date))
                 .or_insert(date);
         }
         dates
-    }
-
-    /// Lowercased letters and digits only: "From Zero (Deluxe)" and "from zero deluxe" match.
-    pub fn key(title: &str) -> String {
-        title
-            .to_lowercase()
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect()
     }
 
     /// Spaces requests to stay under Deezer's limit of about 50 every 5 seconds;
@@ -361,8 +359,8 @@ mod tests {
     #[test]
     fn keys_ignore_case_and_punctuation() {
         assert_eq!(
-            DeezerDates::key("From Zero (Deluxe)"),
-            DeezerDates::key("from zero deluxe")
+            SongTitle::key("From Zero (Deluxe)"),
+            SongTitle::key("from zero deluxe")
         );
         let dates = DeezerDates::dates(vec![
             Album {
@@ -406,16 +404,13 @@ mod tests {
         let today = date(2023, 6, 1);
         let dates = HashMap::from([
             (
-                DeezerDates::key("Random Access Memories (Drumless Edition)"),
+                SongTitle::key("Random Access Memories (Drumless Edition)"),
                 date(2023, 5, 12),
             ),
             // Older than the 60-day window.
+            (SongTitle::key("GLBTM (Studio Outtakes)"), date(2023, 1, 2)),
             (
-                DeezerDates::key("GLBTM (Studio Outtakes)"),
-                date(2023, 1, 2),
-            ),
-            (
-                DeezerDates::key("The Writing of Fragments of Time"),
+                SongTitle::key("The Writing of Fragments of Time"),
                 date(2023, 5, 31),
             ),
         ]);

@@ -68,14 +68,14 @@ Done when: the library matches WoofMusic on the iPhone with the same account.
 - [x] Downloads for offline play
 - [x] Media keys and system media panel: MPRIS on Linux, SMTC on Windows (`playwire`)
 - [x] Discord presence (local IPC), Last.fm and ListenBrainz scrobbling, Odesli song links; Settings page
-- [x] Everyday controls: volume (`PlayerVolumeSlider`), shuffle and repeat (`PlaybackQueue`), like button (`LikeStore`, `LikeFlavor`)
+- [x] Everyday controls: shuffle and repeat (`PlaybackQueue`), like button (`LikeStore`, `LikeFlavor`); the volume changes only from the system's media controls on Linux
 - [x] Song menu: play next, add to queue, add to playlist, go to album or artist, share, start radio (`SongActionsMenu`)
 - [x] Radio options (style, length, explicit) and New Playlist in Add to Playlist (`RadioOptions`, `RadioViews`)
 - [x] Restore the queue and the playing song at launch (`NowPlaying.restoreQueueIfNeeded`)
 - [x] Queue editing: drag to reorder; remove is in the song menu (`QueueView`)
 - [x] Playlist editing: create, rename, delete, edit songs, cover, collaborators (`PlaylistSongEdits`, `PlaylistUpload`, `PlaylistCoverUploader`, `PlaylistCollaborators`, `PlaylistRemoval`)
-- [x] History page and play reports to YouTube Music history (`History/`, `YouTubeHistoryReport`)
-- [x] Activity: new releases from followed artists (`Activity/`); a sidebar badge replaces the iOS notifications
+- [x] History panel and play reports to YouTube Music history (`History/`, `YouTubeHistoryReport`)
+- [x] Activity: new releases from followed artists (`Activity/`); a count on the bell replaces the iOS notifications
 - [x] Sleep timer, playback speed, equalizer (`SleepTimer`, `PlaybackSpeed`, `Equalizer`)
 - [x] SponsorBlock skips the non-music parts of music videos (`SponsorBlock`)
 - [x] Comments panel: read, sort, replies, like, write (`Comments/`)
@@ -83,7 +83,7 @@ Done when: the library matches WoofMusic on the iPhone with the same account.
 - [x] Lyrics extras: karaoke countdown, share card, provider order (`KaraokeCountdown`, `LyricShareCard`, `LyricsProviderOrderView`)
 - [x] Settings pages: Appearance, Content, Player, Lyrics, Diagnostics
 - [x] Lyrics menu: Edit Lyrics and Search Lyrics sheets; karaoke fill inside the current word (`LyricsOptionsMenu`, `KaraokeLineText`)
-- [x] Share card looks: other backgrounds, frames and text styles, stickers, QR code (`ShareCardStudio`); the video export is not ported
+- [x] Share card looks: other backgrounds, frames and text styles, stickers, QR code (`ShareCardStudio`)
 - [x] Player settings: persist queue, persistent play/pause, autoplay similar, audio normalization (`SettingsStore`, `NowPlaying`)
 - [x] Accent colour, library layout and gapless playback settings (`SettingsStore`)
 - [x] Profile and Recap (`Profile/`)
@@ -95,8 +95,8 @@ Done when: every WoofMusic iOS feature above works on desktop.
 
 ## R7: Window background
 
-- [x] Blur behind the window: `ext-background-effect-v1` on Wayland (KWin 6.8 no longer lists its own blur), Mica on Windows 11 (not yet run on Windows), black elsewhere
-- [x] Opaque fallback elsewhere
+- [x] Frosted background: the window is see-through, and the system blurs what is behind it where it can
+- [x] Playlist, album, artist, podcast and account pages take their colour from the cover or the profile picture
 
 ## R8: Packages
 
@@ -130,8 +130,39 @@ Downloads and song menu [worker: downloads]
 - [x] Song menu: Similar Songs, Song Details, artist picker for several artists, artist kind label, Added by (`RadioViews`, `ArtistPickerSheet`, `ArtistKindService`)
 
 Settings and player looks [worker: polish]
-- [x] Last.fm options, Discord options (not the Discord user status), Transition Effects slider, Quick Picks size (the setting; Home reads it), Diagnostics extras (`LastFMSettingsView`, `DiscordSettingsView`, `DiagnosticsView`)
+- [x] Last.fm options, Discord options (not the Discord user status: Discord's local API can't set it), Transition Effects slider, Quick Picks size (the setting; Home reads it), Diagnostics extras (`LastFMSettingsView`, `DiscordSettingsView`, `DiagnosticsView`)
 - [x] Copy Line on a lyric line (right-click); sleep-end night sky (no glow shader), Radio Bloom (rings and covers; no antenna), full-screen cover (click the cover; no flight), rolling skip glyph, scrolling long titles (`SleepEndedAnimation`, `RadioBloom`, `FullscreenCoverOverlay`, `AnimatedSkipLabel`, `MarqueeText`)
 - [x] Explore mood family chips with a path, New releases shelf style (plain tiles on the backdrop), change profile picture (opens YouTube Studio in the browser; Profile page) (`ExploreViewModel`, `NewReleasesSection`, `ProfilePictureWebView`)
 
 Done when: every line above works, and the bug-fix session's checks pass on main.
+
+## Sync with WoofMusic 1.7
+
+- [x] Offline: Home shows what is saved, the queue skips the rest, covers are saved too (`Connectivity`, `DownloadCovers`, `OfflineHome`)
+- [x] Songs from files on this computer (`SongFiles`)
+- [x] Crate Dig, the offline game (`CrateDig`, `CrateDigRound`)
+- [x] Reorder a playlist by dragging its songs (`PlaylistReorder`)
+- [x] Music videos in the full-screen player, Search, Home, Explore and artist pages (`MusicVideos`, `VideoMatch`)
+- [x] Woof Recap with the pup and stickers, and 50 badges (`RecapStoryView`, `BadgeTally`, `BadgeKind`)
+- [x] Unread count on the bell, hearts on song cards, a question before signing out
+- [x] Settings sync and the welcome screen (`Sync/`, `WelcomeView`)
+- [x] Guest Library and offline Home with a left column, like the landscape iPhone (`sideColumn`, `LibraryShortcuts`)
+- [x] Library: the shortcuts on cards, then a shelf for each kind; a card or a cover opens its page
+- [x] New albums and singles with colours from the covers and a spinning record (`NewReleasesSection`)
+- [x] Playlists open offline from a saved copy (`PlaylistDetailView`)
+- [x] A speed for each podcast show, any sleep timer length, sorting for Liked Songs and periods for My Top 100
+- [x] Share cards: full-size images, Copy Image, short videos (`ShareCardStudio`)
+- [x] `woofmusic://` links on Windows (not yet tried), and in an app that is already open
+- [x] Crop and rotate a playlist's cover, pick one for a new playlist, and remove one before it's uploaded (`PlaylistCoverPicker`)
+- [x] Podcast card that goes on with the last episode (`CurrentEpisodeCard`), wide video cards in Search
+- [x] Covers are kept on the computer, up to 512 MB
+- [x] Pages take their background from the cover (`BlurredArtworkBackdrop`)
+
+## Devices
+
+The protocols are WoofMusic's `docs/play-sync.md` and `docs/devices.md`. [HANDOFF.md](HANDOFF.md) has what each project still needs. The iPhone side is written in a branch of WoofMusic and has never been compiled.
+
+- [x] Plays are shared between devices, for History, badges and Recap (`PlaySync`)
+- [x] See what another device plays, control it and move its music (`Devices`)
+- [x] Go on with the last music of a device that isn't connected (`SessionSync`)
+- [ ] Try both with WoofMusic on iPhone

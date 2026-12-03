@@ -4,41 +4,68 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
-use iced::advanced::widget::Id;
 use iced::font::Weight;
-use iced::gradient::Linear;
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, opaque, progress_bar, row, stack, svg,
-    text,
+    Space, button, column, container, mouse_area, opaque, pin, progress_bar, row, stack, svg, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Gradient, Length, Point, Radians, Rectangle,
-    Shadow, Subscription, Task, Vector, window,
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size,
+    Subscription, Task,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use trop::history::history_view_model::HistoryViewModel;
-use trop::profile::recap_service::{self as recap, BadgeKind, Interval, RecapBadge, RecapStats};
+use swiftytube::networking::inner_tube_client::InnerTubeClient;
+use trop::history::history_view_model::{HistoryViewModel, RemoteSection};
+use trop::profile::badge_tally::{BadgeKind, RecapBadge, grouped};
+use trop::profile::recap_service::{self as recap, Interval, RecapSong, RecapStats};
 use trop::settings::settings_store::SettingsStore;
-use trop::utilities::ui_image_color_extraction::Rgb;
 
+use crate::badge_art::art;
+use crate::picture::{self, Painter};
 use crate::services::{Artwork, Services};
-use crate::{Message, Session, settings, theme, ui};
+use crate::stickers::{self, Art, missing, sticker};
+use crate::woof_look::{
+    self, CutOut, PUP_ASPECT, blend as mix, fitting, hex, lowered, standing_pup, sticker_label,
+    turned,
+};
+use crate::{Message, Session, frame, settings, share_card, theme, ui};
 use swiftytube::auth::profile_storage::Registry;
+use trop::audio::player_controller::player_controller::MpvDeck;
 
+/// How big the account's photo is on its page.
+pub(crate) const PHOTO: f32 = 96.0;
 const SLIDE_SECONDS: f32 = 4.0;
 const TICK_MS: u64 = 50;
 const CARD_WIDTH: f32 = 402.0;
 const CARD_HEIGHT: f32 = 740.0;
-const SLIDE_WIDTH: f32 = CARD_WIDTH - 44.0;
-const SHARE_ID: &str = "recap-share-card";
-/// Swift `RecapPalette`.
-const GOLD: Color = Color::from_rgb(1.0, 0.81, 0.29);
-const TEAL: Color = Color::from_rgb(0.37, 0.7, 0.66);
-const DIM: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.75);
-/// Swift `RecapStoryView.fallbackColors`.
-const FALLBACK: [Rgb; 2] = [[0.24, 0.16, 0.48], [0.08, 0.32, 0.3]];
+const SIDE_PADDING: f32 = 24.0;
+const SLIDE_WIDTH: f32 = CARD_WIDTH - SIDE_PADDING * 2.0;
+/// Space round the story in its window.
+const CARD_MARGIN: f32 = 20.0;
+const SHARE_SIZE: Size = Size::new(360.0, 640.0);
+
+/// A slide's colours: its ground, the text on it, softer text, and bars.
+#[derive(Clone, Copy)]
+struct Look {
+    ground: Color,
+    ink: Color,
+    soft: Color,
+    bar: Color,
+}
+
+/// The month's label and the biggest week, the same in light and dark.
+const LABEL: Color = hex(0xffe23a);
+const BEST: Color = hex(0x1f4fd8);
+const PAPER: Color = hex(0xfdfdfb);
+const PAPER_INK: Color = hex(0x1a1b20);
+const PAPER_SOFT: Color = hex(0x4a4c55);
+
+/// When a slide's last part has come in, in seconds.
+const ENTRANCE: f32 = 4.0;
+/// How long a slide's ground takes to become the next one's.
+const FADE: f32 = 0.35;
 
 #[derive(Default)]
 pub struct Profile {
@@ -48,8 +75,13 @@ pub struct Profile {
     home_checked: bool,
     badges: Vec<RecapBadge>,
     last_month: Option<Interval>,
+    shows_all: bool,
     selected: Option<BadgeKind>,
+    /// Sign Out was clicked and asks first.
+    pub asks_sign_out: bool,
     story: Option<Story>,
+    /// The Recap paused the song that was playing; Close plays it again.
+    pub paused_music: bool,
 }
 
 struct Story {
@@ -57,21 +89,31 @@ struct Story {
     month: String,
     /// `None` while it loads.
     stats: Option<Option<RecapStats>>,
+    /// YouTube Music's history couldn't be read, so its plays aren't counted.
+    partial: bool,
     artwork: Option<Artwork>,
     slide: usize,
+    /// When the slide came on screen, and the one before it.
+    shown_at: Instant,
+    last_slide: usize,
+    /// Every part is in, even if the slide came on screen only just now.
+    entered: bool,
     /// 0...1 through the slide on screen.
     progress: f32,
     paused: bool,
     cursor_x: f32,
-    /// The share card is on screen for the screenshot that saves it.
-    capturing: bool,
+    saving: bool,
     saved: Option<Result<PathBuf, String>>,
+    /// The month's top song, playing under the slides. Dropped, it stops.
+    music: Option<MpvDeck>,
+    /// Plays the soft tick of each new slide.
+    ticks: Option<MpvDeck>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slide {
     Intro,
-    Minutes,
+    Time,
     Artist,
     Song,
     Badges,
@@ -82,9 +124,12 @@ enum Slide {
 pub enum Msg {
     HomeCard(Option<Interval>),
     Loaded(Vec<RecapBadge>, Option<Interval>),
+    ShowAll(bool),
     Select(Option<BadgeKind>),
+    AskSignOut(bool),
     Open(Interval),
-    StatsLoaded(Interval, Option<RecapStats>),
+    /// The stats, and whether YouTube Music's history is missing from them.
+    StatsLoaded(Interval, Option<RecapStats>, bool),
     ArtworkLoaded(Interval, Option<Artwork>),
     Tick,
     Cursor(Point),
@@ -95,8 +140,9 @@ pub enum Msg {
     Replay,
     Close,
     Save,
-    Shot(window::Screenshot, Option<Rectangle>),
     Saved(Result<PathBuf, String>),
+    /// The top song's stream, for the music under the slides.
+    MusicFound(Interval, Option<String>),
 }
 
 /// What the page needs from the app.
@@ -109,7 +155,9 @@ pub struct Cx {
 
 impl Profile {
     /// Profile opened, or a recap closed: badges, and whether last month has a recap.
-    pub fn enter(&self, cx: &Cx) -> Task<Message> {
+    pub fn enter(&mut self, cx: &Cx) -> Task<Message> {
+        // Dev aid: WOOF_SIGN_OUT=1 asks as if Sign Out was clicked.
+        self.asks_sign_out = std::env::var("WOOF_SIGN_OUT").is_ok();
         let db = cx.services.db.clone();
         let time_bent = cx.time_bent;
         let last = recap::last_month(Timestamp::now(), &TimeZone::system());
@@ -159,91 +207,92 @@ impl Profile {
         let month = recap::month_name(interval, &tz);
         let mut hidden = prefs.clone();
         hidden.recap_dismissed_month = key;
-        let body = row![
-            column![
-                text("NEW · WOOF RECAP")
-                    .size(11)
-                    .font(theme::weight(Weight::Bold))
-                    .color(GOLD),
-                text(format!("Your {month} in Woof is ready ✨"))
-                    .size(20)
-                    .font(theme::weight(Weight::Bold)),
-                text("Minutes, top song and badges")
-                    .size(13)
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            container(
-                svg(svg::Handle::from_memory(PLAY))
-                    .width(14)
-                    .height(14)
-                    .style(|_, _| svg::Style {
-                        color: Some(Color::BLACK)
-                    }),
-            )
-            .center(40)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::WHITE)),
-                border: Border::default().rounded(20),
-                ..container::Style::default()
-            }),
+        let look = woof_look::look();
+        let (ground, ink) = (look.ground, look.ink);
+        let body = column![
+            text(format!("Your {month} recap is ready"))
+                .size(21)
+                .font(theme::BRICOLAGE),
+            text("Your time, top song and new badges").size(15),
         ]
-        .spacing(12)
-        .align_y(Alignment::Center);
-        // ponytail: a still gold rim; Swift turns a rainbow gradient around the card.
-        let glow = Linear::new(Radians(4.0))
-            .add_stop(0.0, Color { a: 0.25, ..GOLD })
-            .add_stop(0.6, Color::from_rgb(0.08, 0.06, 0.15));
-        let card = button(body)
-            .padding(iced::Padding {
-                top: 16.0,
-                left: 16.0,
-                bottom: 16.0,
-                right: 36.0,
-            })
-            .width(Length::Fill)
-            .on_press(Message::Profile(Msg::Open(interval)))
-            .style(move |_, status| button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(glow))),
-                border: Border::default()
-                    .rounded(22)
-                    .width(if status == button::Status::Hovered {
-                        2
-                    } else {
-                        1
-                    })
-                    .color(Color { a: 0.7, ..GOLD }),
-                shadow: Shadow {
-                    color: Color { a: 0.3, ..TEAL },
-                    offset: Vector::ZERO,
-                    blur_radius: 18.0,
-                },
-                text_color: Color::WHITE,
-                ..button::Style::default()
-            });
-        let close = button(container(ui::icon(CLOSE, 10.0)).center(28))
-            .padding(0)
-            .on_press(Message::Settings(settings::Message::Change(hidden)))
-            .style(|_, status| button::Style {
-                background: (status == button::Status::Hovered)
-                    .then_some(Background::Color(theme::pressed())),
-                border: Border::default().rounded(14),
-                ..button::Style::default()
-            });
+        .spacing(4);
+        let card = button(
+            container(body)
+                .height(HOME_CARD_HEIGHT)
+                .align_y(Alignment::Center),
+        )
+        .padding(Padding {
+            left: HOME_PUP_WIDTH + 12.0,
+            right: 48.0,
+            ..Padding::ZERO
+        })
+        .width(Length::Fill)
+        .on_press(Message::Profile(Msg::Open(interval)))
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered | button::Status::Pressed => mix(ground, ink, 0.08),
+                _ => ground,
+            })),
+            border: Border::default().rounded(HOME_CARD_RADIUS),
+            text_color: ink,
+            ..button::Style::default()
+        });
+        // Only its top part fits, so it looks out over the card's edge.
+        let place = Rectangle::new(
+            Point::new(6.0, 6.0),
+            Size::new(HOME_PUP_WIDTH, HOME_PUP_WIDTH / PUP_ASPECT),
+        );
+        let shown = Rectangle::new(
+            Point::ORIGIN,
+            Size::new(HOME_PUP_WIDTH + 12.0, HOME_CARD_HEIGHT),
+        );
+        let pup = frame::frame(shown, place, standing_pup(HOME_PUP_WIDTH, 1.0));
+        let close = button(
+            container(ui::icon(CLOSE, 14.0).style(move |_, _| svg::Style { color: Some(ink) }))
+                .center(44),
+        )
+        .padding(0)
+        .on_press(Message::Settings(settings::Message::Change(hidden)))
+        .style(move |_, status| button::Style {
+            background: (status == button::Status::Hovered)
+                .then_some(Background::Color(Color { a: 0.12, ..ink })),
+            border: Border::default().rounded(theme::PILL),
+            ..button::Style::default()
+        });
         Some(
             stack![
                 card,
-                container(close)
-                    .padding(4)
-                    .width(Length::Fill)
-                    .align_x(Alignment::End)
+                pup,
+                container(close).width(Length::Fill).align_x(Alignment::End)
             ]
             .into(),
         )
     }
 
     pub fn update(&mut self, message: Msg, cx: &Cx) -> Task<Message> {
+        match message {
+            message @ (Msg::HomeCard(..)
+            | Msg::Loaded(..)
+            | Msg::ShowAll(..)
+            | Msg::Select(..)
+            | Msg::AskSignOut(..)) => self.update_home_card(message),
+            message @ Msg::Open(..) => self.update_open(message, cx),
+            message @ Msg::StatsLoaded(..) => self.update_stats_loaded(message, cx),
+            message @ (Msg::MusicFound(..)
+            | Msg::ArtworkLoaded(..)
+            | Msg::Tick
+            | Msg::Cursor(..)) => self.update_music_found(message, cx),
+            message @ (Msg::Press
+            | Msg::Next
+            | Msg::Previous
+            | Msg::Pause
+            | Msg::Replay
+            | Msg::Close) => self.update_press(message, cx),
+            message @ (Msg::Save | Msg::Saved(..)) => self.update_save(message),
+        }
+    }
+
+    fn update_home_card(&mut self, message: Msg) -> Task<Message> {
         match message {
             Msg::HomeCard(interval) => {
                 self.home_card = interval;
@@ -254,22 +303,42 @@ impl Profile {
                 self.last_month = last;
                 Task::none()
             }
+            Msg::ShowAll(all) => {
+                self.shows_all = all;
+                Task::none()
+            }
             Msg::Select(kind) => {
                 self.selected = kind;
                 Task::none()
             }
+            Msg::AskSignOut(asks) => {
+                self.asks_sign_out = asks;
+                Task::none()
+            }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_open(&mut self, message: Msg, cx: &Cx) -> Task<Message> {
+        match message {
             Msg::Open(interval) => {
                 self.story = Some(Story {
                     interval,
                     month: recap::month_name(interval, &TimeZone::system()),
                     stats: None,
+                    partial: false,
                     artwork: None,
                     slide: 0,
+                    shown_at: Instant::now(),
+                    entered: false,
+                    last_slide: 0,
                     progress: 0.0,
                     paused: false,
                     cursor_x: CARD_WIDTH,
-                    capturing: false,
+                    saving: false,
                     saved: None,
+                    music: None,
+                    ticks: cx.services.player.as_ref().and_then(|p| p.lone_deck().ok()),
                 });
                 let db = cx.services.db.clone();
                 let client = cx.services.client.clone();
@@ -277,27 +346,30 @@ impl Profile {
                 Task::perform(
                     async move {
                         let tz = TimeZone::system();
-                        let remote = if signed_in {
-                            HistoryViewModel::read_remote(client)
-                                .await
-                                .unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
+                        let remote = youtube_history(client, signed_in).await;
+                        let partial = remote.is_none();
+                        let remote = remote.unwrap_or_default();
                         let plays = recap::remote_plays(&remote, interval, Timestamp::now(), &tz);
-                        tokio::task::spawn_blocking(move || {
+                        let stats = tokio::task::spawn_blocking(move || {
                             recap::compute(&db, &plays, interval, time_bent, &tz)
                                 .inspect_err(|error| log::error!("Recap failed: {error}"))
                                 .ok()
                         })
-                        .await
-                        .ok()
-                        .flatten()
+                        .await;
+                        (stats.ok().flatten(), partial)
                     },
-                    move |stats| Message::Profile(Msg::StatsLoaded(interval, stats)),
+                    move |(stats, partial)| {
+                        Message::Profile(Msg::StatsLoaded(interval, stats, partial))
+                    },
                 )
             }
-            Msg::StatsLoaded(interval, stats) => {
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_stats_loaded(&mut self, message: Msg, cx: &Cx) -> Task<Message> {
+        match message {
+            Msg::StatsLoaded(interval, stats, partial) => {
                 let Some(story) = self.story.as_mut().filter(|s| s.interval == interval) else {
                     return Task::none();
                 };
@@ -306,22 +378,63 @@ impl Profile {
                         .top_song
                         .as_ref()
                         .and_then(|s| s.thumbnail_url.clone())
-                        .or_else(|| stats.top_artists.first()?.thumbnail_url.clone())
                 });
-                let artist = stats
-                    .as_ref()
-                    .and_then(|s| s.top_artists.first()?.thumbnail_url.clone());
+                let artists = stats.iter().flat_map(|stats| &stats.top_artists);
+                let pictures = artists.filter_map(|a| a.thumbnail_url.clone()).collect();
                 story.stats = Some(stats);
+                story.partial = partial;
+                story.shown_at = Instant::now();
                 let artwork = match cover {
                     Some(url) => Task::perform(cx.services.clone().artwork(url), move |art| {
                         Message::Profile(Msg::ArtworkLoaded(interval, art))
                     }),
                     None => Task::none(),
                 };
-                Task::batch([
-                    artwork,
-                    Task::done(Message::FetchCovers(artist.into_iter().collect())),
-                ])
+                let top = story
+                    .stats
+                    .as_ref()
+                    .and_then(|stats| stats.as_ref()?.top_song.clone());
+                let music = match top {
+                    Some(song) => {
+                        Task::perform(cx.services.clone().resolve(song.id), move |found| {
+                            Message::Profile(Msg::MusicFound(
+                                interval,
+                                found.ok().map(|(url, _)| url),
+                            ))
+                        })
+                    }
+                    None => Task::none(),
+                };
+                Task::batch([artwork, music, Task::done(Message::FetchCovers(pictures))])
+            }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_music_found(&mut self, message: Msg, cx: &Cx) -> Task<Message> {
+        match message {
+            Msg::MusicFound(interval, url) => {
+                let Some(story) = self.story.as_mut().filter(|s| s.interval == interval) else {
+                    return Task::none();
+                };
+                let (Some(url), Some(player)) = (url, &cx.services.player) else {
+                    return Task::none();
+                };
+                let Ok(deck) = player.lone_deck() else {
+                    return Task::none();
+                };
+                // ponytail: a third of the way in stands for the chorus; the
+                // track analyzer could find the real one if this misses often.
+                let started = [("volume", "0"), ("start", "33%"), ("loop-file", "inf")]
+                    .into_iter()
+                    .all(|(name, value)| deck.set(name, value).is_ok());
+                if !started || deck.command("loadfile", &[&url, "replace"]).is_err() {
+                    return Task::none();
+                }
+                let _ = deck.set("pause", if story.paused { "yes" } else { "no" });
+                story.music = Some(deck.clone());
+                let loudest = MUSIC_VOLUME * player.volume();
+                Task::perform(fade_in(deck, loudest), |_| ()).discard()
             }
             Msg::ArtworkLoaded(interval, artwork) => {
                 if let Some(story) = self.story.as_mut().filter(|s| s.interval == interval) {
@@ -344,6 +457,12 @@ impl Profile {
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_press(&mut self, message: Msg, cx: &Cx) -> Task<Message> {
+        match message {
             // Swift: a tap on the left third goes back, anywhere else forward.
             Msg::Press => {
                 if let Some(story) = &mut self.story {
@@ -361,12 +480,17 @@ impl Profile {
             Msg::Pause => {
                 if let Some(story) = &mut self.story {
                     story.paused = !story.paused;
+                    if let Some(music) = &story.music {
+                        let _ = music.set("pause", if story.paused { "yes" } else { "no" });
+                    }
+                    // Paused, every part is in. They don't come in again after it.
+                    story.entered = true;
                 }
                 Task::none()
             }
             Msg::Replay => {
                 if let Some(story) = &mut self.story {
-                    story.slide = 0;
+                    story.show(0);
                     story.progress = 0.0;
                     story.saved = None;
                 }
@@ -380,48 +504,43 @@ impl Profile {
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_save(&mut self, message: Msg) -> Task<Message> {
+        match message {
             Msg::Save => {
                 let Some(story) = &mut self.story else {
                     return Task::none();
                 };
-                story.capturing = true;
-                story.saved = None;
-                window::latest().and_then(window::screenshot).then(|shot| {
-                    iced::advanced::widget::operate(crate::lyrics::find_bounds(Id::new(SHARE_ID)))
-                        .map(Some)
-                        .chain(Task::done(None))
-                        .collect()
-                        .map(move |found| {
-                            Message::Profile(Msg::Shot(
-                                shot.clone(),
-                                found.into_iter().flatten().next(),
-                            ))
-                        })
-                })
-            }
-            Msg::Shot(shot, bounds) => {
-                let Some(story) = &mut self.story else {
+                let Some(Some(stats)) = story.stats.clone().filter(|_| !story.saving) else {
                     return Task::none();
                 };
-                story.capturing = false;
-                let name = format!("Woof Recap {}", story.month);
+                story.saving = true;
+                story.saved = None;
+                let (month, cover) = (story.month.clone(), story.artwork.clone());
                 Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            crate::lyrics::save_card(&shot, bounds, &name)
-                        })
-                        .await
-                        .map_err(|error| error.to_string())?
+                    tokio::task::spawn_blocking(move || {
+                        let mut painter = Painter::new(cover.iter().map(|cover| &cover.image))?;
+                        let card = share_card(&stats, &month, cover.as_ref());
+                        let picture = painter.draw(card, SHARE_SIZE);
+                        picture::save(&picture, &format!("Woof Recap {month}"))
+                    }),
+                    |saved| {
+                        let saved = saved.unwrap_or_else(|error| Err(error.to_string()));
+                        Message::Profile(Msg::Saved(saved))
                     },
-                    |result| Message::Profile(Msg::Saved(result)),
                 )
             }
             Msg::Saved(result) => {
                 if let Some(story) = &mut self.story {
+                    story.saving = false;
                     story.saved = Some(result);
                 }
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
         }
     }
 
@@ -430,12 +549,16 @@ impl Profile {
         self.story.is_some() || self.selected.is_some()
     }
 
+    /// A slide's parts are still coming in.
+    pub fn moving(&self) -> bool {
+        self.story
+            .as_ref()
+            .is_some_and(|story| story.stats.is_some() && story.time() < ENTRANCE)
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let running = self.story.as_ref().is_some_and(|story| {
-            !story.paused
-                && !story.capturing
-                && story.slides().len() > story.slide + 1
-                && story.stats.is_some()
+            !story.paused && story.slides().len() > story.slide + 1 && story.stats.is_some()
         });
         if running {
             iced::time::every(std::time::Duration::from_millis(TICK_MS))
@@ -453,6 +576,7 @@ impl Profile {
         track_history: bool,
         profiles: &'a Registry,
         changing: bool,
+        sync: &'a crate::sync::State,
     ) -> Element<'a, Message> {
         let (name, photo, signed_in) = match session {
             Session::SignedIn(Some(Ok(info))) => {
@@ -461,38 +585,85 @@ impl Profile {
             Session::SignedIn(_) => ("Signed in", None, true),
             _ => ("Not Signed In", None, false),
         };
+        let details = match session {
+            Session::SignedIn(Some(Ok(info))) => Some(info),
+            _ => None,
+        };
+        let avatar = ui::cover(covers, photo, PHOTO, PHOTO / 2.0);
+        let avatar: Element<'a, Message> = if signed_in {
+            let pencil = container(ui::icon(PENCIL, 14.0))
+                .center(32)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(theme::menu())),
+                    border: Border::default().rounded(theme::PILL),
+                    ..container::Style::default()
+                });
+            let picture = stack![
+                avatar,
+                container(pencil)
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::End)
+                    .width(PHOTO)
+                    .height(PHOTO)
+            ];
+            let change = button(picture)
+                .padding(0)
+                .on_press(Message::ChangePicture)
+                .style(|_, status| button::Style {
+                    border: Border::default()
+                        .rounded(theme::PILL)
+                        .width(if status == button::Status::Hovered {
+                            2
+                        } else {
+                            0
+                        })
+                        .color(theme::accent_text()),
+                    ..button::Style::default()
+                });
+            crate::downloads::hint(change, "Change Profile Picture".to_owned())
+        } else {
+            avatar
+        };
+        let handle = match details {
+            Some(info) => info.channel_handle.as_deref(),
+            None if signed_in => None,
+            None => Some("Recap and badges use this computer's history"),
+        };
         let header = column![
-            ui::cover(covers, photo, 96.0, 48.0),
+            avatar,
             text(name).size(22).font(theme::weight(Weight::Bold)),
-            text(if signed_in {
-                "YouTube Music"
-            } else {
-                "Recap and badges use this computer's history"
-            })
-            .size(14)
-            .color(theme::secondary()),
         ]
+        .push(handle.map(|line| text(line).size(14).color(theme::secondary())))
         .spacing(10)
         .align_x(Alignment::Center)
         .width(Length::Fill);
 
         let account: Element<'a, Message> = if signed_in {
-            settings::group(vec![
-                row_button(
-                    text("Change Profile Picture").size(15).into(),
-                    Some(Message::ChangePicture),
-                ),
-                row_button(
-                    text("Sign Out").size(15).color(theme::CLOSE).into(),
-                    Some(Message::SignOut),
-                ),
-            ])
+            match details.and_then(|info| info.email.as_deref()) {
+                Some(email) => column![
+                    Space::new().height(28),
+                    settings::group(vec![
+                        container(
+                            row![
+                                text("Email").size(15).width(Length::Fill),
+                                text(email).size(15).color(theme::secondary()),
+                            ]
+                            .spacing(12)
+                        )
+                        .padding([14, 18])
+                        .into()
+                    ]),
+                ]
+                .into(),
+                None => Space::new().into(),
+            }
         } else {
             column![
+                Space::new().height(28),
                 settings::group(vec![row_button(
                     text("Sign In to YouTube Music")
                         .size(15)
-                        .color(theme::accent())
+                        .color(theme::accent_text())
                         .into(),
                     Some(Message::SignIn),
                 )]),
@@ -500,13 +671,40 @@ impl Profile {
             ]
             .into()
         };
+        let sign_out: Option<Element<'a, Message>> = signed_in.then(|| {
+            let row: Element<'a, Message> = if self.asks_sign_out {
+                // The sentence wraps beside the buttons in a narrow window.
+                row![
+                    column![
+                        text("Sign out of this account?").size(15),
+                        text("Its library and downloads stay on this computer for when you sign back in.")
+                            .size(13)
+                            .color(theme::secondary()),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                    crate::playlist_edit::danger_button("Sign Out", Message::SignOut),
+                    ui::pill_button("Cancel", Message::Profile(Msg::AskSignOut(false))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding([14, 18])
+                .into()
+            } else {
+                row_button(
+                    text("Sign Out").size(15).color(theme::readable(theme::CLOSE)).into(),
+                    Some(Message::Profile(Msg::AskSignOut(true))),
+                )
+            };
+            column![Space::new().height(24), settings::group(vec![row])].into()
+        });
 
         let tz = TimeZone::system();
         let now = Timestamp::now();
         let open = |interval| track_history.then_some(Message::Profile(Msg::Open(interval)));
         let accounts = accounts(covers, profiles, signed_in, changing);
         let mut recaps = vec![recap_row(
-            crate::song_menu::icons::SPARKLES,
+            CALENDAR,
             "This Month's Recap".to_owned(),
             open(recap::month_to_date(now, &tz)),
         )];
@@ -531,50 +729,86 @@ impl Profile {
             );
         }
 
-        let tiles = self.badges.iter().map(|badge| {
-            button(badge_tile(badge, false))
-                .padding(0)
-                .on_press(Message::Profile(Msg::Select(Some(badge.kind))))
-                .style(|_, _| button::Style {
-                    text_color: theme::text(),
-                    ..button::Style::default()
-                })
-                .into()
+        let shown = if self.shows_all {
+            &self.badges[..]
+        } else {
+            &self.badges[..FIRST_BADGES.min(self.badges.len())]
+        };
+        let rows = shown.chunks(BADGE_COLUMNS).map(|badges| {
+            let tiles = badges.iter().map(|badge| {
+                button(badge_tile(badge))
+                    .padding([8, 0])
+                    .on_press(Message::Profile(Msg::Select(Some(badge.kind))))
+                    .style(|_, status| button::Style {
+                        background: (status == button::Status::Hovered)
+                            .then_some(Background::Color(theme::hover())),
+                        border: Border::default().rounded(16),
+                        text_color: theme::text(),
+                        ..button::Style::default()
+                    })
+                    .into()
+            });
+            row(tiles).spacing(BADGE_SPACING).into()
         });
-        let badges = column![
-            ui::section_title("Badges"),
-            Space::new().height(16),
-            // iced centres the lines against the widest one; the container
-            // centres the block.
-            container(
-                iced::widget::Row::with_children(tiles)
-                    .spacing(8)
-                    .wrap()
-                    .vertical_spacing(20)
-                    .align_x(Alignment::Center)
-            )
-            .center_x(Length::Fill),
+        let unlocked = self.badges.iter().filter(|b| b.is_unlocked).count();
+        let badges = (!self.badges.is_empty()).then(|| {
+            let more = if self.shows_all {
+                "Show Fewer Badges".to_owned()
+            } else {
+                format!("Show All {} Badges", self.badges.len())
+            };
+            column![
+                Space::new().height(32),
+                ui::section_title(format!("Badges, {unlocked} of {}", self.badges.len())),
+                Space::new().height(16),
+                container(column(rows).spacing(10)).center_x(Length::Fill),
+                Space::new().height(16),
+                container(
+                    button(text(more).size(15).font(theme::weight(Weight::Semibold)))
+                        .padding([8, 16])
+                        .on_press(Message::Profile(Msg::ShowAll(!self.shows_all)))
+                        .style(|_, status| button::Style {
+                            background: (status == button::Status::Hovered)
+                                .then_some(Background::Color(theme::hover())),
+                            border: Border::default().rounded(theme::PILL),
+                            text_color: theme::accent_text(),
+                            ..button::Style::default()
+                        })
+                )
+                .center_x(Length::Fill),
+                Space::new().height(12),
+                settings::caption("Badges come from what this account played on this computer."),
+            ]
+        });
+
+        let synced = column![
+            Space::new().height(32),
+            ui::section_title("Sync"),
             Space::new().height(12),
-            settings::caption("Badges come from what this account played on this computer."),
+            sync.card(),
+        ];
+        let diagnostics = column![
+            Space::new().height(24),
+            settings::group(vec![settings::diagnostics_row()]),
         ];
 
-        column![
-            header,
-            Space::new().height(28),
-            account,
-            accounts,
-            Space::new().height(32),
-            recap_section,
-            Space::new().height(32),
-            badges,
-        ]
-        .into()
+        column![header, account, Space::new().height(32), recap_section]
+            .push(badges)
+            .push(synced)
+            .push(accounts)
+            .push(sign_out)
+            .push(diagnostics)
+            .into()
     }
 
     /// The badge sheet or the story, over everything.
-    pub fn overlay<'a>(&'a self, covers: &'a ui::Covers) -> Option<Element<'a, Message>> {
+    pub fn overlay<'a>(
+        &'a self,
+        covers: &'a ui::Covers,
+        window: Size,
+    ) -> Option<Element<'a, Message>> {
         let (body, dim) = match (&self.story, self.selected) {
-            (Some(story), _) => (story.view(covers), 0.85),
+            (Some(story), _) => (story.view(covers, window), 0.85),
             (None, Some(kind)) => {
                 let badge = self.badges.iter().find(|b| b.kind == kind)?;
                 (badge_detail(badge), 0.6)
@@ -596,13 +830,24 @@ impl Profile {
         .on_press(Message::Profile(Msg::Close));
         Some(opaque(stack![
             scrim,
-            container(opaque(body)).center(Length::Fill).padding(20)
+            container(opaque(body))
+                .center(Length::Fill)
+                .padding(CARD_MARGIN)
         ]))
     }
 }
 
 /// Days at the start of a month that the Home card shows.
 const HOME_CARD_DAYS: i8 = 7;
+const HOME_CARD_HEIGHT: f32 = 132.0;
+const HOME_CARD_RADIUS: f32 = 22.0;
+const HOME_PUP_WIDTH: f32 = 126.0;
+
+const BADGE_COLUMNS: usize = 4;
+/// Three rows, so the accounts under them stay close.
+const FIRST_BADGES: usize = BADGE_COLUMNS * 3;
+const BADGE_WIDTH: f32 = 132.0;
+const BADGE_SPACING: f32 = 6.0;
 
 /// "2026-9": Swift's key for the recap month.
 fn month_key(interval: Interval, tz: &TimeZone) -> String {
@@ -620,15 +865,27 @@ fn has_history(cx: &Cx, interval: Interval) -> impl Future<Output = bool> + use<
         let local = tokio::task::spawn_blocking(move || recap::has_local_history(&db, interval))
             .await
             .unwrap_or(false);
-        local
-            || (signed_in
-                && HistoryViewModel::read_remote(client)
-                    .await
-                    .is_ok_and(|sections| {
-                        let tz = TimeZone::system();
-                        !recap::remote_plays(&sections, interval, Timestamp::now(), &tz).is_empty()
-                    }))
+        local || {
+            let sections = youtube_history(client, signed_in).await.unwrap_or_default();
+            let tz = TimeZone::system();
+            !recap::remote_plays(&sections, interval, Timestamp::now(), &tz).is_empty()
+        }
     }
+}
+
+/// The account's YouTube Music history, empty when signed out. `None` when it
+/// couldn't be read.
+async fn youtube_history(
+    client: Arc<InnerTubeClient>,
+    signed_in: bool,
+) -> Option<Vec<RemoteSection>> {
+    if !signed_in {
+        return Some(Vec::new());
+    }
+    HistoryViewModel::read_remote(client)
+        .await
+        .inspect_err(|error| log::warn!("Recap has no YouTube Music history: {error}"))
+        .ok()
 }
 
 /// Dev aid: WOOF_RECAP=this|last opens that month's recap once the session is
@@ -665,7 +922,7 @@ impl Story {
         if stats.is_empty() {
             return Vec::new();
         }
-        let mut list = vec![Slide::Intro, Slide::Minutes];
+        let mut list = vec![Slide::Intro, Slide::Time];
         if !stats.top_artists.is_empty() {
             list.push(Slide::Artist);
         }
@@ -685,77 +942,67 @@ impl Story {
         let next = (self.slide as i32 + by).clamp(0, last as i32) as usize;
         if next != self.slide || by < 0 {
             self.progress = 0.0;
+            self.show(next);
         } else {
             self.progress = 1.0;
         }
-        self.slide = next;
     }
 
-    fn colors(&self) -> [Rgb; 2] {
-        self.artwork.as_ref().map_or(FALLBACK, |art| art.colors)
+    fn show(&mut self, slide: usize) {
+        self.last_slide = self.slide;
+        self.slide = slide;
+        self.shown_at = Instant::now();
+        self.entered = false;
+        if let (Some(ticks), Some(tick)) = (&self.ticks, tick_file()) {
+            let _ = ticks.command("loadfile", &[&tick.to_string_lossy(), "replace"]);
+        }
     }
 
-    fn view<'a>(&'a self, covers: &'a ui::Covers) -> Element<'a, Message> {
+    /// Seconds since the slide came on screen.
+    fn time(&self) -> f32 {
+        self.shown_at.elapsed().as_secs_f32()
+    }
+
+    fn view<'a>(&'a self, covers: &'a ui::Covers, window: Size) -> Element<'a, Message> {
         let slides = self.slides();
-        let colors = self.colors();
-        let color = colors[self.slide % 2];
-        let tint = Color::from_rgb(color[0] as f32, color[1] as f32, color[2] as f32);
-        // ponytail: a linear wash from the slide's corner; Swift draws a radial gradient whose centre moves per slide.
-        let angles = [3.6, 0.6, 3.4, 3.8, std::f32::consts::PI, 0.0];
-        let wash = Linear::new(Radians(angles[self.slide % angles.len()]))
-            .add_stop(0.0, Color { a: 0.9, ..tint })
-            .add_stop(0.75, Color::TRANSPARENT);
-        let background = container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Gradient(Gradient::Linear(wash))),
-                ..container::Style::default()
-            });
-
-        // Keeps white text readable on light covers.
-        let shade = container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.25))),
-                ..container::Style::default()
-            });
-        let mut layers = stack![background, shade];
+        let look_of = |slide: usize| slides.get(slide).map_or(Look::mint(), Slide::look);
+        let look = look_of(self.slide);
+        // A lower window shrinks the whole story.
+        let height = (window.height - CARD_MARGIN * 2.0).clamp(1.0, CARD_HEIGHT);
+        let page = Page {
+            scale: height / CARD_HEIGHT,
+            // Paused, the parts would stop part way.
+            time: if self.paused || self.entered {
+                ENTRANCE
+            } else {
+                self.time()
+            },
+            look,
+        };
         let stats = match &self.stats {
             Some(Some(stats)) if !stats.is_empty() => Some(stats),
             _ => None,
         };
+        let mut layers = stack![Space::new().width(Length::Fill).height(Length::Fill)];
         match (stats, slides.get(self.slide)) {
-            (Some(stats), Some(_)) if self.capturing => {
-                layers = layers.push(
-                    container(share_card(
-                        stats,
-                        &self.month,
-                        self.artwork.as_ref(),
-                        colors,
-                    ))
-                    .center(Length::Fill),
-                );
-            }
             (Some(stats), Some(&slide)) => {
+                let cover = self.artwork.as_ref();
                 let content = match slide {
-                    Slide::Intro => intro(&self.month),
-                    // Paused, the count-up would stop part way: show the total.
-                    Slide::Minutes => minutes(stats, if self.paused { 1.0 } else { self.progress }),
-                    Slide::Artist => artist(stats, covers),
-                    Slide::Song => song(stats, self.artwork.as_ref()),
-                    Slide::Badges => badges_slide(stats, &self.month),
-                    Slide::Summary => summary(stats),
+                    Slide::Intro => intro(page, &self.month),
+                    Slide::Time => time_slide(page, stats, self.partial),
+                    Slide::Artist => artist(page, stats, covers),
+                    Slide::Song => song(page, stats, cover),
+                    Slide::Badges => badges_slide(page, stats, &self.month),
+                    Slide::Summary => summary(page, stats, &self.month),
                 };
                 layers = layers
                     .push(
                         container(content)
-                            .padding(iced::Padding {
-                                top: 84.0,
-                                left: 22.0,
-                                right: 22.0,
-                                bottom: 30.0,
+                            .padding(Padding {
+                                top: page.s(96.0),
+                                left: page.s(SIDE_PADDING),
+                                right: page.s(SIDE_PADDING),
+                                bottom: page.s(16.0),
                             })
                             .width(Length::Fill)
                             .height(Length::Fill),
@@ -767,8 +1014,8 @@ impl Story {
                     );
                 if slide == Slide::Summary {
                     layers = layers.push(
-                        container(self.summary_buttons())
-                            .padding([30, 22])
+                        container(self.summary_buttons(look))
+                            .padding([16.0, page.s(SIDE_PADDING)])
                             .height(Length::Fill)
                             .align_y(Alignment::End),
                     );
@@ -776,19 +1023,27 @@ impl Story {
             }
             _ if self.stats.is_none() => {
                 layers = layers.push(
-                    container(text("Sniffing out your month…").size(15).color(DIM))
-                        .center(Length::Fill),
+                    container(text("Loading…").size(17).color(look.ink)).center(Length::Fill),
                 );
             }
             _ => {
+                let (title, line) = if matches!(self.stats, Some(None)) {
+                    ("The recap didn’t open", "Close it and try again.")
+                } else if self.partial {
+                    ("Your history didn’t load", "Close it and try again.")
+                } else {
+                    ("Nothing to sniff yet", "Play some music and come back.")
+                };
+                let still = Page {
+                    time: ENTRANCE,
+                    ..page
+                };
                 layers = layers.push(
                     container(
                         column![
-                            text("🐾").size(56),
-                            text("Nothing to sniff yet")
-                                .size(22)
-                                .font(theme::weight(Weight::Bold)),
-                            text("Play some music and come back.").size(15).color(DIM),
+                            standing_pup(page.s(220.0 * PUP_ASPECT), 1.0),
+                            still.title(title, 27.0, 1, 0.0),
+                            still.body(line.to_owned(), 0.0),
                         ]
                         .spacing(12)
                         .align_x(Alignment::Center),
@@ -797,25 +1052,25 @@ impl Story {
                 );
             }
         }
-        if !self.capturing {
-            layers = layers.push(self.chrome(slides.len()));
-        }
+        layers = layers.push(self.chrome(slides.len(), look));
+        let faded = (page.time / FADE).min(1.0);
+        let ground = mix(look_of(self.last_slide).ground, look.ground, faded);
         container(layers)
-            .width(CARD_WIDTH)
-            .height(Length::Fill)
-            .max_height(CARD_HEIGHT)
+            .width(page.s(CARD_WIDTH))
+            .height(height)
             .clip(true)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgb(0.05, 0.06, 0.09))),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(ground)),
                 border: Border::default().rounded(24),
-                text_color: Some(Color::WHITE),
+                text_color: Some(look.ink),
                 ..container::Style::default()
             })
             .into()
     }
 
     /// The slide bars, the title and the close button.
-    fn chrome(&self, count: usize) -> Element<'_, Message> {
+    fn chrome(&self, count: usize, look: Look) -> Element<'_, Message> {
+        let ink = look.ink;
         let bars = row((0..count).map(|i| {
             let fill = match i.cmp(&self.slide) {
                 std::cmp::Ordering::Less => 1.0,
@@ -823,746 +1078,1005 @@ impl Story {
                 std::cmp::Ordering::Greater => 0.0,
             };
             progress_bar(0.0..=1.0, fill)
-                .girth(3)
-                .style(|_| progress_bar::Style {
-                    background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.3)),
-                    bar: Background::Color(Color::WHITE),
+                .girth(4)
+                .style(move |_| progress_bar::Style {
+                    background: Background::Color(Color { a: 0.24, ..ink }),
+                    bar: Background::Color(ink),
                     border: Border::default().rounded(2),
                 })
                 .into()
         }))
-        .spacing(4);
-        let pause_label = if self.paused { "Resume" } else { "Pause" };
+        .spacing(4)
+        .padding(Padding::ZERO.right(8));
         let mut top = row![
-            text("🐾 Woof Recap")
+            text("Woof Recap")
                 .size(15)
-                .font(theme::weight(Weight::Bold))
+                .font(theme::weight(Weight::Semibold))
                 .width(Length::Fill),
         ]
         .align_y(Alignment::Center)
         .spacing(4);
         if count > 1 {
-            top = top.push(chrome_button(
-                if self.paused { PLAY } else { PAUSE },
-                pause_label,
-                Message::Profile(Msg::Pause),
-            ));
+            let icon = if self.paused { PLAY } else { PAUSE };
+            top = top.push(chrome_button(icon, ink, Message::Profile(Msg::Pause)));
         }
-        top = top.push(chrome_button(CLOSE, "Close", Message::Profile(Msg::Close)));
+        top = top.push(chrome_button(CLOSE, ink, Message::Profile(Msg::Close)));
         column![bars, top]
-            .spacing(10)
-            .padding([14, 16])
+            .spacing(6)
+            .padding(Padding {
+                top: 12.0,
+                left: 16.0,
+                right: 8.0,
+                bottom: 0.0,
+            })
             .width(Length::Fill)
             .into()
     }
 
-    fn summary_buttons(&self) -> Element<'_, Message> {
-        let replay = button(
-            container(
-                row![
-                    ui::icon(REPLAY, 16.0),
-                    text("Replay").size(16).font(theme::weight(Weight::Bold))
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .center_x(Length::Fill),
-        )
-        .padding([14, 0])
-        .width(Length::Fill)
-        .on_press(Message::Profile(Msg::Replay))
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                1.0,
-                1.0,
-                1.0,
-                if status == button::Status::Hovered {
-                    0.24
-                } else {
-                    0.16
-                },
-            ))),
-            border: Border::default().rounded(crate::theme::PILL),
-            text_color: Color::WHITE,
-            ..button::Style::default()
-        });
-        let save = button(
-            text("Save Image")
-                .size(16)
-                .font(theme::weight(Weight::Bold))
+    fn summary_buttons(&self, look: Look) -> Element<'_, Message> {
+        let face =
+            |label: &'static str, icon: &'static [u8], message: Msg, fill: Color, ink: Color| {
+                let icon = ui::icon(icon, 16.0).style(move |_, _| svg::Style { color: Some(ink) });
+                let label = text(label).size(16).font(theme::weight(Weight::Semibold));
+                button(
+                    container(row![icon, label].spacing(8).align_y(Alignment::Center))
+                        .center_x(Length::Fill),
+                )
+                .padding([14, 0])
                 .width(Length::Fill)
-                .align_x(Alignment::Center),
-        )
-        .padding([14, 0])
-        .width(Length::Fill)
-        .on_press(Message::Profile(Msg::Save))
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(if status == button::Status::Hovered {
-                Color::from_rgb(0.88, 0.88, 0.88)
-            } else {
-                Color::WHITE
-            })),
-            border: Border::default().rounded(crate::theme::PILL),
-            text_color: Color::BLACK,
-            ..button::Style::default()
-        });
-        let mut buttons = column![row![replay, save].spacing(8)].spacing(10);
+                .on_press(Message::Profile(message))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if status == button::Status::Hovered {
+                        mix(fill, ink, 0.1)
+                    } else {
+                        fill
+                    })),
+                    border: Border::default().rounded(theme::PILL),
+                    text_color: ink,
+                    ..button::Style::default()
+                })
+            };
+        let replay = mix(look.ground, look.ink, 0.13);
+        let mut buttons = column![].spacing(10);
         if let Some(saved) = &self.saved {
             let line = match saved {
                 Ok(path) => format!("Saved to {}", path.display()),
                 Err(error) => format!("Not saved: {error}"),
             };
-            buttons = buttons.push(text(line).size(12).color(DIM));
+            buttons = buttons.push(text(line).size(12).color(look.soft));
         }
-        buttons.into()
+        buttons
+            .push(
+                row![
+                    face("Replay", REPLAY, Msg::Replay, replay, look.ink),
+                    face(
+                        if self.saving {
+                            "Saving…"
+                        } else {
+                            "Save Image"
+                        },
+                        crate::downloads::icons::DOWNLOAD,
+                        Msg::Save,
+                        look.ink,
+                        look.ground
+                    ),
+                ]
+                .spacing(10),
+            )
+            .into()
+    }
+}
+
+impl Look {
+    fn new(light: [u32; 4], dark: [u32; 4]) -> Self {
+        let [ground, ink, soft, bar] = if theme::light() { light } else { dark };
+        Self {
+            ground: hex(ground),
+            ink: hex(ink),
+            soft: hex(soft),
+            bar: hex(bar),
+        }
+    }
+
+    fn mint() -> Self {
+        Self::new(
+            [0x52d3a2, 0x04261a, 0x0b4130, 0x0f7a56],
+            [0x0b3a2a, 0xf3fff9, 0xb9e3d1, 0x52d3a2],
+        )
+    }
+}
+
+impl Slide {
+    fn look(&self) -> Look {
+        match self {
+            Self::Intro | Self::Summary => Look::mint(),
+            // Sun, rose, sky and night.
+            Self::Time => Look::new(
+                [0xffe23a, 0x1a1b20, 0x4a4110, 0xf09a1a],
+                [0x403600, 0xfffbe0, 0xe9dc96, 0xf0a92b],
+            ),
+            Self::Artist => Look::new(
+                [0xffc4d8, 0x4a0f2a, 0x742347, 0xe0457f],
+                [0x521535, 0xfff0f6, 0xf5bfd5, 0xff7fae],
+            ),
+            Self::Song => Look::new(
+                [0xbfe4ff, 0x0d2a52, 0x24497a, 0x1f4fd8],
+                [0x12365f, 0xeff8ff, 0xb5d6f2, 0x62a6ff],
+            ),
+            Self::Badges => Look::new(
+                [0x23305f, 0xeaf5ff, 0xbccbee, 0x8fa1d0],
+                [0x1b2449, 0xeaf5ff, 0xbccbee, 0x8fa1d0],
+            ),
+        }
+    }
+}
+
+// MARK: - Entrances
+
+/// How far `content` starts below its place as it fades in.
+const RISE: f32 = 14.0;
+
+/// What a slide is drawn with. Its sizes are for a card of `CARD_HEIGHT`.
+#[derive(Clone, Copy)]
+struct Page {
+    scale: f32,
+    /// Seconds since the slide came in.
+    time: f32,
+    look: Look,
+}
+
+impl Page {
+    fn s(self, size: f32) -> f32 {
+        size * self.scale
+    }
+
+    /// Fades in on its way up: from 0 to 1.
+    fn rise(self, delay: f32) -> f32 {
+        let t = ((self.time - delay) / 0.6).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    /// Springs out of nothing, for stickers and bars.
+    fn pop(self, delay: f32) -> f32 {
+        ui::spring((self.time - delay).max(0.0), 0.5, 0.5)
+    }
+
+    fn risen<'a>(
+        self,
+        content: impl Into<Element<'a, Message>>,
+        delay: f32,
+    ) -> Element<'a, Message> {
+        lowered(content, self.s(RISE) * (1.0 - self.rise(delay)))
+    }
+
+    /// Text that rises in.
+    fn words(self, line: String, size: f32, ink: Color, delay: f32) -> text::Text<'static> {
+        text(line).size(size).color(Color {
+            a: self.rise(delay),
+            ..ink
+        })
+    }
+
+    /// A heading. It shrinks before it's cut off.
+    fn title(self, line: &str, size: f32, lines: u8, delay: f32) -> Element<'static, Message> {
+        self.title_in(line, size, lines, SLIDE_WIDTH, delay)
+    }
+
+    fn title_in(
+        self,
+        line: &str,
+        size: f32,
+        lines: u8,
+        width: f32,
+        delay: f32,
+    ) -> Element<'static, Message> {
+        /// How much of each line words fill when there's more than one.
+        const WRAPPED: f32 = 0.8;
+        const LEAST: f32 = 0.6;
+        let room = match lines {
+            1 => width,
+            lines => width * f32::from(lines) * WRAPPED,
+        };
+        let (line, size) = fitting(line, self.s(size), self.s(room), LEAST);
+        let title = self
+            .words(line, size, self.look.ink, delay)
+            .font(theme::BRICOLAGE)
+            .line_height(1.1);
+        self.risen(title, delay)
+    }
+
+    fn body(self, line: String, delay: f32) -> Element<'static, Message> {
+        self.risen(self.words(line, self.s(17.0), self.look.soft, delay), delay)
+    }
+
+    /// A sticker that pops into a square of `size`.
+    fn sticker(self, art: Art, size: f32, degrees: f32, delay: f32) -> Element<'static, Message> {
+        let size = self.s(size);
+        let shown = size * self.pop(delay);
+        let picture: Element<'static, Message> = if shown < 1.0 {
+            Space::new().into()
+        } else {
+            let room = (shown * stickers::ROOM - size).max(0.0) / 2.0;
+            woof_look::overhang(sticker(art, shown, degrees), room)
+        };
+        container(picture).center(Length::Fixed(size)).into()
+    }
+
+    fn label(
+        self,
+        line: &str,
+        fill: Color,
+        size: f32,
+        degrees: f32,
+        delay: f32,
+    ) -> Element<'static, Message> {
+        let (width, size) = (self.s(SLIDE_WIDTH), self.s(size));
+        sticker_label(line, fill, size, degrees, width, self.pop(delay))
+    }
+
+    /// A cover that grows with a twist and goes a little too far.
+    fn cut_out<'a>(self, cut_out: CutOut<'a>, delay: f32) -> Element<'a, Message> {
+        let zoom = ui::spring((self.time - delay).max(0.0), 0.8, 0.4);
+        if self.time < delay {
+            let side = self.s(cut_out.side);
+            return Space::new().width(side).height(side).into();
+        }
+        CutOut {
+            side: self.s(cut_out.side),
+            radius: self.s(cut_out.radius),
+            edge: self.s(cut_out.edge),
+            degrees: cut_out.degrees - 10.0 * (1.0 - zoom),
+            scale: 0.3 + 0.7 * zoom,
+            ..cut_out
+        }
+        .view()
     }
 }
 
 // MARK: - Slides
 
-fn kicker(line: String) -> Element<'static, Message> {
-    text(line.to_uppercase())
-        .size(12)
-        .font(theme::weight(Weight::Bold))
-        .color(GOLD)
-        .into()
+/// Such as "1 day, 23 hours".
+fn time(minutes: i64, units: usize) -> String {
+    let parts = [
+        (minutes / 1440, "day"),
+        (minutes % 1440 / 60, "hour"),
+        (minutes % 60, "minute"),
+    ];
+    let parts: Vec<_> = parts
+        .into_iter()
+        .filter(|(amount, _)| *amount > 0)
+        .take(units)
+        .map(|(amount, unit)| count(amount, unit))
+        .collect();
+    if parts.is_empty() {
+        return "0 minutes".to_owned();
+    }
+    parts.join(", ")
 }
 
-fn headline(line: String, size: f32) -> Element<'static, Message> {
-    text(line)
-        .size(size)
-        .font(theme::weight(Weight::ExtraBold))
-        .line_height(1.1)
-        .into()
+/// Such as "7h".
+fn short_time(minutes: i64) -> String {
+    if minutes >= 60 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{minutes}m")
+    }
 }
 
-fn sub(line: String) -> Element<'static, Message> {
-    text(line).size(15).color(DIM).into()
+fn count(number: i64, word: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{} {word}{plural}", grouped(number))
 }
 
-fn intro(month: &str) -> Element<'_, Message> {
-    let sun = Linear::new(Radians(2.4))
-        .add_stop(0.0, Color::from_rgb(1.0, 0.96, 0.85))
-        .add_stop(0.5, Color::from_rgb(1.0, 0.83, 0.43))
-        .add_stop(1.0, Color::from_rgb(0.88, 0.64, 0.23));
-    let badge = container(text("🐾").size(44))
-        .center(120)
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(sun))),
-            border: Border::default().rounded(60),
-            shadow: Shadow {
-                color: Color::from_rgba(1.0, 0.83, 0.43, 0.5),
-                offset: Vector::ZERO,
-                blur_radius: 30.0,
-            },
-            ..container::Style::default()
-        });
+fn intro(page: Page, month: &str) -> Element<'static, Message> {
+    const PUP_HEIGHT: f32 = 360.0;
+    const PUP_WIDTH: f32 = PUP_HEIGHT * PUP_ASPECT;
+    const LEFT: f32 = (SLIDE_WIDTH - PUP_WIDTH) / 2.0;
+    // Where each sticker's top left corner goes, round the pup.
+    let place = |element, x: f32, y: f32| pin(element).x(page.s(x)).y(page.s(y));
+    let pup = stack![
+        Space::new()
+            .width(page.s(SLIDE_WIDTH))
+            .height(page.s(PUP_HEIGHT)),
+        place(
+            page.risen(standing_pup(page.s(PUP_WIDTH), page.rise(0.2)), 0.2),
+            LEFT,
+            0.0
+        ),
+        place(
+            page.sticker(art(BadgeKind::BingeListener), 112.0, -12.0, 1.0),
+            LEFT - 33.0,
+            67.0
+        ),
+        place(
+            page.sticker(stickers::HEART, 92.0, 11.0, 1.2),
+            LEFT + PUP_WIDTH - 92.0 + 23.0,
+            31.0
+        ),
+        place(
+            page.sticker(art(BadgeKind::PodcastSage), 100.0, 8.0, 1.4),
+            LEFT + PUP_WIDTH - 100.0 + 33.0,
+            PUP_HEIGHT - 100.0 - 84.0
+        ),
+    ];
     column![
-        container(badge).center_x(Length::Fill).padding([30, 0]),
-        kicker(format!("Woof Recap · {month}")),
-        headline(format!("Your {month}\nin Woof"), 34.0),
-        sub("The pack has been busy. Let's sniff out what you played.".into()),
+        page.title("Your month in music", 34.0, 1, 0.1),
+        page.label(month, LABEL, 54.0, -5.0, 0.4),
+        page.body(
+            "The pup kept track. Let’s hear what you played.".into(),
+            0.8
+        ),
+        Space::new().height(Length::Fill),
+        pup,
     ]
-    .spacing(8)
+    .spacing(page.s(22.0))
     .into()
 }
 
-/// "3 days and 8 hours", "12 hours", "45 minutes".
-fn wagging(minutes: i64) -> String {
-    let days = minutes / 1440;
-    let hours = minutes % 1440 / 60;
-    match (days, hours) {
-        (0, 0) if minutes == 1 => "1 minute".into(),
-        (0, 0) => format!("{minutes} minutes"),
-        (0, 1) => "1 hour".into(),
-        (0, h) => format!("{h} hours"),
-        (d, 0) => format!("{d} days"),
-        (d, h) => format!("{d} days and {h} hours"),
-    }
-}
-
-fn duration(minutes: i64) -> String {
-    if minutes >= 60 {
-        format!("{} h", minutes / 60)
-    } else {
-        format!("{minutes} min")
-    }
-}
-
-/// "12,345".
-fn grouped(value: i64) -> String {
-    let digits = value.abs().to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if value < 0 { format!("-{out}") } else { out }
-}
-
-fn minutes(stats: &RecapStats, progress: f32) -> Element<'_, Message> {
-    // Swift counts up over about 1.2 s after 0.4 s, easing out.
-    let t = ((progress * SLIDE_SECONDS - 0.4) / 1.2).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t).powi(3);
-    let counted = (stats.total_minutes as f32 * eased) as i64;
-    let mut slide = column![
-        kicker("Minutes listened".into()),
-        Space::new().height(32),
-        text(grouped(counted))
-            .size(64)
-            .font(theme::weight(Weight::ExtraBold)),
-        sub(format!(
-            "That's {} of tail-wagging.",
-            wagging(stats.total_minutes)
-        )),
-    ]
-    .spacing(8);
+fn time_slide(page: Page, stats: &RecapStats, partial: bool) -> Element<'static, Message> {
+    const CLOCK: f32 = 92.0;
     let weeks = &stats.weekly_minutes;
-    if weeks.len() > 1 {
-        let top = weeks.iter().copied().max().unwrap_or(1).max(1);
-        let loudest = weeks
-            .iter()
-            .enumerate()
-            .max_by_key(|(i, m)| (**m, std::cmp::Reverse(*i)))
-            .map(|(i, _)| i);
-        let bars = row(weeks.iter().enumerate().map(|(i, &m)| {
-            let height = (90.0 * m as f32 / top as f32).max(4.0);
-            let fill = if Some(i) == loudest { GOLD } else { TEAL };
-            container(Space::new())
-                .width(Length::Fill)
-                .height(height)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(fill)),
-                    border: Border::default().rounded(iced::border::Radius {
-                        top_left: 6.0,
-                        top_right: 6.0,
-                        bottom_right: 2.0,
-                        bottom_left: 2.0,
-                    }),
-                    ..container::Style::default()
-                })
-                .into()
-        }))
-        .spacing(8)
-        .height(90)
-        .align_y(Alignment::End);
-        slide = slide.push(Space::new().height(16)).push(bars);
-        if let Some(loudest) = loudest {
-            slide = slide.push(
-                text(format!(
-                    "Week {} was your loudest: {}.",
-                    loudest + 1,
-                    duration(weeks[loudest])
-                ))
-                .size(12)
-                .color(DIM),
-            );
-        }
+    // Too early in the month, there are no weeks to compare.
+    let best = (weeks.len() > 1)
+        .then(|| (0..weeks.len()).max_by_key(|week| weeks[*week]))
+        .flatten();
+    let total = stats.total_minutes;
+    let mut summary = format!("That’s {} of tail-wagging.", time(total, 2));
+    if let Some(best) = best {
+        let loudest = time(weeks[best], 1);
+        summary += &format!(" Week {} was your loudest, with {loudest}.", best + 1);
     }
-    slide.into()
+    if partial {
+        summary = "YouTube Music’s history didn’t load, so some plays are missing. \
+                   Close this and try again."
+            .to_owned();
+    }
+    // Counts up for about 1.2 seconds, slower towards the end.
+    let left = 1.0 - ((page.time - 0.4) / 1.2).clamp(0.0, 1.0);
+    let counted = (total as f32 * (1.0 - left.powi(3))).round() as i64;
+    // Its size is for the whole number, so it doesn't change on the way.
+    let (_, size) = fitting(&grouped(total), page.s(104.0), page.s(SLIDE_WIDTH), 0.5);
+    let chart = match best {
+        Some(best) => week_bars(page, weeks, best),
+        None => container(page.risen(
+            standing_pup(page.s(320.0 * PUP_ASPECT), page.rise(1.8)),
+            1.8,
+        ))
+        .center_x(Length::Fill)
+        .into(),
+    };
+    let slide = column![
+        page.title_in("You listened for", 34.0, 1, SLIDE_WIDTH - 84.0, 0.1),
+        text(grouped(counted))
+            .size(size)
+            .font(theme::BRICOLAGE)
+            .line_height(1.1),
+        page.title(if total == 1 { "minute" } else { "minutes" }, 34.0, 1, 0.4),
+        Space::new().height(page.s(12.0)),
+        page.body(summary, 1.4),
+        Space::new().height(Length::Fill),
+        chart,
+    ];
+    let still = Page {
+        time: ENTRANCE,
+        ..page
+    };
+    stack![
+        slide,
+        pin(still.sticker(stickers::CLOCK, CLOCK, 9.0, 0.0))
+            .x(page.s(SLIDE_WIDTH - CLOCK + 10.0))
+            .y(page.s(-20.0)),
+    ]
+    .into()
 }
 
-fn artist<'a>(stats: &'a RecapStats, covers: &'a ui::Covers) -> Element<'a, Message> {
+fn week_bars(page: Page, weeks: &[i64], best: usize) -> Element<'static, Message> {
+    const HEIGHT: f32 = 200.0;
+    const SHORTEST: f32 = 26.0;
+    const EDGE: f32 = 5.0;
+    const RADIUS: f32 = 13.0;
+    const GAP: f32 = 12.0;
+    let top = weeks.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let gaps = weeks.len().saturating_sub(1) as f32;
+    let width = page.s((SLIDE_WIDTH - GAP * gaps) / weeks.len() as f32);
+    let bars = weeks.iter().enumerate().map(|(week, &minutes)| {
+        let pop = page.pop(1.8 + week as f32 * 0.15);
+        let height = page.s((HEIGHT * minutes as f32 / top).max(SHORTEST));
+        let fill = if week == best { BEST } else { page.look.bar };
+        let size = Size::new(width * pop, height * pop);
+        // The same white edge and shadow as a sticker's.
+        let room = woof_look::ROOM;
+        let mut out = String::new();
+        let mut brush = stickers::Brush {
+            out: &mut out,
+            edge: None,
+        };
+        let [r, g, b, _] = fill.into_rgba8();
+        let edge = page.s(EDGE) * pop;
+        let radius = page.s(RADIUS) * pop;
+        brush.bar([0.0, 0.0, size.width, size.height, radius + edge], 0xffffff);
+        brush.bar(
+            [
+                edge,
+                edge,
+                (size.width - edge * 2.0).max(0.0),
+                (size.height - edge * 2.0).max(0.0),
+                radius,
+            ],
+            u32::from_be_bytes([0, r, g, b]),
+        );
+        let full = [
+            -room,
+            -room,
+            size.width + room * 2.0,
+            size.height + room * 2.0,
+        ];
+        let bar = svg(stickers::document(full, Some(1.0), &out))
+            .width(full[2])
+            .height(full[3]);
+        column![
+            container(woof_look::overhang(bar, room))
+                .center_x(width)
+                .center_y(height),
+            text(format!("Week {}", week + 1))
+                .size(page.s(15.0))
+                .font(theme::weight(Weight::Semibold))
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(page.s(8.0))
+        .align_x(Alignment::Center)
+        .into()
+    });
+    row(bars)
+        .spacing(page.s(GAP))
+        .align_y(Alignment::End)
+        .into()
+}
+
+fn artist<'a>(page: Page, stats: &'a RecapStats, covers: &'a ui::Covers) -> Element<'a, Message> {
+    const PICTURE: f32 = 204.0;
     let Some(top) = stats.top_artists.first() else {
         return Space::new().into();
     };
-    let rest = column(stats.top_artists.iter().enumerate().skip(1).map(|(i, a)| {
-        text(ui::fit(
-            &format!("{}   {}", i + 1, a.name),
-            SLIDE_WIDTH,
-            15.0,
-        ))
-        .size(15)
-        .color(DIM)
+    let picture = CutOut {
+        picture: top.thumbnail_url.as_ref().and_then(|url| covers.get(url)),
+        icon: PERSON,
+        side: PICTURE,
+        radius: PICTURE / 2.0,
+        edge: 10.0,
+        degrees: -4.0,
+        scale: 1.0,
+    };
+    let listened = format!("{} over {}", time(top.minutes, 1), count(top.plays, "play"));
+    let shown = page.rise(2.0);
+    let others = stats.top_artists.iter().enumerate().skip(1);
+    let others = column(others.map(|(place, artist)| {
+        let picture = if shown > 0.0 {
+            ui::cover(
+                covers,
+                artist.thumbnail_url.as_deref(),
+                page.s(40.0),
+                page.s(20.0),
+            )
+        } else {
+            Space::new().width(page.s(40.0)).height(page.s(40.0)).into()
+        };
+        let (ink, soft) = (page.look.ink, page.look.soft);
+        row![
+            page.words((place + 1).to_string(), page.s(20.0), ink, 2.0)
+                .font(theme::BRICOLAGE)
+                .width(page.s(18.0)),
+            picture,
+            page.words(
+                ui::fit(&artist.name, page.s(200.0), page.s(17.0)),
+                page.s(17.0),
+                ink,
+                2.0
+            )
+            .font(theme::weight(Weight::Semibold))
+            .width(Length::Fill),
+            page.words(short_time(artist.minutes), page.s(17.0), soft, 2.0),
+        ]
+        .spacing(page.s(12.0))
+        .align_y(Alignment::Center)
         .into()
     }))
-    .spacing(4)
-    .width(Length::Fill);
+    .spacing(page.s(14.0));
     column![
-        container(kicker("Top artist".into())).width(Length::Fill),
-        container(ui::cover(covers, top.thumbnail_url.as_deref(), 180.0, 90.0))
-            .padding(10)
-            .style(|_| container::Style {
-                border: Border::default().rounded(100),
-                shadow: Shadow {
-                    color: Color { a: 0.4, ..GOLD },
-                    offset: Vector::ZERO,
-                    blur_radius: 25.0,
-                },
-                ..container::Style::default()
-            }),
-        text(top.name.as_str())
-            .size(30)
-            .font(theme::weight(Weight::ExtraBold))
-            .align_x(Alignment::Center),
-        sub(format!(
-            "{} min · {} {}",
-            grouped(top.minutes),
-            grouped(top.plays),
-            if top.plays == 1 { "play" } else { "plays" }
-        )),
-        Space::new().height(10),
-        rest,
+        page.title("Your top artist", 34.0, 1, 0.1),
+        Space::new().height(page.s(30.0)),
+        page.cut_out(picture, 0.3),
+        // It sits on the picture's edge.
+        container(page.label(&top.name, Color::WHITE, 34.0, 3.0, 1.0))
+            .padding(Padding::ZERO.top(page.s(-26.0))),
+        Space::new().height(page.s(14.0)),
+        page.body(listened, 1.3),
+        Space::new().height(Length::Fill),
+        page.risen(others, 2.0),
     ]
-    .spacing(8)
+    .width(Length::Fill)
     .align_x(Alignment::Center)
     .into()
 }
 
-fn artwork_image(artwork: Option<&Artwork>, side: f32, radius: f32) -> Element<'_, Message> {
-    match artwork {
-        Some(art) => image(art.image.clone())
-            .width(side)
-            .height(side)
-            .content_fit(iced::ContentFit::Cover)
-            .border_radius(radius)
-            .into(),
-        None => {
-            let [a, b] = FALLBACK;
-            let wash = Linear::new(Radians(2.4))
-                .add_stop(0.0, Color::from_rgb(a[0] as f32, a[1] as f32, a[2] as f32))
-                .add_stop(1.0, Color::from_rgb(b[0] as f32, b[1] as f32, b[2] as f32));
-            container(ui::icon(crate::song_menu::icons::NOTE, side * 0.3))
-                .center(side)
-                .style(move |_| container::Style {
-                    background: Some(Background::Gradient(Gradient::Linear(wash))),
-                    border: Border::default().rounded(radius),
-                    ..container::Style::default()
-                })
-                .into()
-        }
+fn song_cover(cover: Option<&Artwork>) -> CutOut<'_> {
+    CutOut {
+        picture: cover.map(|art| &art.image),
+        icon: crate::song_menu::icons::NOTE,
+        side: 204.0,
+        radius: 24.0,
+        edge: 8.0,
+        degrees: -3.0,
+        scale: 1.0,
     }
 }
 
-fn song<'a>(stats: &'a RecapStats, artwork: Option<&'a Artwork>) -> Element<'a, Message> {
-    let mut slide = column![container(kicker("Top song".into())).width(Length::Fill)]
-        .spacing(8)
-        .align_x(Alignment::Center)
-        .height(Length::Fill);
+fn song<'a>(page: Page, stats: &'a RecapStats, cover: Option<&'a Artwork>) -> Element<'a, Message> {
+    let mut slide = column![page.title("Your top song", 34.0, 1, 0.1)]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center);
     if let Some(song) = &stats.top_song {
-        let times = if song.plays == 1 { "time" } else { "times" };
-        let line = match &song.artist {
-            Some(artist) => format!("{artist} · played {} {times}", song.plays),
-            None => format!("played {} {times}", song.plays),
-        };
         slide = slide
-            .push(
-                container(artwork_image(artwork, 150.0, 14.0))
-                    .padding([4, 0])
-                    .style(|_| container::Style {
-                        shadow: Shadow {
-                            color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
-                            offset: Vector::new(0.0, 12.0),
-                            blur_radius: 15.0,
-                        },
-                        ..container::Style::default()
-                    }),
-            )
-            .push(
-                text(song.title.as_str())
-                    .size(28)
-                    .font(theme::weight(Weight::ExtraBold))
-                    .align_x(Alignment::Center),
-            )
-            .push(text(line).size(15).color(DIM).align_x(Alignment::Center));
+            .push(Space::new().height(page.s(32.0)))
+            .push(page.cut_out(song_cover(cover), 0.3))
+            .push(Space::new().height(page.s(26.0)))
+            .push(centered_title(page, song))
+            .push(Space::new().height(page.s(10.0)));
+        for line in song
+            .artist
+            .clone()
+            .into_iter()
+            .chain([format!("Played {}", count(song.plays, "time"))])
+        {
+            slide = slide.push(page.body(ui::fit(&line, page.s(SLIDE_WIDTH), page.s(17.0)), 1.1));
+        }
     }
     slide = slide.push(Space::new().height(Length::Fill));
     if let Some(badge) = stats.new_badges.first() {
-        slide = slide.push(unlocked_card(badge));
+        const DELAY: f32 = 1.8;
+        const ART: f32 = 116.0;
+        const GAP: f32 = 14.0;
+        let width = SLIDE_WIDTH - ART - GAP;
+        slide = slide.push(
+            row![
+                page.sticker(art(badge.kind), ART, -7.0, DELAY),
+                column![
+                    page.title_in(badge.kind.name(), 27.0, 1, width, DELAY),
+                    page.body(format!("New badge: {}", badge.kind.summary()), DELAY),
+                ]
+                .spacing(page.s(4.0))
+                .width(Length::Fill),
+            ]
+            .spacing(page.s(GAP))
+            .align_y(Alignment::Center),
+        );
     }
     slide.into()
 }
 
-/// "Badge unlocked" card.
-fn unlocked_card(badge: &RecapBadge) -> Element<'_, Message> {
-    let accent = theme::accent();
-    container(
-        row![
-            gem(badge.kind, true, 52.0),
+/// The song's name, on up to three lines.
+fn centered_title(page: Page, song: &RecapSong) -> Element<'static, Message> {
+    const LINES: f32 = 3.0;
+    let room = page.s(SLIDE_WIDTH * LINES * 0.8);
+    let (line, size) = fitting(&song.title, page.s(27.0), room, 0.6);
+    let title = page
+        .words(line, size, page.look.ink, 0.9)
+        .font(theme::BRICOLAGE)
+        .line_height(1.1)
+        .align_x(Alignment::Center);
+    page.risen(title, 0.9)
+}
+
+fn badges_slide(page: Page, stats: &RecapStats, month: &str) -> Element<'static, Message> {
+    /// How far each place leans, in degrees.
+    const LEANS: [f32; 6] = [-7.0, 5.0, 4.0, -5.0, 6.0, -3.0];
+    /// As many as fit.
+    const LIMIT: usize = 12;
+    const GAP: f32 = 8.0;
+    let new = &stats.new_badges;
+    let mut summary = format!(
+        "You’ve earned {} of {}",
+        stats.unlocked_count(),
+        stats.badges.len()
+    );
+    match new.len().saturating_sub(LIMIT) {
+        0 => {}
+        1 => summary += ". The other new one is on your profile.",
+        more => summary += &format!(". The other {more} new ones are on your profile."),
+    }
+    let shown = &new[..new.len().min(LIMIT)];
+    let (columns, size) = match shown.len() {
+        0..=4 => (2, 142.0),
+        5..=9 => (3, 100.0),
+        _ => (4, 62.0),
+    };
+    let small = columns == 4;
+    let width = (SLIDE_WIDTH - GAP * (columns as f32 - 1.0)) / columns as f32;
+    let rows = shown.chunks(columns).enumerate().map(|(line, badges)| {
+        let tiles = badges.iter().enumerate().map(|(column_, badge)| {
+            let place = line * columns + column_;
+            let delay = 0.6 + place as f32 * 0.15;
+            let (text_size, lines) = if small { (13.0, 2) } else { (19.0, 1) };
+            let name = page.title_in(badge.kind.name(), text_size, lines, width, delay);
             column![
-                text(format!("Badge unlocked: {}", badge.kind.name()))
-                    .size(16)
-                    .font(theme::weight(Weight::Bold)),
-                text(badge.kind.summary()).size(12).color(DIM),
+                page.sticker(art(badge.kind), size, LEANS[place % LEANS.len()], delay),
+                name,
             ]
-            .spacing(2)
-            .width(Length::Fill),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.1))),
-        border: Border::default()
-            .rounded(20)
-            .width(1)
-            .color(Color { a: 0.5, ..accent }),
-        shadow: Shadow {
-            color: Color { a: 0.25, ..accent },
-            offset: Vector::ZERO,
-            blur_radius: 20.0,
+            .spacing(page.s(4.0))
+            .width(page.s(width))
+            .align_x(Alignment::Center)
+            .into()
+        });
+        row(tiles).spacing(page.s(GAP)).into()
+    });
+    let title = format!("{} in {month}", count(new.len() as i64, "new badge"));
+    column![
+        page.title(&title, 34.0, 2, 0.1),
+        page.body(summary, 0.3),
+        Space::new().height(Length::Fill),
+        column(rows).spacing(page.s(if small { 12.0 } else { 24.0 })),
+        Space::new().height(Length::Fill),
+    ]
+    .spacing(page.s(8.0))
+    .into()
+}
+
+/// The story's buttons go under this.
+fn summary(page: Page, stats: &RecapStats, month: &str) -> Element<'static, Message> {
+    /// Only the pup's head shows above the paper.
+    const PUP_WIDTH: f32 = 200.0;
+    const HEAD: f32 = 146.0;
+    const OVERLAP: f32 = 10.0;
+    let (width, head) = (page.s(PUP_WIDTH), page.s(HEAD));
+    let shown = page.rise(0.6);
+    let lower = page.s(RISE) * (1.0 - shown);
+    let left = (page.s(SLIDE_WIDTH) - width) / 2.0;
+    let pup = stack![
+        Space::new().width(Length::Fill).height(head),
+        frame::frame(
+            Rectangle::new(Point::ORIGIN, Size::new(page.s(SLIDE_WIDTH), head)),
+            Rectangle::new(
+                Point::new(left, lower),
+                Size::new(width, width / PUP_ASPECT)
+            ),
+            standing_pup(width, shown),
+        ),
+    ];
+    let mut rows = vec![("Time", count(stats.total_minutes, "minute"))];
+    if let Some(artist) = stats.top_artists.first() {
+        rows.push(("Top artist", artist.name.clone()));
+    }
+    if let Some(song) = &stats.top_song {
+        rows.push(("Top song", song.title.clone()));
+    }
+    column![
+        page.title(&format!("That was your {month}"), 34.0, 2, 0.1),
+        Space::new().height(page.s(18.0)),
+        pup,
+        container(page.risen(paper(page, rows, stats), 0.3))
+            .padding(Padding::ZERO.top(page.s(-OVERLAP))),
+    ]
+    .into()
+}
+
+/// The month on a sheet of paper that leans a little, with its text.
+fn paper(
+    page: Page,
+    rows: Vec<(&'static str, String)>,
+    stats: &RecapStats,
+) -> Element<'static, Message> {
+    const TURN: f32 = -1.5;
+    const TEXT: f32 = 17.0;
+    const VALUE: f32 = 20.0;
+    const STEP: f32 = 54.0;
+    const PADDING: Size = Size::new(22.0, 32.0);
+    const BADGE: f32 = 40.0;
+    const LIMIT: usize = 3;
+    let room = woof_look::ROOM;
+    let size = Size::new(
+        SLIDE_WIDTH,
+        PADDING.height * 2.0 + STEP * rows.len() as f32 + BADGE,
+    );
+    let shown = Size::new(page.s(size.width), page.s(size.height));
+    let full = Size::new(shown.width + room * 2.0, shown.height + room * 2.0);
+    let middle = Point::new(full.width / 2.0, full.height / 2.0);
+    let alpha = page.rise(0.3);
+
+    let mut out = String::new();
+    let mut brush = stickers::Brush {
+        out: &mut out,
+        edge: None,
+    };
+    let place = format!(
+        "transform=\"translate({} {}) rotate({TURN}) scale({})\"",
+        middle.x, middle.y, page.scale
+    );
+    let [r, g, b, _] = PAPER.into_rgba8();
+    brush.group(&place, |brush| {
+        brush.bar(
+            [
+                -size.width / 2.0,
+                -size.height / 2.0,
+                size.width,
+                size.height,
+                26.0,
+            ],
+            u32::from_be_bytes([0, r, g, b]),
+        );
+    });
+    let sheet = svg(stickers::document(
+        [0.0, 0.0, full.width, full.height],
+        Some(1.0),
+        &out,
+    ))
+    .width(full.width)
+    .height(full.height)
+    .opacity(alpha);
+
+    let unlocked: Vec<_> = stats.badges.iter().filter(|b| b.is_unlocked).collect();
+    let more = match unlocked.len() {
+        0 => "None yet".to_owned(),
+        all if all > LIMIT => format!("+{}", all - LIMIT),
+        _ => String::new(),
+    };
+    let (_, more_size) = fitting(&more, VALUE, size.width, 1.0);
+    let more_width = if more.is_empty() {
+        0.0
+    } else {
+        woof_look::width_of(&more, more_size, theme::BRICOLAGE) + 4.0
+    };
+    let badges_y = size.height / 2.0 - PADDING.height - BADGE / 2.0;
+    // The stickers end where the number starts.
+    let badges = unlocked.iter().take(LIMIT).collect::<Vec<_>>();
+    let first_x = size.width / 2.0 - PADDING.width - more_width - BADGE * badges.len() as f32;
+    let stickers = badges.into_iter().enumerate().map(|(place, badge)| {
+        let x = first_x + BADGE * place as f32 + BADGE / 2.0;
+        let (sin, cos) = TURN.to_radians().sin_cos();
+        let turned = Point::new(x * cos - badges_y * sin, x * sin + badges_y * cos);
+        pin(page.sticker(art(badge.kind), BADGE, TURN, 0.3))
+            .x(middle.x + page.s(turned.x - BADGE / 2.0))
+            .y(middle.y + page.s(turned.y - BADGE / 2.0))
+            .into()
+    });
+    let stickers: Vec<Element<'static, Message>> = stickers.collect();
+
+    let words = share_card::paint(full.width, full.height, move |frame, _| {
+        turned(frame, middle, TURN, page.scale, |frame| {
+            let (left, right) = (
+                -size.width / 2.0 + PADDING.width,
+                size.width / 2.0 - PADDING.width,
+            );
+            let mut write = |line: String, x: f32, y: f32, is_value: bool| {
+                frame.fill_text(iced::widget::canvas::Text {
+                    content: line,
+                    position: Point::new(x, y),
+                    color: Color {
+                        a: alpha,
+                        ..if is_value { PAPER_INK } else { PAPER_SOFT }
+                    },
+                    size: if is_value { VALUE } else { TEXT }.into(),
+                    font: if is_value {
+                        theme::BRICOLAGE
+                    } else {
+                        theme::FONT
+                    },
+                    align_x: if is_value {
+                        text::Alignment::Right
+                    } else {
+                        text::Alignment::Left
+                    },
+                    align_y: iced::alignment::Vertical::Center,
+                    shaping: text::Shaping::Advanced,
+                    ..iced::widget::canvas::Text::default()
+                });
+            };
+            let mut y = -size.height / 2.0 + PADDING.height + VALUE / 2.0;
+            for (title, value) in &rows {
+                let value_width = size.width - PADDING.width * 2.0 - 110.0;
+                write((*title).to_owned(), left, y, false);
+                let (value, _) = fitting(value, VALUE, value_width, 1.0);
+                write(value, right, y, true);
+                y += STEP;
+            }
+            write("Badges".to_owned(), left, badges_y, false);
+            write(more.clone(), right, badges_y, true);
+        });
+    });
+    let layers = stickers
+        .into_iter()
+        .fold(stack![sheet, words], |layers, sticker| layers.push(sticker));
+    woof_look::overhang(layers, room)
+}
+
+// MARK: - Share
+
+/// The picture Save Image writes. It's always light, so it looks the same
+/// wherever it's shared.
+fn share_card<'a>(
+    stats: &'a RecapStats,
+    month: &str,
+    cover: Option<&'a Artwork>,
+) -> Element<'a, Message> {
+    const PADDING: f32 = 30.0;
+    const PUP: f32 = 124.0;
+    const PUP_ROOM: f32 = 110.0;
+    const BADGE: f32 = 56.0;
+    const LIMIT: usize = 3;
+    let woof_look::Look { ground, ink, .. } = woof_look::LIGHT;
+    let page = Page {
+        scale: 1.0,
+        time: ENTRANCE,
+        look: Look {
+            ground,
+            ink,
+            soft: ink,
+            bar: ink,
         },
+    };
+    let width = SHARE_SIZE.width - PADDING * 2.0;
+    let total = stats.total_minutes;
+    let mut card = column![
+        page.title_in("My month in music", 24.0, 1, width, 0.0),
+        Space::new().height(10),
+        sticker_label(month, LABEL, 42.0, -4.0, width, 1.0),
+        Space::new().height(12),
+        page.title_in(&grouped(total), 84.0, 1, width, 0.0),
+        page.title_in(
+            if total == 1 {
+                "minute listened"
+            } else {
+                "minutes listened"
+            },
+            22.0,
+            1,
+            width,
+            0.0
+        ),
+    ];
+    if let Some(song) = &stats.top_song {
+        const COVER: f32 = 104.0;
+        const GAP: f32 = 14.0;
+        let picture = CutOut {
+            side: COVER,
+            radius: 14.0,
+            edge: 5.0,
+            ..song_cover(cover)
+        };
+        card = card.push(Space::new().height(20)).push(
+            row![
+                picture.view(),
+                page.title_in(&song.title, 18.0, 3, width - COVER - GAP, 0.0),
+            ]
+            .spacing(GAP)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(artist) = stats.top_artists.first() {
+        card = card
+            .push(Space::new().height(18))
+            // The pup's ears come up this far.
+            .push(page.title_in(&artist.name, 22.0, 1, width - PUP_ROOM, 0.0))
+            .push(text("My top artist").size(16));
+    }
+    let unlocked: Vec<_> = stats.badges.iter().filter(|b| b.is_unlocked).collect();
+    let badges = match &stats.new_badges[..] {
+        [] => unlocked,
+        new => new.iter().collect(),
+    };
+    let mut shelf = row(badges
+        .iter()
+        .take(LIMIT)
+        .map(|badge| page.sticker(art(badge.kind), BADGE, 0.0, 0.0)))
+    .spacing(2)
+    .align_y(Alignment::Center);
+    if badges.len() > LIMIT {
+        let more = format!("+{}", badges.len() - LIMIT);
+        shelf = shelf.push(text(more).size(20).font(theme::BRICOLAGE));
+    }
+    let pup_height = PUP / PUP_ASPECT;
+    container(stack![
+        container(card)
+            .padding(PADDING)
+            .width(SHARE_SIZE.width)
+            .height(SHARE_SIZE.height),
+        pin(standing_pup(PUP, 1.0))
+            .x(SHARE_SIZE.width - PUP - 8.0)
+            .y(SHARE_SIZE.height - pup_height - 8.0),
+        pin(shelf).x(20.0).y(SHARE_SIZE.height - BADGE - 20.0),
+    ])
+    .width(SHARE_SIZE.width)
+    .height(SHARE_SIZE.height)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(ground)),
+        text_color: Some(ink),
         ..container::Style::default()
     })
     .into()
 }
 
-/// Badge tiles the recap slide shows before "+N more".
-const MAX_BADGE_TILES: usize = 6;
+// MARK: - Badges
 
-fn badges_slide<'a>(stats: &'a RecapStats, month: &str) -> Element<'a, Message> {
-    let count = stats.new_badges.len();
-    let title = if count == 1 {
-        format!("1 badge unlocked in {month}")
+/// A badge's sticker, or its empty place in grey until it's earned.
+fn badge_art(badge: &RecapBadge, size: f32) -> svg::Svg<'static> {
+    if badge.is_unlocked {
+        sticker(art(badge.kind), size, 0.0)
     } else {
-        format!("{count} badges unlocked in {month}")
-    };
-    // Two rows fit the smallest window; the rest would run off the card.
-    let tiles = stats
-        .new_badges
-        .iter()
-        .take(MAX_BADGE_TILES)
-        .map(|badge| badge_tile(badge, true));
-    let mut slide = column![
-        kicker("New on your shelf".into()),
-        headline(title, 26.0),
-        text(format!(
-            "{} of {} collected",
-            stats.unlocked_count(),
-            stats.badges.len()
-        ))
-        .size(15)
-        .color(theme::accent()),
-        Space::new().height(12),
-        iced::widget::Row::with_children(tiles)
-            .spacing(6)
-            .wrap()
-            .vertical_spacing(14),
-    ]
-    .spacing(8);
-    if count > MAX_BADGE_TILES {
-        slide = slide.push(sub(format!("+{} more", count - MAX_BADGE_TILES)));
+        missing(art(badge.kind), size)
     }
-    slide.into()
 }
 
-fn summary(stats: &RecapStats) -> Element<'_, Message> {
-    let line = |label: &'static str, value: String| -> Element<'_, Message> {
-        row![
-            text(label).size(15).width(Length::Fill),
-            text(ui::fit(&value, SLIDE_WIDTH * 0.6, 15.0))
-                .size(15)
-                .font(theme::weight(Weight::Bold)),
-        ]
-        .padding([6, 0])
-        .into()
-    };
-    let mut rows = column![line("Minutes", grouped(stats.total_minutes))];
-    if let Some(artist) = stats.top_artists.first() {
-        rows = rows.push(line("Top artist", artist.name.clone()));
-    }
-    if let Some(song) = &stats.top_song {
-        rows = rows.push(line("Top song", song.title.clone()));
-    }
-    let unlocked = stats.unlocked_count();
-    let mut gems = row(stats
-        .badges
-        .iter()
-        .filter(|b| b.is_unlocked)
-        .take(4)
-        .map(|b| gem(b.kind, true, 26.0)))
-    .spacing(4)
-    .align_y(Alignment::Center);
-    if unlocked == 0 {
-        gems = gems.push(text("None yet").size(15).font(theme::weight(Weight::Bold)));
-    } else if unlocked > 4 {
-        gems = gems.push(
-            text(format!("+{}", unlocked - 4))
-                .size(15)
-                .font(theme::weight(Weight::Bold)),
-        );
-    }
-    rows = rows.push(
-        row![text("Badges").size(15).width(Length::Fill), gems]
-            .align_y(Alignment::Center)
-            .padding([6, 0]),
-    );
-    column![
-        kicker("That's a wrap".into()),
-        headline("Show off\nyour pack".into(), 34.0),
-        Space::new().height(8),
-        container(rows)
-            .padding(16)
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
-                border: Border::default()
-                    .rounded(22)
-                    .width(1)
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.16)),
-                ..container::Style::default()
+fn badge_progress<'a>(badge: &RecapBadge, width: f32) -> Element<'a, Message> {
+    container(
+        progress_bar(0.0..=1.0, badge.progress as f32)
+            .girth(4)
+            .style(|_| progress_bar::Style {
+                background: Background::Color(theme::pressed()),
+                bar: Background::Color(theme::accent()),
+                border: Border::default().rounded(2),
             }),
-    ]
-    .spacing(8)
+    )
+    .width(width)
     .into()
 }
 
-/// The 9:16 image Save Image writes (Swift `RecapShareCard`).
-fn share_card<'a>(
-    stats: &'a RecapStats,
-    month: &str,
-    artwork: Option<&'a Artwork>,
-    colors: [Rgb; 2],
-) -> Element<'a, Message> {
-    let label = |line: &'static str| {
-        text(line)
-            .size(11)
-            .font(theme::weight(Weight::ExtraBold))
-            .color(GOLD)
-    };
-    let mut card = column![
-        text(format!("🐾 WOOF RECAP · {}", month.to_uppercase()))
-            .size(13)
-            .font(theme::weight(Weight::ExtraBold))
-            .color(GOLD),
-        Space::new().height(28),
-        text(grouped(stats.total_minutes))
-            .size(72)
-            .font(theme::weight(Weight::ExtraBold)),
-        text("minutes listened")
-            .size(17)
-            .font(theme::weight(Weight::Semibold))
-            .color(DIM),
-        Space::new().height(Length::Fill),
-    ];
-    if let Some(song) = &stats.top_song {
-        card = card.push(
-            row![
-                artwork_image(artwork, 96.0, 12.0),
-                column![
-                    label("TOP SONG"),
-                    text(ui::fit(&song.title, 180.0, 20.0))
-                        .size(20)
-                        .font(theme::weight(Weight::Bold)),
-                    text(format!("{} plays", song.plays))
-                        .size(14)
-                        .font(theme::weight(Weight::Semibold))
-                        .color(DIM),
-                ]
-                .spacing(4),
-            ]
-            .spacing(14)
-            .align_y(Alignment::Center),
-        );
-    }
-    if let Some(artist) = stats.top_artists.first() {
-        card = card.push(Space::new().height(22)).push(
-            column![
-                label("TOP ARTIST"),
-                text(ui::fit(&artist.name, 296.0, 24.0))
-                    .size(24)
-                    .font(theme::weight(Weight::Bold)),
-            ]
-            .spacing(4),
-        );
-    }
-    card = card.push(Space::new().height(Length::Fill));
-    if stats.unlocked_count() > 0 {
-        card = card.push(
-            iced::widget::Row::with_children(
-                stats
-                    .badges
-                    .iter()
-                    .filter(|b| b.is_unlocked)
-                    .map(|b| gem(b.kind, true, 38.0)),
-            )
-            .spacing(6)
-            .wrap()
-            .vertical_spacing(6),
-        );
-    }
-    card = card.push(Space::new().height(18)).push(
-        text("WOOF MUSIC")
-            .size(12)
-            .font(theme::weight(Weight::ExtraBold))
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
-    );
-    let rgb = |c: Rgb| Color::from_rgb(c[0] as f32, c[1] as f32, c[2] as f32);
-    let wash = Linear::new(Radians(2.6))
-        .add_stop(0.0, rgb(colors[0]))
-        .add_stop(1.0, rgb(colors[1]));
-    container(card)
-        .id(SHARE_ID)
-        .padding(32)
-        .width(360)
-        .height(640)
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(wash))),
-            text_color: Some(Color::WHITE),
-            ..container::Style::default()
-        })
-        .into()
-}
-
-// MARK: - Badges
-
-/// Swift `BadgeGem`: a pointy-top hexagon in the badge's colours under its
-/// emoji; grey and faded while locked.
-fn gem(kind: BadgeKind, unlocked: bool, size: f32) -> Element<'static, Message> {
-    let (light, dark) = if unlocked {
-        kind.colors()
-    } else {
-        (0x8E8E93, 0x48484A)
-    };
-    let hexagon = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 112"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#{light:06X}"/><stop offset="1" stop-color="#{dark:06X}"/></linearGradient></defs><path d="M50 0L100 28V84L50 112L0 84V28Z" fill="url(#g)"/></svg>"##
-    );
-    let height = size * 1.12;
-    let mut layers = stack![
-        svg(svg::Handle::from_memory(hexagon.into_bytes()))
-            .width(size)
-            .height(height),
-        container(text(kind.emoji()).size(size * 0.46)).center(Length::Fill),
-    ];
-    if !unlocked {
-        // Fades the emoji with the gem: the page shows through, like Swift's 0.35 opacity.
-        layers = layers.push(
-            svg(svg::Handle::from_memory(
-                br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 112"><path d="M50 0L100 28V84L50 112L0 84V28Z" fill="#000" fill-opacity="0.65"/></svg>"##,
-            ))
-            .width(size)
-            .height(height),
-        );
-    }
-    container(layers).width(size).height(height).into()
-}
-
-/// Gem, name with a lock when locked, and the rule or the progress toward it.
-fn badge_tile(badge: &RecapBadge, is_new: bool) -> Element<'_, Message> {
-    const WIDTH: f32 = 112.0;
-    let mut art = stack![container(gem(badge.kind, badge.is_unlocked, 52.0)).center_x(WIDTH)];
-    if is_new {
-        art = art.push(
-            container(
-                container(
-                    text("NEW")
-                        .size(9)
-                        .font(theme::weight(Weight::ExtraBold))
-                        .color(Color::WHITE),
-                )
-                .padding([2, 5])
-                .style(|_| container::Style {
-                    background: Some(Background::Color(theme::accent())),
-                    border: Border::default().rounded(8),
-                    ..container::Style::default()
-                }),
-            )
-            .padding(iced::Padding {
-                left: WIDTH / 2.0 + 14.0,
-                ..iced::Padding::ZERO
-            }),
-        );
-    }
-    let mut name = row![
-        text(ui::fit(badge.kind.name(), WIDTH - 12.0, 12.0))
-            .size(12)
-            .font(theme::weight(Weight::Semibold)),
-    ]
-    .spacing(3)
-    .align_y(Alignment::Center);
-    if !badge.is_unlocked {
-        name = name.push(ui::icon(LOCK, 9.0));
-    }
-    let detail = if badge.is_unlocked {
-        badge.kind.summary()
-    } else {
-        badge.progress_text.clone()
-    };
+fn badge_tile(badge: &RecapBadge) -> Element<'_, Message> {
+    let progress = (!badge.is_unlocked)
+        .then(|| container(badge_progress(badge, 64.0)).padding(Padding::ZERO.top(4)));
     column![
-        art,
-        name,
-        text(detail)
-            .size(11)
-            .color(theme::secondary())
-            .align_x(Alignment::Center)
-            .width(WIDTH),
+        badge_art(badge, 88.0),
+        text(badge.kind.name())
+            .size(14)
+            .font(theme::weight(Weight::Semibold)),
+        text(if badge.is_unlocked {
+            "Earned"
+        } else {
+            &badge.progress_text
+        })
+        .size(13)
+        .color(theme::secondary()),
     ]
-    .spacing(5)
-    .width(WIDTH)
+    .push(progress)
+    .spacing(2)
+    .width(BADGE_WIDTH)
     .align_x(Alignment::Center)
     .into()
 }
 
 /// Swift `BadgeDetailView`.
 fn badge_detail(badge: &RecapBadge) -> Element<'_, Message> {
-    let accent = theme::accent();
-    let status: Element<'_, Message> = if badge.is_unlocked {
-        row![
-            stack![
-                svg(svg::Handle::from_memory(SEAL))
-                    .width(18)
-                    .height(18)
-                    .style(move |_, _| svg::Style {
-                        color: Some(accent)
-                    }),
-                svg(svg::Handle::from_memory(SEAL_CHECK))
-                    .width(18)
-                    .height(18),
-            ],
-            text("Unlocked")
-                .size(16)
-                .font(theme::weight(Weight::Bold))
-                .color(accent),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
+    let status = |line: String| text(line).size(17).font(theme::weight(Weight::Semibold));
+    let mut detail = column![
+        badge_art(badge, 188.0),
+        text(badge.kind.name()).size(28).font(theme::BRICOLAGE),
+        text(badge.kind.summary())
+            .size(16)
+            .color(theme::secondary())
+            .align_x(Alignment::Center),
+    ]
+    .spacing(12)
+    .align_x(Alignment::Center);
+    if let Some(day) = badge.earned_on {
+        let day = day.to_zoned(TimeZone::system());
+        detail = detail.push(status(format!("Earned on {}", day.strftime("%B %-d, %Y"))));
+    } else if badge.is_unlocked {
+        detail = detail.push(status("Earned".to_owned()));
     } else {
-        column![
-            text(badge.progress_text.as_str())
-                .size(14)
-                .color(theme::secondary()),
-            progress_bar(0.0..=1.0, badge.progress as f32)
-                .girth(6)
-                .style(move |_| progress_bar::Style {
-                    background: Background::Color(theme::pressed()),
-                    bar: Background::Color(accent),
-                    border: Border::default().rounded(3),
-                }),
-        ]
-        .spacing(8)
-        .width(260)
+        detail = detail
+            .push(badge_progress(badge, 220.0))
+            .push(status(badge.progress_text.clone()));
+    }
+    container(detail)
+        .padding([32, 24])
+        .width(380)
+        .align_x(Alignment::Center)
+        .style(|_| container::Style {
+            background: Some(Background::Color(theme::menu())),
+            border: Border::default().rounded(20),
+            text_color: Some(theme::text()),
+            ..container::Style::default()
+        })
         .into()
-    };
-    container(
-        column![
-            gem(badge.kind, badge.is_unlocked, 96.0),
-            text(badge.kind.name())
-                .size(22)
-                .font(theme::weight(Weight::Bold)),
-            text(badge.kind.summary())
-                .size(15)
-                .color(theme::secondary())
-                .align_x(Alignment::Center),
-            Space::new().height(4),
-            status,
-        ]
-        .spacing(12)
-        .align_x(Alignment::Center),
-    )
-    .padding([32, 24])
-    .width(380)
-    .style(|_| container::Style {
-        background: Some(Background::Color(theme::menu())),
-        border: Border::default().rounded(20),
-        text_color: Some(theme::text()),
-        ..container::Style::default()
-    })
-    .into()
 }
 
 // MARK: - Rows
@@ -1613,7 +2127,7 @@ fn accounts<'a>(
                 0.4
             }),
             text("Add Account").size(15).color(if can_add {
-                theme::accent()
+                theme::accent_text()
             } else {
                 theme::secondary()
             }),
@@ -1686,22 +2200,15 @@ fn recap_row<'a>(
     )
 }
 
-fn chrome_button<'a>(icon: &'static [u8], _label: &str, message: Message) -> Element<'a, Message> {
-    button(container(ui::icon(icon, 14.0)).center(28))
+fn chrome_button<'a>(icon: &'static [u8], ink: Color, message: Message) -> Element<'a, Message> {
+    let icon = ui::icon(icon, 14.0).style(move |_, _| svg::Style { color: Some(ink) });
+    button(container(icon).center(32))
         .padding(0)
         .on_press(message)
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                1.0,
-                1.0,
-                1.0,
-                if status == button::Status::Hovered {
-                    0.24
-                } else {
-                    0.12
-                },
-            ))),
-            border: Border::default().rounded(crate::theme::PILL),
+        .style(move |_, status| button::Style {
+            background: (status == button::Status::Hovered)
+                .then_some(Background::Color(Color { a: 0.13, ..ink })),
+            border: Border::default().rounded(theme::PILL),
             ..button::Style::default()
         })
         .into()
@@ -1714,22 +2221,89 @@ const PAUSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2
 const CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg>"##;
 /// `arrow.counterclockwise`.
 const REPLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5a7.5 7.5 0 1 1-6.5 3.75"/><path d="M14.5 2L12 4.5 14.5 7"/></g></svg>"##;
-/// `lock.fill`.
-const LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7.5 10V7.5a4.5 4.5 0 0 1 9 0V10" fill="none" stroke="#fff" stroke-width="2.4"/><rect x="4.5" y="10" width="15" height="11" rx="2.5" fill="#fff"/></svg>"##;
-/// `checkmark.seal.fill`'s scalloped badge.
-const SEAL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><circle cx="12" cy="12" r="8.6"/><circle cx="20.60" cy="12.00" r="2.4"/><circle cx="19.45" cy="16.30" r="2.4"/><circle cx="16.30" cy="19.45" r="2.4"/><circle cx="12.00" cy="20.60" r="2.4"/><circle cx="7.70" cy="19.45" r="2.4"/><circle cx="4.55" cy="16.30" r="2.4"/><circle cx="3.40" cy="12.00" r="2.4"/><circle cx="4.55" cy="7.70" r="2.4"/><circle cx="7.70" cy="4.55" r="2.4"/><circle cx="12.00" cy="3.40" r="2.4"/><circle cx="16.30" cy="4.55" r="2.4"/><circle cx="19.45" cy="7.70" r="2.4"/></g></svg>"##;
-const SEAL_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7.8 12.2l2.8 2.8 5.6-5.8" fill="none" stroke="#1C1C1E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+/// `pencil`.
+const PENCIL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 20l1-4.6L16.6 3.8a1.6 1.6 0 0 1 2.3 0l1.3 1.3a1.6 1.6 0 0 1 0 2.3L8.6 19z" fill="#fff"/></svg>"##;
+const PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><circle cx="12" cy="8" r="4.4"/><path d="M3.8 20.5a8.2 7 0 0 1 16.4 0z"/></g></svg>"##;
+
+/// How loud the Recap's music is, beside the player's own volume (0...100).
+const MUSIC_VOLUME: f64 = 80.0;
+
+/// Brings the music up over a second and a half.
+async fn fade_in(deck: MpvDeck, loudest: f64) {
+    const STEPS: u32 = 15;
+    for step in 1..=STEPS {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = deck.set(
+            "volume",
+            &format!("{:.1}", loudest * f64::from(step) / f64::from(STEPS)),
+        );
+    }
+}
+
+/// The slide tick, written to the cache once.
+fn tick_file() -> Option<&'static std::path::Path> {
+    static TICK: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    TICK.get_or_init(|| {
+        let path = dirs::cache_dir()?.join("WoofMusic").join("recap-tick.wav");
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, tick_wav()).ok()?;
+        Some(path)
+    })
+    .as_deref()
+}
+
+/// A soft, short tick: two quiet tones that fade out in 90 ms, as a WAV file.
+fn tick_wav() -> Vec<u8> {
+    const RATE: u32 = 44_100;
+    let count = RATE * 90 / 1000;
+    let samples = (0..count).map(|n| {
+        let t = n as f32 / RATE as f32;
+        let tone = (std::f32::consts::TAU * 1320.0 * t).sin()
+            + 0.5 * (std::f32::consts::TAU * 880.0 * t).sin();
+        (tone * (-t * 45.0).exp() * 0.12 * f32::from(i16::MAX)) as i16
+    });
+    let data = count * 2;
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend(b"RIFF");
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes()); // PCM
+    wav.extend(1u16.to_le_bytes()); // mono
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data.to_le_bytes());
+    for sample in samples {
+        wav.extend(sample.to_le_bytes());
+    }
+    wav
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{grouped, wagging};
+    use super::{short_time, tick_wav, time};
 
     #[test]
-    fn minutes_read_as_days_hours_or_minutes() {
-        assert_eq!(wagging(45), "45 minutes");
-        assert_eq!(wagging(60), "1 hour");
-        assert_eq!(wagging(4800), "3 days and 8 hours");
-        assert_eq!(grouped(12345), "12,345");
-        assert_eq!(grouped(999), "999");
+    fn the_tick_is_a_whole_wav_file() {
+        let wav = tick_wav();
+        assert_eq!(&wav[..4], b"RIFF");
+        let size = u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize;
+        assert_eq!(size + 8, wav.len());
+        let data = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+        assert_eq!(data + 44, wav.len());
+    }
+
+    #[test]
+    fn listening_time_reads_as_its_biggest_units() {
+        assert_eq!(time(0, 2), "0 minutes");
+        assert_eq!(time(45, 2), "45 minutes");
+        assert_eq!(time(61, 2), "1 hour, 1 minute");
+        assert_eq!(time(2825, 2), "1 day, 23 hours");
+        assert_eq!(time(2825, 1), "1 day");
+        assert_eq!(short_time(45), "45m");
+        assert_eq!(short_time(441), "7h");
     }
 }

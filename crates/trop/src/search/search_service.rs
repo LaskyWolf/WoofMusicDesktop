@@ -23,7 +23,15 @@ use crate::database::entities::song_entity::SongEntity;
 use crate::networking::models::yt_item::{
     AlbumItem, ArtistItem, PlaylistItem, SongItem, YTArtist, YTItem,
 };
-use crate::search::search_parser::SearchSection;
+use crate::search::search_parser::{SearchSection, responsive_items};
+
+/// What YouTube Music suggests while a search is typed.
+#[derive(Clone, Debug, Default)]
+pub struct Suggestions {
+    pub queries: Vec<String>,
+    /// The artists that match, then those of the songs and albums that do.
+    pub artists: Vec<ArtistItem>,
+}
 
 pub struct SearchService {
     pub inner_tube: Arc<InnerTubeClient>,
@@ -58,7 +66,7 @@ impl SearchService {
         &self,
         query: &str,
         country: &str,
-    ) -> Result<Vec<String>, InnerTubeError> {
+    ) -> Result<Suggestions, InnerTubeError> {
         Ok(Self::parse_suggestions(
             &self.suggestions_data(query, country).await?,
         ))
@@ -111,20 +119,21 @@ impl SearchService {
         Ok(response.data)
     }
 
-    /// Takes the text suggestions. The answer's other section lists songs and
-    /// artists, which have no `searchEndpoint`.
-    pub fn parse_suggestions(data: &[u8]) -> Vec<String> {
+    /// One section has the text suggestions. The other lists songs, albums
+    /// and artists.
+    pub fn parse_suggestions(data: &[u8]) -> Suggestions {
+        let mut found = Suggestions::default();
         let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(data) else {
-            return Vec::new();
+            return found;
         };
-        let Some(sections) = as_dict_list(root.get("contents")) else {
-            return Vec::new();
-        };
-        sections
-            .into_iter()
-            .filter_map(|section| as_dict(section.get("searchSuggestionsSectionRenderer")))
-            .flat_map(|renderer| as_dict_list(renderer.get("contents")).unwrap_or_default())
-            .filter_map(|item| {
+        let mut credited = Vec::new();
+        for section in as_dict_list(root.get("contents")).unwrap_or_default() {
+            let Some(shelf) = as_dict(section.get("searchSuggestionsSectionRenderer")) else {
+                continue;
+            };
+            let contents = shelf.get("contents");
+            let lines = as_dict_list(contents).unwrap_or_default();
+            found.queries.extend(lines.into_iter().filter_map(|item| {
                 let suggestion = as_dict(item.get("searchSuggestionRenderer"))
                     .or_else(|| as_dict(item.get("historySuggestionRenderer")))?;
                 InnerTubeDecode::string(
@@ -132,8 +141,30 @@ impl SearchService {
                     suggestion,
                 )
                 .map(str::to_string)
-            })
-            .collect()
+            }));
+            for item in responsive_items(contents) {
+                match item {
+                    YTItem::Artist(artist) => found.artists.push(artist),
+                    YTItem::Song(song) => credited.extend(song.artists),
+                    YTItem::Album(album) => credited.extend(album.artists),
+                    _ => {}
+                }
+            }
+        }
+        for artist in credited {
+            let Some(browse_id) = artist.id else {
+                continue;
+            };
+            if found.artists.iter().all(|it| it.browse_id != browse_id) {
+                found.artists.push(ArtistItem {
+                    browse_id,
+                    name: artist.name,
+                    thumbnail_url: None,
+                    is_subscribed: false,
+                });
+            }
+        }
+        found
     }
 
     /// The library's matches for `query`, as Search's Library sections

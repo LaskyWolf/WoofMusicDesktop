@@ -29,6 +29,10 @@ struct VertexOutput {
     @location(3) @interpolate(flat) layer: i32,
     @location(4) @interpolate(flat) opacity: f32,
     @location(5) uv: vec2<f32>,
+    // WoofMusic patch: a turned picture's corners are rounded on the picture,
+    // not on the straight box around it. `half_size` is zero for the others.
+    @location(6) @interpolate(flat) half_size: vec2<f32>,
+    @location(7) from_center: vec2<f32>,
 }
 
 @vertex
@@ -95,7 +99,19 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     }
 
     out.position = globals.transform * out.position;
-    out.border_radius = globals.scale_factor * min(input.border_radius, vec4(min(input.clip_bounds.z, input.clip_bounds.w) / 2.0));
+
+    // WoofMusic patch. A picture too big for one part of the atlas would have
+    // each of its parts rounded.
+    var rounded = input.clip_bounds.zw;
+    out.half_size = vec2<f32>(0.0);
+    if input.rotation != 0.0 && any(input.border_radius > vec4<f32>(0.0)) {
+        rounded = tile.zw;
+        out.half_size = globals.scale_factor * tile.zw / 2.0;
+    }
+    let away = globals.scale_factor * (v_pos - tile.xy - tile.zw / 2.0);
+    out.from_center = vec2<f32>(away.x * cos_r - away.y * sin_r, away.x * sin_r + away.y * cos_r);
+
+    out.border_radius = globals.scale_factor * min(input.border_radius, vec4(min(rounded.x, rounded.y) / 2.0));
     out.atlas = vec4(input.atlas_pos, input.atlas_pos + input.atlas_scale);
     out.layer = input.layer;
     out.opacity = input.opacity;
@@ -108,6 +124,13 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let fragment = input.position.xy;
     let position = input.clip_bounds.xy;
     let scale = input.clip_bounds.zw;
+
+    // WoofMusic patch: the edge fades inside the picture, where there are pixels.
+    if input.half_size.x > 0.0 {
+        let d = rounded_box_sdf(input.from_center, input.half_size, input.border_radius);
+        let color = textureSampleLevel(u_texture, u_sampler, input.uv, input.layer, 0.0);
+        return color * vec4<f32>(1.0, 1.0, 1.0, clamp(-d, 0.0, 1.0) * input.opacity);
+    }
 
     let d = rounded_box_sdf(
         2.0 * (fragment - position - scale / 2.0),

@@ -19,12 +19,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
 
 use super::mix_planner::{self, Cues, Mix, Style};
 use super::track_analyzer::{BEATS_PER_BAR, SAMPLE_RATE, TrackAnalysis};
+use crate::settings::settings_store::{load_keeping_valid_keys, write_whole};
 
 /// Seconds a plan needs before its start to load the next song.
 pub const MIN_LEAD: f64 = 3.0;
@@ -35,6 +37,8 @@ pub const HEAD_SECONDS: f64 = 45.0;
 /// How far into a song analysis starts. Late enough that a song skipped at
 /// once costs no download.
 pub const PLAN_DELAY: f64 = 10.0;
+/// Steps a timed AutoMix's effects run over: its fade split into this many "beats".
+pub const TIMED_BEATS: usize = 16;
 /// How long before the transition the next song is loaded so it is buffered in time.
 pub const PREPARE_LEAD: f64 = 12.0;
 /// Time to ease a changed tempo back to normal after the transition.
@@ -48,6 +52,15 @@ pub const BASS_CUT: f64 = -24.0;
 /// outgoing high-pass rises over the second.
 pub const LOW_PASS_SWEEP: (f64, f64) = (300.0, 16_000.0);
 pub const HIGH_PASS_SWEEP: (f64, f64) = (20.0, 1_500.0);
+/// EQ swap: where the incoming high-pass starts (only the highs heard) and
+/// where the outgoing low-pass ends (only the bass left), at full strength.
+pub const SWAP_HIGHS: f64 = 3_000.0;
+pub const SWAP_BASS: f64 = 250.0;
+/// How far the riser's high-pass climbs, at full strength.
+pub const RISER_HIGH_PASS: f64 = 2_000.0;
+/// Tape stop: beats it takes to stop, and the speed it fades out at.
+pub const TAPE_STOP_BEATS: f64 = 4.0;
+pub const TAPE_STOP_SPEED: f64 = 0.15;
 
 /// Labels of the filters AutoMix changes live with `af-command`
 /// (Swift `PlayerController.bassFilterLabel` and siblings).
@@ -81,19 +94,27 @@ impl TransitionSettings {
             .map(|path| path.with_file_name("transition_defaults.json"))
     }
 
-    /// A missing or unreadable file reads as the defaults.
+    /// A missing or unreadable file reads as the defaults. With both on,
+    /// AutoMix stays on.
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let mut settings: Self = load_keeping_valid_keys(path);
+        settings.crossfade_enabled &= !settings.auto_mix_enabled;
+        settings
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_vec(self)?)
+        write_whole(path, &serde_json::to_vec(self)?)
+    }
+
+    /// Only one of AutoMix and Smart Crossfade is on at a time (Swift `didSet`).
+    pub fn set_auto_mix(&mut self, on: bool) {
+        self.auto_mix_enabled = on;
+        self.crossfade_enabled &= !on;
+    }
+
+    pub fn set_crossfade(&mut self, on: bool) {
+        self.crossfade_enabled = on;
+        self.auto_mix_enabled &= !on;
     }
 }
 
@@ -201,6 +222,17 @@ pub enum Finish {
     },
 }
 
+/// A transition and how it went, for Diagnostics.
+#[derive(Debug, Clone)]
+pub struct Transition {
+    pub at: SystemTime,
+    pub plan: String,
+    /// `None` until it ends.
+    pub outcome: Option<String>,
+}
+
+const HISTORY_LENGTH: usize = 5;
+
 /// Swift `Crossfade` state, without the decks and tasks.
 #[derive(Debug, Default)]
 pub struct Crossfade {
@@ -222,6 +254,8 @@ pub struct Crossfade {
     song_settings: Option<(String, TransitionSettings)>,
     /// AutoMixes planned so far, to rotate between styles.
     mix_count: i64,
+    /// The last few transitions, newest first.
+    history: Vec<Transition>,
 }
 
 impl Crossfade {
@@ -231,6 +265,23 @@ impl Crossfade {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    pub fn history(&self) -> &[Transition] {
+        &self.history
+    }
+
+    fn record(&mut self, plan: String, outcome: Option<String>) {
+        let at = SystemTime::now();
+        self.history.insert(0, Transition { at, plan, outcome });
+        self.history.truncate(HISTORY_LENGTH);
+    }
+
+    /// How the transition in flight ended. Only the first outcome counts.
+    fn outcome(&mut self, text: String) {
+        if let Some(Transition { outcome, .. }) = self.history.first_mut() {
+            outcome.get_or_insert(text);
+        }
     }
 
     pub fn plan(&self) -> Option<&Plan> {
@@ -372,12 +423,18 @@ impl Crossfade {
     /// was in. Called when a new song is loaded the normal way or playback
     /// stops. The player then cancels its plan, mix and speed-ease tasks and
     /// puts back the decks: for any phase but `Idle`, the spare deck that took
-    /// part is paused at volume 100, speed 1, `clear_effects`; for `Fading`
+    /// part is stopped at volume 100, speed 1, `clear_effects`; for `Fading`
     /// the active deck also gets volume 100 and `clear_effects`.
     pub fn reset(&mut self, reason: &str) -> Phase {
         let was = self.phase;
         if was != Phase::Idle {
             log::info!("Transition reset: {reason}");
+        }
+        if was == Phase::Fading {
+            self.outcome(format!("cancelled: {reason}"));
+        } else if self.history.first().is_some_and(|it| it.outcome.is_none()) {
+            // It never started (a skip, a queue change): not a transition.
+            self.history.remove(0);
         }
         self.token += 1;
         self.clear();
@@ -388,6 +445,7 @@ impl Crossfade {
     /// next one loads the normal way. Returns the phase for `reset`.
     pub fn fail(&mut self, reason: &str) -> Phase {
         log::warn!("Transition failed: {reason}; the song ends normally");
+        self.outcome(format!("failed: {reason}"));
         self.failed_for = self
             .plan
             .as_ref()
@@ -402,7 +460,11 @@ impl Crossfade {
             return;
         }
         log::warn!("Transition plan failed: no source for the next song; the song ends normally");
-        self.failed_for = self.planning.take().map(|(from, _, _)| from);
+        if let Some((from, to, _)) = self.planning.take() {
+            let reason = "failed: next song could not be resolved".to_owned();
+            self.record(format!("Transition to {to}"), Some(reason));
+            self.failed_for = Some(from);
+        }
         self.phase = Phase::Idle;
     }
 
@@ -457,6 +519,11 @@ impl Crossfade {
                 "Transition plan too late: {}s left in the song; it ends normally",
                 (duration - now) as i64
             );
+            let reason = format!(
+                "failed: finished too late, {}s left",
+                (duration - now) as i64
+            );
+            self.record(format!("Transition to {to}"), Some(reason));
             self.failed_for = Some(from);
             self.phase = Phase::Idle;
             return None;
@@ -473,19 +540,14 @@ impl Crossfade {
                 _ => Cues::default(),
             };
             style = mix_planner::style(&mix, current_echo_delay, room, cues, self.mix_count);
+        } else if wants_auto_mix && has_effect_filters {
+            // No common beat: still an AutoMix effect, timed by the clock.
+            self.mix_count += 1;
+            style = mix_planner::timed_style(current_echo_delay.is_some(), self.mix_count);
         }
-        log::info!(
-            "Transition plan: {} at {:.1}s for {:.1}s, next from {:.1}s, speed {:.3}",
-            if mix.is_beat_matched() {
-                style.as_str()
-            } else {
-                "crossfade"
-            },
-            mix.fade_start,
-            mix.fade_length,
-            mix.in_start,
-            mix.speed
-        );
+        let summary = summary(&mix, style, tail, head);
+        log::info!("Transition plan: {summary}");
+        self.record(summary, None);
         self.phase = Phase::Planned;
         self.plan = Some(Plan {
             from_id: from,
@@ -560,6 +622,7 @@ impl Crossfade {
             };
         }
         let promote = self.promote();
+        self.outcome("cut short by a pause, seek or speed change".into());
         Finish::Complete {
             promote,
             final_speed: self.complete(None),
@@ -567,7 +630,7 @@ impl Crossfade {
     }
 
     /// The mix is over. Returns the incoming deck's final speed. The player
-    /// pauses the outgoing deck (never stops it) at volume 100, speed 1 and
+    /// stops the outgoing deck at volume 100, speed 1 and
     /// `clear_effects`, sets the incoming deck to volume 100 and
     /// `clear_effects`, and when the speed is not 1 eases it with
     /// `eased_speed` every 200 ms. `speed` is `BeatMix::final_speed`, `None`
@@ -576,6 +639,20 @@ impl Crossfade {
         let final_speed = speed
             .or_else(|| self.plan.as_ref().map(|p| p.mix.speed))
             .unwrap_or(1.0);
+        if let Some(plan) = &self.plan {
+            let outcome = match &plan.fallback {
+                Some(reason) if plan.style != Style::Blend => {
+                    format!(
+                        "timed {} (beats not matched: {reason})",
+                        plan.style.as_str()
+                    )
+                }
+                Some(reason) => format!("fell back to crossfade: {reason}"),
+                None if plan.mix.is_beat_matched() => "mixed".to_owned(),
+                None => "crossfaded".to_owned(),
+            };
+            self.outcome(outcome);
+        }
         self.clear();
         final_speed
     }
@@ -589,6 +666,48 @@ impl Crossfade {
         self.promoted = false;
         self.outgoing_finished = false;
     }
+}
+
+/// What was planned, for the log and Diagnostics.
+fn summary(
+    mix: &Mix,
+    style: Style,
+    tail: Option<&TrackAnalysis>,
+    head: Option<&TrackAnalysis>,
+) -> String {
+    let kind = match mix.beats {
+        Some(beats) if mix.is_beat_matched() => {
+            format!("AutoMix {beats} beats, style {},", style.as_str())
+        }
+        _ if style != Style::Blend => format!("AutoMix timed, style {},", style.as_str()),
+        _ => "crossfade".to_owned(),
+    };
+    let key = |song: Option<&TrackAnalysis>| song.and_then(|song| song.key);
+    let name = |song| key(song).map_or_else(|| "?".to_owned(), |key| key.camelot());
+    // A crossfade doesn't check the keys itself; the analysis still knows them.
+    let compatible = mix
+        .keys_compatible
+        .or_else(|| Some(key(tail)?.is_compatible(&key(head)?)));
+    let keys = match compatible {
+        Some(true) => "compatible",
+        Some(false) => "clash",
+        None => "unknown",
+    };
+    let bpm = |song: Option<&TrackAnalysis>| song.and_then(|song| song.bpm).unwrap_or(0.0);
+    format!(
+        "{kind} at {:.1}s for {:.1}s, next from {:.1}s, speed {:.3}, bpm {:.0} → {:.0}, \
+         key {} → {} ({keys}), duck until {}",
+        mix.fade_start,
+        mix.fade_length,
+        mix.in_start,
+        mix.speed,
+        bpm(tail),
+        bpm(head),
+        name(tail),
+        name(head),
+        mix.duck_until
+            .map_or_else(|| "none".to_owned(), |at| format!("{at:.2}")),
+    )
 }
 
 /// Why `mix_planner::auto_mix` found no mix, for the log.
@@ -605,7 +724,7 @@ pub fn auto_mix_blocker(tail: Option<&TrackAnalysis>, head: Option<&TrackAnalysi
     let Some(in_bpm) = head.bpm else {
         return "no steady beat in the next song".into();
     };
-    let gap = (out_bpm / in_bpm - 1.0).abs();
+    let gap = (out_bpm / mix_planner::matching_bpm(out_bpm, in_bpm) - 1.0).abs();
     if gap > mix_planner::MAX_TEMPO_MATCH {
         return format!("tempo gap of {}%", (gap * 100.0).round() as i64);
     }
@@ -680,8 +799,8 @@ pub fn high_pass_end(strength: f64) -> f64 {
 pub fn tail_seconds(style: Style, period: f64) -> Option<f64> {
     match style {
         Style::Echo => Some(mix_planner::echo_tail(period)),
-        Style::Wash => Some(mix_planner::WASH_TAIL),
-        Style::Blend | Style::Sweep | Style::Loop => None,
+        Style::Wash | Style::Riser => Some(mix_planner::WASH_TAIL),
+        Style::Blend | Style::Sweep | Style::Loop | Style::Swap | Style::TapeStop => None,
     }
 }
 
@@ -766,6 +885,8 @@ pub struct Frame {
     pub outgoing: f64,
     pub incoming: f64,
     pub effects: Vec<Effect>,
+    /// The outgoing deck's speed (times its own), for a tape stop.
+    pub outgoing_speed: Option<f64>,
 }
 
 /// Swift `applyStyle`: volumes and effect levels at mix progress `t` (0...1).
@@ -792,6 +913,7 @@ pub fn frame(style: Style, t: f64, beats: usize, duck: f64, strength: f64) -> Fr
                 outgoing: 1.0,
                 incoming: in_gain,
                 effects: vec![fx("volume@dry", out_gain), fx("volume@echosend", send)],
+                outgoing_speed: None,
             }
         }
         Style::Wash => {
@@ -802,6 +924,7 @@ pub fn frame(style: Style, t: f64, beats: usize, duck: f64, strength: f64) -> Fr
                 outgoing: 1.0,
                 incoming: in_gain,
                 effects: vec![fx("volume@dry", out_gain), fx("volume@verbsend", send)],
+                outgoing_speed: None,
             }
         }
         Style::Sweep => {
@@ -828,12 +951,84 @@ pub fn frame(style: Style, t: f64, beats: usize, duck: f64, strength: f64) -> Fr
                 outgoing: out_gain,
                 incoming: in_gain,
                 effects,
+                outgoing_speed: None,
+            }
+        }
+        Style::Swap => {
+            // Highs, then mids: the incoming high-pass opens downward over the
+            // first half. The bass swaps on the halfway bar; then the
+            // outgoing low-pass closes down to its bass. Mixes ramp, as above.
+            let hp =
+                |name, value| Effect::new(Deck::Incoming, HIGH_PASS_LABEL, "highpass", name, value);
+            let lp =
+                |name, value| Effect::new(Deck::Outgoing, LOW_PASS_LABEL, "lowpass", name, value);
+            let highs = mix_planner::sweep(HIGH_PASS_SWEEP.0, SWAP_HIGHS, strength);
+            let effects = if t < 0.5 {
+                vec![
+                    hp("f", mix_planner::sweep(highs, HIGH_PASS_SWEEP.0, t * 2.0)),
+                    hp("m", 1.0),
+                ]
+            } else {
+                let bass = mix_planner::sweep(LOW_PASS_SWEEP.1, SWAP_BASS, strength);
+                vec![
+                    hp("m", 1.0 - (t - 0.5) * 2.0),
+                    lp(
+                        "f",
+                        mix_planner::sweep(LOW_PASS_SWEEP.1, bass, (t - 0.5) * 2.0),
+                    ),
+                    lp("m", ((t - 0.5) * 8.0).min(1.0)),
+                ]
+            };
+            Frame {
+                outgoing: out_gain,
+                incoming: in_gain,
+                effects,
+                outgoing_speed: None,
+            }
+        }
+        Style::Riser => {
+            // The build: the outgoing low end thins and a reverb swells. On
+            // the halfway bar its dry sound drops out over a beat, the reverb
+            // rings on, and the incoming song lands at full.
+            let build = (t * 2.0).min(1.0);
+            let dropped = ((t - 0.5) * beats as f64).clamp(0.0, 1.0);
+            let hp =
+                |name, value| Effect::new(Deck::Outgoing, HIGH_PASS_LABEL, "highpass", name, value);
+            let top = mix_planner::sweep(HIGH_PASS_SWEEP.0, RISER_HIGH_PASS, strength);
+            Frame {
+                outgoing: 1.0,
+                incoming: dropped * duck,
+                effects: vec![
+                    hp("f", mix_planner::sweep(HIGH_PASS_SWEEP.0, top, build)),
+                    hp("m", (t * 8.0).min(1.0)),
+                    fx("volume@dry", 1.0 - dropped),
+                    fx(
+                        "volume@verbsend",
+                        build * build * 0.8 * strength * (1.0 - dropped),
+                    ),
+                ],
+                outgoing_speed: None,
+            }
+        }
+        Style::TapeStop => {
+            // The last beats before halfway slow the outgoing song down to a
+            // stop, its pitch falling with it; the incoming song starts on
+            // the halfway bar, faded in over a beat.
+            let stop = (TAPE_STOP_BEATS / beats as f64).min(0.5);
+            let s = ((t - (0.5 - stop)) / stop).clamp(0.0, 1.0);
+            let dropped = ((t - 0.5) * beats as f64).clamp(0.0, 1.0);
+            Frame {
+                outgoing: (1.0 - s).sqrt(),
+                incoming: dropped * duck,
+                effects: Vec::new(),
+                outgoing_speed: Some(1.0 - (1.0 - TAPE_STOP_SPEED) * s),
             }
         }
         Style::Blend | Style::Loop => Frame {
             outgoing: out_gain,
             incoming: in_gain,
             effects: Vec::new(),
+            outgoing_speed: None,
         },
     }
 }
@@ -860,6 +1055,8 @@ pub struct BeatStep {
     pub effects: Vec<Effect>,
     /// New incoming speed from the beat lock.
     pub speed: Option<f64>,
+    /// The outgoing deck's speed (times its own) during a tape stop.
+    pub outgoing_speed: Option<f64>,
     /// The mix is over: wait out `BeatMix::tail`, then `Crossfade::complete`.
     pub done: bool,
 }
@@ -876,6 +1073,10 @@ pub struct BeatMix {
     beats: usize,
     period: f64,
     style: Style,
+    /// Counted in the outgoing song's beats, with the incoming beat locked to
+    /// them. Off for a timed mix (no common beat) and a tape stop (the
+    /// outgoing song slows, so its position stops counting).
+    locked: bool,
     /// The bar the loop style repeats and how many extra times: the player
     /// sets `ab-loop-a`, `ab-loop-b` and `ab-loop-count` on the outgoing deck.
     pub loop_bar: Option<(std::ops::Range<f64>, usize)>,
@@ -891,14 +1092,22 @@ pub struct BeatMix {
 }
 
 impl BeatMix {
-    /// `None` for a timed fade (no beats).
+    /// `None` for a plain fade: no beats and no style. A timed AutoMix
+    /// (songs whose beats don't match) runs its style by the clock, over
+    /// `TIMED_BEATS` steps of the fade.
     pub fn new(plan: &Plan) -> Option<Self> {
-        let (beats, period) = (plan.mix.beats?, plan.mix.beat_period?);
+        let matched = plan.mix.beats.zip(plan.mix.beat_period);
+        if matched.is_none() && plan.style == Style::Blend {
+            return None;
+        }
+        let (beats, period) =
+            matched.unwrap_or((TIMED_BEATS, plan.mix.fade_length / TIMED_BEATS as f64));
         Some(Self {
             mix: plan.mix.clone(),
             beats,
             period,
             style: plan.style,
+            locked: matched.is_some() && plan.style != Style::TapeStop,
             loop_bar: (plan.style == Style::Loop)
                 .then(|| mix_planner::loop_bar(&plan.mix))
                 .flatten(),
@@ -918,6 +1127,38 @@ impl BeatMix {
     /// Filter values sent before the incoming deck is heard. The incoming
     /// deck is still at volume 0, so the low-pass is in place first.
     pub fn start_effects(&mut self, strength: f64) -> Vec<Effect> {
+        if self.style == Style::Swap {
+            // Only the incoming highs at first; the outgoing low-pass waits open.
+            let start = [
+                Effect::new(
+                    Deck::Incoming,
+                    HIGH_PASS_LABEL,
+                    "highpass",
+                    "f",
+                    mix_planner::sweep(HIGH_PASS_SWEEP.0, SWAP_HIGHS, strength),
+                ),
+                Effect::new(Deck::Incoming, HIGH_PASS_LABEL, "highpass", "m", 1.0),
+                Effect::new(
+                    Deck::Outgoing,
+                    LOW_PASS_LABEL,
+                    "lowpass",
+                    "f",
+                    LOW_PASS_SWEEP.1,
+                ),
+            ];
+            return self.unsent(start.into());
+        }
+        if self.style == Style::Riser {
+            // Off (m=0) while it moves from its 1 kHz rest to the bottom.
+            let start = [Effect::new(
+                Deck::Outgoing,
+                HIGH_PASS_LABEL,
+                "highpass",
+                "f",
+                HIGH_PASS_SWEEP.0,
+            )];
+            return self.unsent(start.into());
+        }
         if self.style != Style::Sweep {
             return Vec::new();
         }
@@ -964,7 +1205,9 @@ impl BeatMix {
         strength: f64,
     ) -> BeatStep {
         // mpv dropped the effect filters mid-song: the mix carries on by volume alone.
-        if !matches!(self.style, Style::Blend | Style::Loop) && !has_effect_filters {
+        if !matches!(self.style, Style::Blend | Style::Loop | Style::TapeStop)
+            && !has_effect_filters
+        {
             log::warn!(
                 "AutoMix style {} lost its filters mid-mix; finishing as a blend",
                 self.style.as_str()
@@ -981,7 +1224,9 @@ impl BeatMix {
             }
             self.last_outgoing = Some(position);
         }
-        let out_position = positions.map(|(out, _)| out + self.loop_offset);
+        let out_position = positions
+            .filter(|_| self.locked)
+            .map(|(out, _)| out + self.loop_offset);
         // Once the outgoing song has ended, its position stops; count by the clock.
         let elapsed_beats = out_position.map_or(elapsed / self.period, |p| {
             (p - self.mix.fade_start) / self.period
@@ -1016,6 +1261,7 @@ impl BeatMix {
             incoming_volume: frame.incoming,
             effects,
             speed,
+            outgoing_speed: frame.outgoing_speed,
             // Safety net if positions stop moving for another reason.
             done: t >= 1.0 || elapsed > self.mix.fade_length / self.mix.speed + 5.0,
         }

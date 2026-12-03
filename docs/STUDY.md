@@ -26,8 +26,10 @@ ELI5 on the signature: YouTube scrambles stream URLs with a JavaScript function 
 ### What the phone and the desktop can share
 
 - **Shared through YouTube**: library, playlists, likes, subscriptions, YouTube history. Logging in with the same Google account is enough.
-- **Not shared**: local history (`event`, `play_count`), Recap, downloads, AutoMix analysis, settings. The iOS app has no iCloud, no export and no local network server.
-- **Only live channel**: ListenTogether, a WebSocket with hand-written protobuf to `wss://metroserverx.meowery.eu/ws` (`Trop/ListenTogether/ListenTogether.swift:25`). It is Metrolist's public server, which we don't control. The desktop could join a room to follow or drive playback, but it depends on that server.
+- **Not shared**: downloads, AutoMix analysis. The iOS app has no iCloud, no export and no local network server.
+- **Shared through Woof Cloud**: the settings listed as `KEYS` in `crates/trop/src/settings/settings_sync.rs`, encrypted with a sync code entered on each device. With the same code, each Google account's plays too, which Recap and badges are worked out from.
+- **Live, through Woof Cloud**: devices with the same code show, control and move what another one plays, through an encrypted relay. The last music played is saved encrypted too (`woofmusic.session`), so another device can go on with it later.
+- **Live, between people**: ListenTogether, a WebSocket with hand-written protobuf to `wss://metroserverx.meowery.eu/ws` (`Trop/ListenTogether/ListenTogether.swift:25`). It is Metrolist's public server, which we don't control. The desktop could join a room to follow or drive playback, but it depends on that server.
 
 ### Data options for the desktop
 
@@ -55,7 +57,7 @@ No desktop OS lets an app read the pixels **behind** its window (other windows, 
 
 So "real" glass on desktop has two layers:
 
-1. **Window background**: system blur (Mica / Wayland blur) with a fallback to a blurred, darkened album cover when the system has none.
+1. **Window background**: system blur (Mica / Wayland blur) with a fallback to a blurred, darkened album cover when the system has none. The app uses only the system blur. Without it, the window is see-through but not blurred.
 2. **Controls**: our own refraction shader running on the app's content. This is the part that looks like iOS, and it works the same on every OS because the app draws it itself.
 
 ### Which renderers can run a shader on the content behind a control

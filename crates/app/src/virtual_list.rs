@@ -57,8 +57,7 @@ pub fn view<'a, Message: 'a>(
             .padding(padding),
     )
     .id(id)
-    .direction(theme::scrollbar())
-    .style(theme::scroll_style)
+    .direction(theme::no_scrollbar())
     .on_scroll(on_scroll)
     .width(Length::Fill)
     .height(Length::Fill)

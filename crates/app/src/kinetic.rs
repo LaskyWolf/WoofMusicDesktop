@@ -3,6 +3,7 @@
 //! stops dead. This wrapper keeps a flick gliding: after the lift it replays
 //! shrinking scroll events, so whatever scroll area is under the pointer moves.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,15 @@ pub fn kinetic<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Ele
     Element::new(Kinetic {
         content: content.into(),
     })
+}
+
+thread_local! {
+    static GLIDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the scroll being handled comes from a glide, not from fingers.
+pub fn gliding() -> bool {
+    GLIDING.get()
 }
 
 struct Kinetic<'a, Message> {
@@ -74,10 +84,14 @@ impl State {
         self.last_frame = Some(now);
     }
 
-    /// This frame's share of the glide.
+    /// This frame's share of the glide. iced handles a frame again when it
+    /// sent a message; the glide already moved then.
     fn step(&mut self, now: Instant) -> Option<Vector> {
         let velocity = self.velocity?;
         let last = self.last_frame.replace(now)?;
+        if now <= last {
+            return None;
+        }
         let seconds = now.saturating_duration_since(last).as_secs_f32();
         let slowed = velocity * DECAY.powf(seconds * 1000.0);
         self.velocity = (slowed.x.hypot(slowed.y) >= MIN_SPEED).then_some(slowed);
@@ -162,6 +176,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Kinetic<'_, Messa
                             y: delta.y,
                         },
                     });
+                    GLIDING.set(true);
                     self.content.as_widget_mut().update(
                         &mut tree.children[0],
                         &glide,
@@ -172,6 +187,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Kinetic<'_, Messa
                         &mut glide_shell,
                         viewport,
                     );
+                    GLIDING.set(false);
                 }
             }
             _ => {}
@@ -265,6 +281,7 @@ mod tests {
         assert!((state.velocity.unwrap().y + 2000.0).abs() < 1.0);
         let first = state.step(ms(61)).unwrap();
         assert!(first.y < 0.0);
+        assert_eq!(state.step(ms(61)), None, "a frame moves it once");
         let mut frame = 61;
         while state.velocity.is_some() {
             frame += 16;

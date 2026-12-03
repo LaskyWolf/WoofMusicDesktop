@@ -2,21 +2,23 @@
 //!
 //! Every 5 s of listening is banked into the song's total play time (My Top
 //! 100 sorts by it), so skipped songs still count. Past 30 s the play also
-//! becomes a history event and a monthly play count.
+//! becomes a history event and a monthly play count. The event's time keeps
+//! growing until the song stops.
 //!
 //! Swift is an actor with its own 5 s timer. Here the caller passes the time
 //! in and saves what each call returns with [`save`], off the UI thread. The
 //! caller also owns the play's `YouTubeHistoryReport`, started on a
 //! `PlayRecord::Playback` and fed [`PlaybackStateService::elapsed`].
 
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use swiftytube::networking::artwork_urls::ArtworkURLs;
 
 use crate::database::database_service::{ConflictResolution, DatabaseService};
-use crate::database::entities::event::Event;
 use crate::database::entities::song_entity::SongEntity;
 use crate::networking::models::yt_item::SongItem;
+use crate::services::download_covers::LocalSong;
 
 /// A play counts as listened, for history, from this long.
 pub const HISTORY_THRESHOLD: Duration = Duration::from_secs(30);
@@ -25,13 +27,26 @@ const BANK_STEP_MS: i64 = 5_000;
 /// The remainder banked at stop, down to this many milliseconds.
 const MIN_REMAINDER_MS: i64 = 1_000;
 
+/// The play's row in the history, once [`save`] has written it. Records are
+/// saved off the UI thread, so the play's later ones find its row here.
+pub type EventId = Arc<OnceLock<i64>>;
+
 /// A write the caller saves with [`save`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlayRecord {
-    /// Adds to the song's total play time.
-    PlayTime { video_id: String, ms: i64 },
-    /// A listened play: a history event and the month's play count.
-    Playback { video_id: String, ms: i64 },
+    /// Adds to the song's total play time, and to its play once that is saved.
+    PlayTime {
+        video_id: String,
+        event: EventId,
+        ms: i64,
+    },
+    /// A listened play, with all its time so far: a history event and the
+    /// month's play count.
+    Playback {
+        video_id: String,
+        event: EventId,
+        ms: i64,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -43,6 +58,7 @@ pub struct PlaybackStateService {
     resumed_at: Option<Instant>,
     banked_ms: i64,
     recorded: bool,
+    event: EventId,
 }
 
 impl PlaybackStateService {
@@ -82,17 +98,22 @@ impl PlaybackStateService {
         let elapsed = self.elapsed(now);
         let elapsed_ms = elapsed.as_millis() as i64;
         let mut records = Vec::new();
-        if elapsed_ms - self.banked_ms >= BANK_STEP_MS {
+        // The play is saved with all its time so far, and only later chunks are added to it.
+        let counts_now = elapsed >= HISTORY_THRESHOLD && !self.recorded;
+        let unbanked = elapsed_ms - self.banked_ms;
+        if unbanked >= BANK_STEP_MS || (counts_now && unbanked > 0) {
             records.push(PlayRecord::PlayTime {
                 video_id: video_id.clone(),
+                event: self.event.clone(),
                 ms: elapsed_ms - self.banked_ms,
             });
             self.banked_ms = elapsed_ms;
         }
-        if elapsed >= HISTORY_THRESHOLD && !self.recorded {
+        if counts_now {
             self.recorded = true;
             records.push(PlayRecord::Playback {
                 video_id,
+                event: self.event.clone(),
                 ms: elapsed_ms,
             });
         }
@@ -111,12 +132,14 @@ impl PlaybackStateService {
         if elapsed_ms - self.banked_ms >= MIN_REMAINDER_MS {
             records.push(PlayRecord::PlayTime {
                 video_id: video_id.clone(),
+                event: self.event.clone(),
                 ms: elapsed_ms - self.banked_ms,
             });
         }
         if elapsed >= HISTORY_THRESHOLD && !self.recorded {
             records.push(PlayRecord::Playback {
                 video_id,
+                event: self.event.clone(),
                 ms: elapsed_ms,
             });
         }
@@ -141,16 +164,15 @@ pub fn save(
         let song = song.filter(|song| song.video_id == *video_id);
         ensure_song(db, video_id, song)?;
         match record {
-            PlayRecord::PlayTime { ms, .. } => db.increment_total_play_time(video_id, *ms)?,
-            PlayRecord::Playback { ms, .. } => {
-                let now = SystemTime::now();
-                db.insert(&Event {
-                    id: None,
-                    song_id: video_id.clone(),
-                    timestamp: now,
-                    play_time: *ms,
-                })?;
-                let (year, month) = year_month(now);
+            PlayRecord::PlayTime { event, ms, .. } => {
+                db.add_play_time(video_id, event.get().copied(), *ms)?;
+            }
+            PlayRecord::Playback { event, ms, .. } => {
+                if let Some(id) = db.add_event(video_id, *ms)? {
+                    // Already set only when the same record is saved twice.
+                    let _ = event.set(id);
+                }
+                let (year, month) = year_month(SystemTime::now());
                 db.increment_play_count(video_id, year, month)?;
             }
         }
@@ -171,10 +193,9 @@ fn ensure_song(
         artist_name: song.and_then(|song| song.artists.first().map(|artist| artist.name.clone())),
         album_name: song.and_then(|song| song.album.clone()),
         duration: song.map_or(0, |song| song.duration),
-        thumbnail_url: Some(
-            song.and_then(|song| song.thumbnail_url.clone())
-                .unwrap_or_else(|| ArtworkURLs::fallback(video_id)),
-        ),
+        thumbnail_url: song
+            .and_then(|song| song.thumbnail_url.clone())
+            .or_else(|| (!LocalSong::is_local(video_id)).then(|| ArtworkURLs::fallback(video_id))),
         liked: false,
         total_play_time: 0,
         in_library: None,
@@ -191,12 +212,10 @@ fn ensure_song(
         .map(|_| ())
 }
 
-/// The UTC year and month of `date`.
-// ponytail: UTC; Swift uses the local calendar, so a play near midnight on a
-// month's last day can count for the next month.
-fn year_month(date: SystemTime) -> (i64, i64) {
-    let text = crate::database::date_text(date);
-    let year = text[..4].parse().unwrap_or(1970);
-    let month = text[5..7].parse().unwrap_or(1);
-    (year, month)
+/// The year and month of `date` here.
+pub(crate) fn year_month(date: SystemTime) -> (i64, i64) {
+    let date = jiff::Timestamp::try_from(date)
+        .unwrap_or_default()
+        .to_zoned(jiff::tz::TimeZone::system());
+    (date.year().into(), date.month().into())
 }

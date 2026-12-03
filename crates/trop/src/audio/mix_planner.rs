@@ -87,13 +87,38 @@ pub fn smart(
     {
         speed = out_bpm / in_bpm;
     }
+    // Both singing over each other: the incoming song is held down until
+    // the outgoing line ends, as in an AutoMix.
+    let in_start = in_start.max(0.0);
+    let duck_until = match (tail, head) {
+        (Some(tail), Some(head)) => tail
+            .last_vocal_end((fade_start - tail_start)..(fade_start - tail_start + fade_length))
+            .filter(|_| head.has_vocals(in_start..(in_start + fade_length * speed)))
+            .map(|end| ((end + tail_start - fade_start) / fade_length).min(0.85)),
+        _ => None,
+    };
     Mix {
         fade_start,
         fade_length,
-        in_start: in_start.max(0.0),
+        in_start,
         speed,
+        duck_until,
         ..Default::default()
     }
+}
+
+/// `in_bpm`, halved or doubled when that is closer to `out_bpm`: a beat
+/// tracker often hears a song at half or double its tempo, and a 70 BPM song
+/// mixes into a 140 BPM one beat for every other beat.
+pub fn matching_bpm(out_bpm: f64, in_bpm: f64) -> f64 {
+    [in_bpm, in_bpm * 2.0, in_bpm / 2.0]
+        .into_iter()
+        .min_by(|a, b| {
+            (out_bpm / a - 1.0)
+                .abs()
+                .total_cmp(&(out_bpm / b - 1.0).abs())
+        })
+        .unwrap_or(in_bpm)
 }
 
 /// AutoMix: a beat-matched transition of 8 to 32 beats that starts on an
@@ -111,7 +136,7 @@ pub fn auto_mix(
     head: Option<&TrackAnalysis>,
 ) -> Option<Mix> {
     let (tail, head) = (tail?, head?);
-    let (out_bpm, in_bpm) = (tail.bpm?, head.bpm?);
+    let (out_bpm, in_bpm) = (tail.bpm?, matching_bpm(tail.bpm?, head.bpm?));
     let speed = out_bpm / in_bpm;
     if (speed - 1.0).abs() > MAX_TEMPO_MATCH {
         return None;
@@ -229,6 +254,16 @@ pub enum Style {
     Wash,
     /// The outgoing song repeats a bar near its end instead of playing on.
     Loop,
+    /// The three bands change hands one after another, as on a DJ mixer:
+    /// the incoming highs first, then its mids, the bass last on the
+    /// halfway bar while the outgoing song closes down to its bass.
+    Swap,
+    /// The outgoing song builds up (its low end thins, a reverb swells),
+    /// then drops out and the incoming song lands at full on the halfway bar.
+    Riser,
+    /// The outgoing song slows to a stop like a switched-off turntable, and
+    /// the incoming song starts on the halfway bar.
+    TapeStop,
 }
 
 impl Style {
@@ -240,6 +275,9 @@ impl Style {
             Style::Echo => "echo",
             Style::Wash => "wash",
             Style::Loop => "loop",
+            Style::Swap => "swap",
+            Style::Riser => "riser",
+            Style::TapeStop => "tape stop",
         }
     }
 }
@@ -318,10 +356,16 @@ pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety
         return Style::Blend;
     };
     let can_wash = room >= WASH_TAIL;
-    if (mix.speed - 1.0).abs() > WASH_TEMPO_CHANGE && can_wash {
-        return Style::Wash;
+    let pick = variety.unsigned_abs() as usize;
+    // A big tempo change is heard on overlapping songs: these hide it.
+    if (mix.speed - 1.0).abs() > WASH_TEMPO_CHANGE {
+        return if can_wash && pick.is_multiple_of(2) {
+            Style::Wash
+        } else {
+            Style::TapeStop
+        };
     }
-    let mut fits = vec![Style::Sweep];
+    let mut fits = vec![Style::Sweep, Style::Swap, Style::TapeStop];
     if loop_bar(mix).is_some() {
         fits.push(Style::Loop);
     }
@@ -332,15 +376,15 @@ pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety
         fits.push(Style::Echo);
     }
     if can_wash {
-        fits.push(Style::Wash);
+        fits.extend([Style::Wash, Style::Riser]);
     }
 
     let preferred: &[Style] = if mix.keys_compatible == Some(false) {
-        &[Style::Wash, Style::Echo]
+        &[Style::Wash, Style::Echo, Style::TapeStop]
     } else if cues.out_falling {
         &[Style::Echo, Style::Wash]
     } else if cues.out_high && cues.in_rising {
-        &[Style::Sweep]
+        &[Style::Sweep, Style::Riser]
     } else if cues.long_outro {
         &[Style::Loop]
     } else {
@@ -351,8 +395,31 @@ pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety
         .copied()
         .filter(|s| fits.contains(s))
         .collect();
-    let choice = if styles.is_empty() { fits } else { styles };
-    choice[variety.unsigned_abs() as usize % choice.len()]
+    // Every other mix follows the music; the rest rotate through every
+    // style that fits, so none goes unheard.
+    let choice = if styles.is_empty() || pick % 2 == 1 {
+        fits
+    } else {
+        styles
+    };
+    choice[pick / 2 % choice.len()]
+}
+
+/// The style of an AutoMix that couldn't match the beats: one that hides
+/// two tempos (no long overlap) or rides over them. `echo` when the
+/// outgoing song's echo was built for its beat.
+pub fn timed_style(echo: bool, variety: i64) -> Style {
+    let mut fits = vec![
+        Style::Sweep,
+        Style::Swap,
+        Style::TapeStop,
+        Style::Wash,
+        Style::Riser,
+    ];
+    if echo {
+        fits.push(Style::Echo);
+    }
+    fits[variety.unsigned_abs() as usize % fits.len()]
 }
 
 /// Seconds the echo rings after the outgoing song is cut.

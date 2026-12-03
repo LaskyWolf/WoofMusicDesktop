@@ -108,6 +108,7 @@ fn migrations_create_every_table_and_column_on_an_empty_database() {
         "downloaded_track",
         "speed_dial",
         "album_song",
+        "deleted_play",
     ];
     assert_eq!(tables, expected.iter().map(|t| t.to_string()).collect());
 
@@ -342,7 +343,7 @@ fn history_play_counts_and_liked_songs_round_trip() {
     assert_eq!((first, second), (1, 2));
     db.increment_play_count("v1", 2026, 11).unwrap();
     db.increment_play_count("v1", 2026, 11).unwrap();
-    db.increment_total_play_time("v1", 5000).unwrap();
+    db.add_play_time("v1", None, 5000).unwrap();
 
     let history = db.fetch_history(None).unwrap();
     assert_eq!(

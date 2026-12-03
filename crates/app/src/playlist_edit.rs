@@ -1,17 +1,19 @@
 //! Playlist editing (Swift `PlaylistActionsMenu`, `PlaylistEditSheet`,
 //! `AddSongToPlaylistView`, `PlaylistPeopleChip`, `NewPlaylistSheet`): the
 //! actions under the playlist header, the song rows' edit controls and the
-//! New Playlist popup. `trop::services::playlist_*` does the work.
+//! New Playlist form (its card is in `popover`). `trop::services::playlist_*`
+//! does the work.
 //!
 //! Desktop differences: actions are pills instead of a "⋯" menu, rename and
-//! delete confirm inline instead of in sheets and alerts, a picked cover is
-//! center-cropped (no crop sheet), and every playlist is synced (no local
-//! playlists, so no sync switch).
+//! delete confirm inline instead of in sheets and alerts, and every playlist
+//! is synced (no local playlists, so no sync switch). YouTube Music has no
+//! known way to remove a cover: only one just picked can be.
 
 use std::sync::{Arc, LazyLock};
 
 use iced::font::Weight;
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::image::Handle;
+use iced::widget::{Space, button, column, container, mouse_area, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::database::entities::song_entity::SongEntity;
 use trop::detail::detail_models::PlaylistDetailInfo;
@@ -20,7 +22,11 @@ use trop::services::playlist_collaborators::{PlaylistCollaborator, PlaylistColla
 use trop::services::playlist_cover_uploader::PlaylistCoverUploader;
 use trop::services::playlist_removal::PlaylistRemoval;
 use trop::services::playlist_song_edits::PlaylistSongEdits;
+use trop::utilities::connectivity::Connectivity;
 
+use crate::cover_crop::{self, Crop};
+use crate::now_playing::{self, QueueDrag};
+use crate::popover::Popover;
 use crate::services::Services;
 use crate::ui::{self, Covers};
 use crate::{App, Detail, Message, Route, theme};
@@ -30,14 +36,37 @@ const RENAME_INPUT: &str = "rename-playlist";
 const FILTER_INPUT: &str = "add-songs-filter";
 /// Songs the Add songs panel lists at once.
 const ADD_LIMIT: usize = 30;
+/// Between two rows while they can be moved.
+const ROW_GAP: f32 = 2.0;
 
 #[derive(Default)]
 pub struct State {
-    /// The New Playlist popup's name; `None` while closed.
-    pub(crate) new_name: Option<String>,
-    creating: bool,
-    create_error: Option<String>,
+    new: New,
+    /// The photo being cropped for a cover.
+    pub(crate) crop: Option<Crop>,
     page: Page,
+}
+
+/// The New Playlist form.
+#[derive(Default)]
+struct New {
+    name: String,
+    /// What joins it once it's made.
+    songs: Vec<String>,
+    /// The cover to upload, and as shown.
+    cover: Option<(Vec<u8>, Handle)>,
+    creating: bool,
+    error: Option<String>,
+    /// Its id once it exists: after a failed upload only the cover is sent again.
+    made: Option<String>,
+}
+
+/// A playlist just made, whether its songs joined and whether its cover did.
+#[derive(Debug, Clone)]
+pub struct Made {
+    id: String,
+    songs: Result<(), String>,
+    cover: Result<(), String>,
 }
 
 /// What the playlist page `id` has open. Opening another playlist starts fresh.
@@ -55,8 +84,14 @@ pub struct Page {
     /// `Some` while the people list is open; empty until it loads.
     people: Option<Vec<PlaylistCollaborator>>,
     people_loaded: bool,
+    /// A row dragged by its grip. It stays where it was dropped until the
+    /// playlist has loaded again.
+    drag: Option<QueueDrag>,
     /// A request is running; edits wait so the row ids stay current.
     busy: bool,
+    /// YouTube's order was made the page's after a move: see
+    /// `PlaylistSongEdits::keep_order`. Once per open page.
+    order_kept: bool,
     error: Option<String>,
 }
 
@@ -66,6 +101,11 @@ impl State {
     /// The rows of playlist `id` show their edit buttons.
     pub fn editing(&self, id: &str) -> bool {
         self.page(id).editing || dev_editable()
+    }
+
+    /// A row is held, not yet dropped.
+    pub fn dragging(&self) -> bool {
+        self.page.drag.is_some() && !self.page.busy
     }
 
     fn page(&self, id: &str) -> &Page {
@@ -110,10 +150,13 @@ impl State {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    NewPlaylist,
+    /// Opens the form for a playlist with these songs.
+    NewPlaylist(Vec<String>),
     NewName(String),
     Create,
-    Created(Result<String, String>),
+    Created(Result<Made, String>),
+    PickNewCover,
+    RemoveNewCover,
     Rename,
     Name(String),
     SaveName,
@@ -121,15 +164,25 @@ pub enum Msg {
     ConfirmDelete,
     Deleted(String, Result<(), String>),
     EditSongs,
-    Move(usize, bool),
+    /// Moves the row at the first place to the second.
+    Move(usize, usize),
+    /// The grip of this row was pressed.
+    Grab(usize),
+    /// The pointer moved to this height in the rows during a drag.
+    Drag(f32),
+    Drop,
     Remove(usize),
     AddSongs,
     Filter(String),
     LibrarySongs(Vec<SongItem>),
     Add(String),
     PickCover,
-    /// The file dialog closed: the playlist it was opened for, and the image.
-    CoverPicked(String, Option<Vec<u8>>),
+    /// The file dialog closed: the playlist it was opened for, `None` for the
+    /// new one, and the photo.
+    CoverPicked(Option<String>, Picked),
+    Crop(cover_crop::Msg),
+    /// The crop, as a JPEG.
+    Cropped(Option<String>, Option<Vec<u8>>),
     People,
     PeopleLoaded(String, Vec<PlaylistCollaborator>),
     /// A change reached YouTube Music, or failed: the page reloads.
@@ -139,11 +192,31 @@ pub enum Msg {
     Cancel,
 }
 
+/// What came out of the file dialog.
+#[derive(Debug, Clone)]
+pub enum Picked {
+    Nothing,
+    Unreadable,
+    Photo(Arc<::image::DynamicImage>),
+}
+
+/// What's said about a photo that can't be used.
+const UNREADABLE: &str = "This image can't be used. Try a different one.";
+
 fn msg(message: Msg) -> Message {
     Message::PlaylistEdit(message)
 }
 
 impl App {
+    /// Whether the playlist is the account's own.
+    pub(crate) fn owns(&self, info: &PlaylistDetailInfo) -> bool {
+        let account = match &self.session {
+            crate::Session::SignedIn(Some(Ok(account))) => Some(account.name.as_str()),
+            _ => None,
+        };
+        is_owner(info, account)
+    }
+
     /// The playlist on screen, with its id.
     fn shown_playlist(&self) -> Option<(String, &PlaylistDetailInfo)> {
         let Route::Playlist(id) = self.route() else {
@@ -162,57 +235,106 @@ impl App {
         let services = self.services.clone();
         let edit = &mut self.playlist_edit;
         match message {
-            Msg::NewPlaylist => {
-                edit.new_name = Some(String::new());
-                edit.create_error = None;
-                return iced::widget::operation::focus(NEW_PLAYLIST_INPUT);
+            Msg::NewPlaylist(songs) => {
+                if !edit.new.creating {
+                    edit.new = New {
+                        songs,
+                        ..New::default()
+                    };
+                }
+                return self.show_popover(Some(Popover::NewPlaylist));
             }
-            Msg::NewName(name) => edit.new_name = Some(name),
+            Msg::NewName(name) => edit.new.name = name,
+            Msg::PickNewCover => return pick_cover(None),
+            Msg::RemoveNewCover => edit.new.cover = None,
             Msg::Create => {
-                let name = edit
-                    .new_name
-                    .as_deref()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                if name.is_empty() || edit.creating {
+                let new = &mut edit.new;
+                let name = new.name.trim().to_owned();
+                if name.is_empty() || new.creating {
                     return Task::none();
                 }
-                edit.creating = true;
-                edit.create_error = None;
-                return Task::perform(
-                    async move {
-                        services
-                            .sync
-                            .mutations
-                            .create_playlist(&name, None)
-                            .await
-                            .map_err(|error| error.to_string())
-                    },
-                    |result| msg(Msg::Created(result)),
-                );
+                new.creating = true;
+                new.error = None;
+                let (songs, made) = (new.songs.clone(), new.made.clone());
+                let cover = new.cover.as_ref().map(|(jpeg, _)| jpeg.clone());
+                let create = async move {
+                    let (id, songs) = match made {
+                        Some(id) => (id, Ok(())),
+                        None => services.clone().create_playlist_with(name, songs).await?,
+                    };
+                    let cover = match cover {
+                        Some(jpeg) => set_cover(&services, jpeg, &id).await,
+                        None => Ok(()),
+                    };
+                    Ok(Made { id, songs, cover })
+                };
+                return Task::perform(create, |result| msg(Msg::Created(result)));
             }
             Msg::Created(result) => {
-                edit.creating = false;
-                match result {
-                    Ok(_) => {
-                        edit.new_name = None;
-                        return Task::perform(services.load_library(), Message::LibraryLoaded);
+                edit.new.creating = false;
+                let made = match result {
+                    Ok(made) => made,
+                    Err(error) if self.popovers.open == Some(Popover::NewPlaylist) => {
+                        edit.new.error = Some(error);
+                        return Task::none();
                     }
-                    Err(error) => edit.create_error = Some(error),
-                }
+                    Err(error) => return self.notify(&error),
+                };
+                let done = match &made.cover {
+                    Ok(()) => self.show_popover(None),
+                    Err(error) => {
+                        edit.new.error = Some(error.clone());
+                        edit.new.made = Some(made.id);
+                        Task::none()
+                    }
+                };
+                let notice = match (made.songs, made.cover) {
+                    (Err(error), _) => {
+                        log::warn!("Could not fill the new playlist: {error}");
+                        self.notify("Playlist created, but some songs weren't added.")
+                    }
+                    (_, Err(error)) => {
+                        log::warn!("Could not set the new playlist's cover: {error}");
+                        self.notify("Playlist created, but its cover wasn't added.")
+                    }
+                    _ => self.notify("Playlist created"),
+                };
+                return Task::batch([self.reload_library(), notice, done]);
             }
             Msg::Cancel => {
-                edit.new_name = None;
-                edit.create_error = None;
                 let page = &mut edit.page;
                 page.rename = None;
                 page.confirm_delete = false;
                 page.error = None;
             }
-            Msg::CoverPicked(_, None) => {}
+            Msg::CoverPicked(_, Picked::Nothing) => {}
+            Msg::CoverPicked(playlist, Picked::Photo(photo)) => {
+                edit.crop = Some(Crop::new(playlist, Arc::unwrap_or_clone(photo)));
+            }
+            Msg::Crop(cover_crop::Msg::Cancel) => edit.crop = None,
+            Msg::Crop(cover_crop::Msg::Done) => {
+                let Some(mut crop) = edit.crop.take() else {
+                    return Task::none();
+                };
+                let playlist = crop.playlist.take();
+                return Task::perform(
+                    tokio::task::spawn_blocking(move || crop.jpeg()),
+                    move |jpeg| msg(Msg::Cropped(playlist.clone(), jpeg.ok().flatten())),
+                );
+            }
+            Msg::Crop(message) => {
+                if let Some(crop) = &mut edit.crop {
+                    crop.update(message);
+                }
+            }
+            Msg::CoverPicked(_, Picked::Unreadable) | Msg::Cropped(_, None) => {
+                return self.notify(UNREADABLE);
+            }
+            Msg::Cropped(None, Some(jpeg)) => {
+                edit.new.cover = Some((jpeg.clone(), Handle::from_bytes(jpeg)));
+            }
             // For the playlist the dialog was opened on, not the one on screen now.
-            Msg::CoverPicked(id, Some(bytes)) => {
+            Msg::Cropped(Some(id), Some(jpeg)) => {
                 let page = edit.page_mut(&id);
                 if page.busy {
                     return Task::none();
@@ -221,19 +343,7 @@ impl App {
                 page.error = None;
                 return Task::perform(
                     async move {
-                        let jpeg = tokio::task::spawn_blocking(move || square_jpeg(&bytes))
-                            .await
-                            .ok()
-                            .flatten();
-                        let result = match jpeg {
-                            Some(jpeg) => {
-                                PlaylistCoverUploader::set_cover(&services.sync, jpeg, &id)
-                                    .await
-                                    .map(drop)
-                                    .map_err(|error| error.to_string())
-                            }
-                            None => Err("This image can't be used. Try a different one.".into()),
-                        };
+                        let result = set_cover(&services, jpeg, &id).await;
                         (id, result)
                     },
                     |(id, result)| msg(Msg::Done(id, result)),
@@ -248,15 +358,17 @@ impl App {
                 match result {
                     Ok(()) => {
                         self.details.remove(&format!("playlist:{id}"));
-                        if *self.route() == Route::Playlist(id) {
-                            return Task::done(Message::Back);
-                        }
+                        let back = if *self.route() == Route::Playlist(id) {
+                            Task::done(Message::Back)
+                        } else {
+                            Task::none()
+                        };
+                        return Task::batch([self.reload_library(), back]);
                     }
-                    Err(error) => {
-                        if let Some(page) = edit.reply_page(&id) {
-                            page.error = Some(error);
-                        }
-                    }
+                    Err(error) => match edit.reply_page(&id) {
+                        Some(page) => page.error = Some(error),
+                        None => return self.notify(&error),
+                    },
                 }
             }
             Msg::PeopleLoaded(id, people) => {
@@ -272,6 +384,8 @@ impl App {
             Msg::Done(id, result) => {
                 if let (Err(error), Some(page)) = (result, edit.reply_page(&id)) {
                     page.error = Some(error);
+                    // The order may not have been checked: the next move does it.
+                    page.order_kept = false;
                 }
                 // Reloaded even after a failure: part of a change may have landed.
                 let route = Route::Playlist(id.clone());
@@ -282,8 +396,10 @@ impl App {
             Msg::Reloaded(id, result) => {
                 if let Some(page) = edit.reply_page(&id) {
                     page.busy = false;
+                    page.drag = None;
                 }
-                return self.update(Message::DetailLoaded(format!("playlist:{id}"), result));
+                let key = format!("playlist:{id}");
+                return self.update(Message::DetailLoaded(self.sessions, key, result));
             }
             Msg::LibrarySongs(songs) => {
                 let urls: Vec<_> = songs
@@ -310,10 +426,21 @@ impl App {
             Some((song, info.set_video_ids.get(index).cloned().flatten()))
         };
         let row = match message {
-            Msg::Move(index, _) | Msg::Remove(index) => row(index),
+            Msg::Remove(index) => row(index),
             _ => None,
         };
-        let set_ids = info.set_video_ids.clone();
+        let rows = |info: &PlaylistDetailInfo| -> Vec<(String, Option<String>)> {
+            let set_ids = info
+                .set_video_ids
+                .iter()
+                .cloned()
+                .chain(std::iter::repeat(None));
+            let ids = info.songs.iter().map(|song| song.video_id.clone());
+            ids.zip(set_ids).collect()
+        };
+        let rows = matches!(message, Msg::Move(..) | Msg::Drop).then(|| rows(info));
+        let owned = self.owns(info);
+        let len = info.songs.len();
         let services = self.services.clone();
         let page = self.playlist_edit.page_mut(&id);
         let done = {
@@ -354,29 +481,55 @@ impl App {
                 page.confirm_delete = false;
                 page.busy = true;
                 page.error = None;
-                let owned = info_owned(&self.details, &id);
-                return Task::perform(
-                    async move {
-                        let result = PlaylistRemoval::remove(&services.sync, &id, owned)
-                            .await
-                            .map_err(|error| error.to_string());
-                        (id, result)
-                    },
-                    |(id, result)| msg(Msg::Deleted(id, result)),
-                );
+                return remove(services, id, owned);
             }
-            Msg::EditSongs => page.editing = !page.editing,
-            Msg::Move(index, up) => {
+            Msg::EditSongs => {
+                page.editing = !page.editing;
+                page.drag = page.drag.filter(|_| page.busy);
+            }
+            Msg::Grab(index) => {
+                if !page.busy {
+                    page.drag = Some(QueueDrag {
+                        from: index,
+                        to: index,
+                    });
+                }
+            }
+            Msg::Drag(y) => {
+                if let Some(drag) = page.drag.as_mut().filter(|_| !page.busy) {
+                    let row = (y / (ui::TRACK_ROW + ROW_GAP)).max(0.0) as usize;
+                    drag.to = row.min(len.saturating_sub(1));
+                }
+            }
+            Msg::Drop | Msg::Move(..) => {
                 if page.busy {
+                    return Task::none();
+                }
+                if let Msg::Move(from, to) = message {
+                    page.drag = Some(QueueDrag { from, to });
+                }
+                let Some((QueueDrag { from, to }, rows)) = page.drag.zip(rows) else {
+                    return Task::none();
+                };
+                if from == to {
+                    page.drag = None;
                     return Task::none();
                 }
                 page.busy = true;
                 page.error = None;
+                let keep_order = !std::mem::replace(&mut page.order_kept, true);
                 return Task::perform(
                     async move {
-                        PlaylistSongEdits::move_song(&services.sync, &id, &set_ids, index, up)
-                            .await
-                            .map_err(|error| error.to_string())
+                        PlaylistSongEdits::move_song(
+                            &services.sync,
+                            &id,
+                            rows,
+                            from,
+                            to,
+                            keep_order,
+                        )
+                        .await
+                        .map_err(|error| error.to_string())
                     },
                     done,
                 );
@@ -434,9 +587,7 @@ impl App {
                 if page.busy {
                     return Task::none();
                 }
-                return Task::perform(pick_image(), move |bytes| {
-                    msg(Msg::CoverPicked(id.clone(), bytes))
-                });
+                return pick_cover(Some(id));
             }
             Msg::People => {
                 if page.people.take().is_some() {
@@ -462,14 +613,24 @@ impl App {
     }
 }
 
-fn info_owned(
-    details: &std::collections::HashMap<String, crate::Load<Arc<Detail>>>,
-    id: &str,
-) -> bool {
-    matches!(
-        details.get(&format!("playlist:{id}")),
-        Some(crate::Load::Loaded(detail)) if matches!(detail.as_ref(), Detail::Playlist { info, .. } if info.is_editable)
+/// Deletes the playlist if it's yours, or takes it out of the library.
+pub fn remove(services: Arc<Services>, id: String, owned: bool) -> Task<Message> {
+    Task::perform(
+        async move {
+            let result = PlaylistRemoval::remove(&services.sync, &id, owned)
+                .await
+                .map_err(|error| error.to_string());
+            (id, result)
+        },
+        |(id, result)| msg(Msg::Deleted(id, result)),
     )
+}
+
+/// Swift `ownsPlaylist`: collaborators can change a shared playlist's songs.
+/// The rest is its author's.
+fn is_owner(info: &PlaylistDetailInfo, account: Option<&str>) -> bool {
+    info.is_editable
+        && (!info.is_collaborative || account.is_some() && info.author_name.as_deref() == account)
 }
 
 /// Dev aid: WOOF_EDITABLE=1 shows every playlist as yours with its rows in
@@ -496,168 +657,211 @@ async fn library_songs(services: Arc<Services>) -> Vec<SongItem> {
     .unwrap_or_default()
 }
 
-/// The system file picker, for a cover image.
-async fn pick_image() -> Option<Vec<u8>> {
-    let file = rfd::AsyncFileDialog::new()
-        .set_title("Choose a playlist cover")
-        .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
-        .pick_file()
-        .await?;
-    Some(file.read().await)
+/// The system file picker, for the cover of `playlist` or of the new one.
+fn pick_cover(playlist: Option<String>) -> Task<Message> {
+    let pick = async {
+        let file = rfd::AsyncFileDialog::new()
+            .set_title("Choose a playlist cover")
+            .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
+            .pick_file()
+            .await;
+        let Some(file) = file else {
+            return Picked::Nothing;
+        };
+        let bytes = file.read().await;
+        let photo = tokio::task::spawn_blocking(move || cover_crop::decode(&bytes)).await;
+        match photo.ok().flatten() {
+            Some(photo) => Picked::Photo(Arc::new(photo)),
+            None => Picked::Unreadable,
+        }
+    };
+    Task::perform(pick, move |picked| {
+        msg(Msg::CoverPicked(playlist.clone(), picked))
+    })
 }
 
-/// Swift `PlaylistCoverUploader.squareJPEG`: center-cropped square JPEG, at
-/// most `COVER_SIDE` pixels wide.
-fn square_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
-    let image = image::load_from_memory(bytes).ok()?;
-    let side = image.width().min(image.height());
-    if side == 0 {
-        return None;
-    }
-    let out = side.min(PlaylistCoverUploader::COVER_SIDE);
-    let square = image
-        .crop_imm(
-            (image.width() - side) / 2,
-            (image.height() - side) / 2,
-            side,
-            side,
-        )
-        .resize_exact(out, out, image::imageops::FilterType::Lanczos3)
-        .to_rgb8();
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
-        .encode_image(&square)
-        .ok()?;
-    Some(jpeg)
+async fn set_cover(services: &Services, jpeg: Vec<u8>, id: &str) -> Result<(), String> {
+    PlaylistCoverUploader::set_cover(&services.sync, jpeg, id)
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 // MARK: - Views
 
-/// The New Playlist popup, opened by the sidebar's + chip. A click outside
-/// closes it.
-pub fn new_playlist(state: &State) -> Option<Element<'_, Message>> {
-    let name = state.new_name.as_ref()?;
-    let ready = !name.trim().is_empty() && !state.creating;
+/// The New Playlist form: its cover, its name and what can be done.
+pub fn new_playlist(state: &State) -> Element<'_, Message> {
+    /// The cover's side.
+    const COVER: f32 = 112.0;
+    let new = &state.new;
+    let ready = !new.name.trim().is_empty() && !new.creating;
+    let idle = |message| (!new.creating).then(|| msg(message));
+    let art: Element<'_, Message> = match &new.cover {
+        Some((_, shown)) => iced::widget::image(shown.clone())
+            .width(COVER)
+            .height(COVER)
+            .border_radius(14)
+            .into(),
+        None => container(
+            ui::icon(icons::IMAGE, 32.0).style(|_, _| iced::widget::svg::Style {
+                color: Some(theme::secondary()),
+            }),
+        )
+        .center(COVER)
+        .into(),
+    };
+    let art = button(art)
+        .padding(0)
+        .on_press_maybe(idle(Msg::PickNewCover))
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered {
+                theme::pressed()
+            } else {
+                theme::hover()
+            })),
+            border: Border::default().rounded(14),
+            ..button::Style::default()
+        });
+    let label = if new.cover.is_some() {
+        "Change Cover"
+    } else {
+        "Add Cover"
+    };
+    let name = text_input("Playlist name", &new.name)
+        .id(NEW_PLAYLIST_INPUT)
+        .on_input(|name| msg(Msg::NewName(name)))
+        .on_submit(msg(Msg::Create))
+        .size(15)
+        .padding([10, 14])
+        .style(ui::field_style);
+    let cover_buttons = row![pill(label, None, idle(Msg::PickNewCover), false)]
+        .push((new.cover.is_some()).then(|| pill("Remove", None, idle(Msg::RemoveNewCover), false)))
+        .spacing(8);
     let mut body = column![
         text("New Playlist")
             .size(18)
             .font(theme::weight(Weight::Bold)),
-        text_input("Playlist name", name)
-            .id(NEW_PLAYLIST_INPUT)
-            .on_input(|name| msg(Msg::NewName(name)))
-            .on_submit(msg(Msg::Create))
-            .size(14)
-            .padding([9, 14])
-            .style(ui::field_style),
+        row![
+            art,
+            column![name, cover_buttons].spacing(12).width(Length::Fill),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
     ]
-    .spacing(14);
-    if let Some(error) = &state.create_error {
+    .spacing(16)
+    .padding(20);
+    if !new.songs.is_empty() {
+        let count = crate::services::songs_label(new.songs.len() as i64);
+        body = body.push(
+            text(format!("Adds {count} once created."))
+                .size(13)
+                .color(theme::secondary()),
+        );
+    }
+    if let Some(error) = &new.error {
         body = body.push(error_text(error));
     }
-    body = body.push(
+    let create = match (new.creating, &new.made) {
+        (true, _) => "Creating…",
+        (false, Some(_)) => "Retry",
+        _ => "Create",
+    };
+    body.push(
         row![
-            iced::widget::Space::new().width(Length::Fill),
+            Space::new().width(Length::Fill),
             pill(
                 "Cancel",
                 None,
-                (!state.creating).then(|| msg(Msg::Cancel)),
+                (!new.creating).then_some(Message::Popover(None)),
                 false
             ),
-            ui::accent_button(
-                if state.creating {
-                    "Creating…"
-                } else {
-                    "Create"
-                },
-                None,
-                ready.then(|| msg(Msg::Create)),
-            ),
+            ui::accent_button(create, None, ready.then(|| msg(Msg::Create))),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-    );
-    let card = ui::glass_hug(6, 22.0, container(body).padding(22).width(360));
-    let outside = iced::widget::mouse_area(
-        iced::widget::Space::new()
-            .width(Length::Fill)
-            .height(Length::Fill),
     )
-    .on_press(msg(Msg::Cancel));
-    Some(
-        iced::widget::stack![
-            outside,
-            container(iced::widget::opaque(card)).center(Length::Fill)
-        ]
-        .into(),
-    )
+    .into()
 }
 
-/// The pills under the playlist header and whatever they opened.
+/// The pills under the playlist header and whatever they opened. `removal` is
+/// whether it can be deleted (`true`) or only taken out of the library.
+/// Adds the playlist's rows to its More menu: Sync on top, then Add Songs,
+/// Edit Songs, Rename, Change Cover and People, then Delete or Remove.
+pub fn menu_entries(
+    menu: &mut crate::collections::PageMenu,
+    state: &State,
+    info: &PlaylistDetailInfo,
+    removal: Option<bool>,
+) {
+    use crate::collections::Entry;
+    let page = state.page(&info.playlist_id);
+    let owned = removal == Some(true) || dev_editable();
+    let can_edit_songs = owned || info.is_editable || info.is_collaborative;
+    if page.busy {
+        return;
+    }
+    if removal.is_some() {
+        menu[0].insert(
+            0,
+            Entry::new(crate::settings::icons::SYNC, "Sync", Message::Refresh),
+        );
+    }
+    let edits = &mut menu[2];
+    if can_edit_songs {
+        edits.push(Entry::new(icons::PLUS, "Add Songs", msg(Msg::AddSongs)));
+        if !info.songs.is_empty() {
+            let label = if page.editing {
+                "Done Editing"
+            } else {
+                "Edit Songs"
+            };
+            edits.push(Entry::new(icons::EDIT, label, msg(Msg::EditSongs)));
+        }
+    }
+    if owned {
+        edits.push(Entry::new(icons::EDIT, "Rename", msg(Msg::Rename)));
+        edits.push(Entry::new(
+            icons::IMAGE,
+            "Change Cover",
+            msg(Msg::PickCover),
+        ));
+    }
+    if info.collaborators_panel_params.is_some() {
+        let count = info.collaborator_avatar_urls.len();
+        edits.push(Entry::new(
+            icons::PEOPLE,
+            format!("People · {count}"),
+            msg(Msg::People),
+        ));
+    }
+    if owned || removal.is_some() {
+        let label = if owned {
+            "Delete Playlist"
+        } else {
+            "Remove from Library"
+        };
+        menu[3].push(Entry::red(icons::TRASH, label, msg(Msg::Delete)));
+    }
+}
+
+/// What the More menu opened under the header: the rename field, the delete
+/// question, an error, the people and the add-songs panel; "Saving…" while busy.
 pub fn actions<'a>(
     covers: &'a Covers,
     state: &'a State,
     info: &'a PlaylistDetailInfo,
-    in_library: bool,
-) -> Element<'a, Message> {
+    removal: Option<bool>,
+) -> Option<Element<'a, Message>> {
     let page = state.page(&info.playlist_id);
-    let owned = info.is_editable || dev_editable();
-    let can_edit_songs = owned || info.is_collaborative;
-    let idle = |message: Msg| (!page.busy).then(|| msg(message));
-    let mut pills = row![].spacing(8).align_y(Alignment::Center);
-    if can_edit_songs {
-        pills = pills.push(pill(
-            "Add songs",
-            Some(icons::PLUS),
-            Some(msg(Msg::AddSongs)),
-            page.adding.is_some(),
-        ));
-        if !info.songs.is_empty() {
-            pills = pills.push(pill(
-                if page.editing { "Done" } else { "Edit songs" },
-                Some(icons::EDIT),
-                Some(msg(Msg::EditSongs)),
-                page.editing,
-            ));
-        }
-    }
-    if owned {
-        pills = pills
-            .push(pill("Rename", None, idle(Msg::Rename), false))
-            .push(pill(
-                "Change cover",
-                Some(icons::IMAGE),
-                idle(Msg::PickCover),
-                false,
-            ));
-    }
-    if info.collaborators_panel_params.is_some() {
-        let count = info.collaborator_avatar_urls.len();
-        pills = pills.push(pill(
-            &format!("People · {count}"),
-            Some(icons::PEOPLE),
-            Some(msg(Msg::People)),
-            page.people.is_some(),
-        ));
-    }
-    if owned || in_library {
-        pills = pills.push(pill(
-            if owned {
-                "Delete playlist"
-            } else {
-                "Remove from Library"
-            },
-            Some(icons::TRASH),
-            idle(Msg::Delete),
-            false,
-        ));
-    }
+    let owned = removal == Some(true) || dev_editable();
+    let mut parts: Vec<Element<'a, Message>> = Vec::new();
     if page.busy {
-        pills = pills.push(text("Saving…").size(13).color(theme::secondary()));
+        parts.push(Element::from(
+            text("Saving…").size(13).color(theme::secondary()),
+        ));
     }
-    let mut parts = column![pills].spacing(14);
-
     if let Some(name) = &page.rename {
-        parts = parts.push(
+        parts.push(Element::from(
             row![
                 text_input("Playlist name", name)
                     .id(RENAME_INPUT)
@@ -676,7 +880,7 @@ pub fn actions<'a>(
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-        );
+        ));
     }
     if page.confirm_delete {
         let question = if owned {
@@ -690,7 +894,7 @@ pub fn actions<'a>(
                 info.title
             )
         };
-        parts = parts.push(
+        parts.push(Element::from(
             row![
                 text(question).size(14),
                 danger_button(
@@ -701,25 +905,29 @@ pub fn actions<'a>(
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-        );
+        ));
     }
     if let Some(error) = &page.error {
-        parts = parts.push(
+        parts.push(Element::from(
             row![
                 error_text(error),
                 pill("Dismiss", None, Some(msg(Msg::Cancel)), false)
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-        );
+        ));
     }
     if let Some(people) = &page.people {
-        parts = parts.push(people_list(covers, people, page.people_loaded));
+        parts.push(Element::from(people_list(
+            covers,
+            people,
+            page.people_loaded,
+        )));
     }
     if let Some(filter) = &page.adding {
-        parts = parts.push(add_panel(covers, page, info, filter));
+        parts.push(Element::from(add_panel(covers, page, info, filter)));
     }
-    parts.into()
+    (!parts.is_empty()).then(|| column(parts).spacing(14).into())
 }
 
 fn people_list<'a>(
@@ -745,7 +953,7 @@ fn people_list<'a>(
         .spacing(12)
         .align_y(Alignment::Center);
         if person.is_owner {
-            line = line.push(text("Owner").size(12).color(theme::accent()));
+            line = line.push(text("Owner").size(12).color(theme::accent_text()));
         }
         let open = person
             .channel_id
@@ -839,7 +1047,8 @@ fn add_panel<'a>(
     .into()
 }
 
-/// The playlist's rows with move up, move down and remove buttons.
+/// The playlist's rows with a grip to drag them by, and move up, move down and
+/// remove buttons.
 pub fn edit_tracks<'a>(
     covers: &'a Covers,
     state: &'a State,
@@ -849,11 +1058,15 @@ pub fn edit_tracks<'a>(
 ) -> Element<'a, Message> {
     let page = state.page(&info.playlist_id);
     let last = songs.len().saturating_sub(1);
-    let idle = |message: Msg, allowed: bool| (allowed && !page.busy).then(|| msg(message));
-    column((0..songs.len()).map(|index| {
+    // Changes are saved on YouTube.
+    let can_save = !page.busy && !Connectivity::is_offline();
+    let idle = |message: Msg, allowed: bool| (allowed && can_save).then(|| msg(message));
+    let rows = column((0..songs.len()).map(|row| {
+        let index = page.drag.map_or(row, |drag| drag.song_at(row));
         let song = &songs[index];
         let is_playing = playing == Some(song.video_id.as_str());
-        row![
+        let lifted = page.drag.is_some_and(|drag| drag.from == index);
+        let content = row![
             ui::track_row(
                 covers,
                 songs,
@@ -866,21 +1079,29 @@ pub fn edit_tracks<'a>(
             round_button(
                 icons::UP,
                 "Move up",
-                idle(Msg::Move(index, true), index > 0)
+                idle(Msg::Move(index, index.saturating_sub(1)), index > 0)
             ),
             round_button(
                 icons::DOWN,
                 "Move down",
-                idle(Msg::Move(index, false), index < last)
+                idle(Msg::Move(index, index + 1), index < last)
             ),
             round_button(icons::REMOVE, "Remove", idle(Msg::Remove(index), true)),
+            now_playing::grip(idle(Msg::Grab(index), true)),
         ]
         .spacing(4)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+        now_playing::lift(content.into(), lifted)
     }))
-    .spacing(2)
-    .into()
+    .spacing(ROW_GAP);
+    // Always a mouse area, so the rows stay the same widgets when a drag starts.
+    let mut area = mouse_area(rows);
+    if state.dragging() {
+        area = area
+            .on_move(|point| msg(Msg::Drag(point.y)))
+            .interaction(iced::mouse::Interaction::Grabbing);
+    }
+    area.into()
 }
 
 /// A pill like `ui::pill_button`, with an optional icon, a selected look and
@@ -974,7 +1195,10 @@ fn round_button<'a>(
 }
 
 fn error_text(error: &str) -> Element<'_, Message> {
-    text(error).size(13).color(theme::CLOSE).into()
+    text(error)
+        .size(13)
+        .color(theme::readable(theme::CLOSE))
+        .into()
 }
 
 /// Glyphs, filled or stroked white; `ui::icon` tints them.
@@ -995,20 +1219,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn square_jpeg_crops_the_middle_and_caps_the_side() {
-        let encode = |width, height| {
-            let mut png = Vec::new();
-            image::DynamicImage::new_rgb8(width, height)
-                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-                .unwrap();
-            png
+    fn a_shared_playlist_is_its_authors() {
+        let mut info = PlaylistDetailInfo {
+            is_editable: true,
+            author_name: Some("Ann".into()),
+            ..PlaylistDetailInfo::default()
         };
-        let side = |png: Vec<u8>| {
-            let jpeg = image::load_from_memory(&square_jpeg(&png).unwrap()).unwrap();
-            (jpeg.width(), jpeg.height())
-        };
-        assert_eq!(side(encode(300, 200)), (200, 200));
-        assert_eq!(side(encode(1500, 2000)), (1024, 1024));
-        assert!(square_jpeg(b"not an image").is_none());
+        assert!(is_owner(&info, Some("Bob")), "not shared, so it's Bob's");
+        info.is_collaborative = true;
+        assert!(is_owner(&info, Some("Ann")) && !is_owner(&info, Some("Bob")));
+        info.author_name = None;
+        assert!(!is_owner(&info, None));
     }
 }

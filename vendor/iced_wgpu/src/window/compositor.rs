@@ -111,7 +111,16 @@ impl Compositor {
                 let format = if color::GAMMA_CORRECTION {
                     formats.find(wgpu::TextureFormat::is_srgb)
                 } else {
-                    formats.find(|format| !wgpu::TextureFormat::is_srgb(format))
+                    // WoofMusic patch: a format with two bits of alpha comes
+                    // first on some GPUs. A see-through window then has four
+                    // levels of it, and a soft shade ends in a hard line.
+                    let mut linear = formats
+                        .filter(|format| !wgpu::TextureFormat::is_srgb(format))
+                        .collect::<Vec<_>>();
+                    linear.sort_by_key(|format| {
+                        *format == wgpu::TextureFormat::Rgb10a2Unorm
+                    });
+                    linear.first().copied()
                 };
 
                 let format = format.or_else(|| {
