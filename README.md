@@ -88,6 +88,7 @@ Packages are built by CI (`.github/workflows/build.yml`) when a `v*` tag is push
 | --- | --- |
 | `crates/swiftytube/` | Rust translation of SwiftyTube, file by file |
 | `crates/trop/` | Rust translation of WoofMusic logic (`Trop/`), file by file |
+| `crates/app/` | The desktop app: its screens in folders named after `Trop/`'s (`home/`, `player/`, `library/`, `settings/`…), shared pieces in `components/`, shaders in `graphics/` |
 | `crates/fixtures/` | Real YouTube Music responses used by the tests |
 | `SWIFTYTUBE_COMMIT`, `TROP_COMMIT` | Last upstream commits translated |
 

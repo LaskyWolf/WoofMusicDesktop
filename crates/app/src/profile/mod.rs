@@ -2,6 +2,11 @@
 //! Recap story, slides that advance every few seconds. `trop::profile`
 //! computes the stats and badges.
 
+pub(crate) mod badge_art;
+pub(crate) mod pup;
+pub(crate) mod share_card;
+pub(crate) mod stickers;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,12 +31,12 @@ use trop::settings::settings_store::SettingsStore;
 use crate::badge_art::art;
 use crate::picture::{self, Painter};
 use crate::services::{Artwork, Services};
-use crate::stickers::{self, Art, missing, sticker};
+use crate::stickers::{Art, missing, sticker};
 use crate::woof_look::{
     self, CutOut, PUP_ASPECT, blend as mix, fitting, hex, lowered, standing_pup, sticker_label,
     turned,
 };
-use crate::{Message, Session, frame, settings, share_card, theme, ui};
+use crate::{Message, Session, frame, settings, theme, ui};
 use swiftytube::auth::account_info::AccountInfo;
 use swiftytube::auth::profile_storage::{Registry, SavedProfile};
 use trop::audio::player_controller::player_controller::MpvDeck;

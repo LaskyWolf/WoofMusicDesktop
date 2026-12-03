@@ -1,6 +1,19 @@
 //! The player: a panel over the dock, or the whole window. Both, and every
 //! step of growing from one to the other, are one `Face` drawn by one view.
 
+pub(crate) mod bleed;
+pub(crate) mod equalizer;
+pub(crate) mod follow;
+pub(crate) mod looks;
+pub(crate) mod lyrics;
+pub(crate) mod media_controls;
+pub(crate) mod now_playing;
+pub(crate) mod skip_glyph;
+pub(crate) mod sleep_glow;
+pub(crate) mod speed_dial;
+pub(crate) mod transitions;
+pub(crate) mod videos;
+
 use std::time::Duration;
 
 use iced::font::Weight;
@@ -19,8 +32,7 @@ use crate::dock::Panel;
 use crate::frame::{self, at, between, frame};
 use crate::glide::Glide;
 use crate::{
-    App, Load, Message, Session, bleed, downloads, icons, marquee, now_playing, song_menu,
-    speed_dial, theme, title_bar, ui,
+    App, Load, Message, Session, downloads, icons, marquee, song_menu, theme, title_bar, ui,
 };
 use crate::{PlaybackSpeed, transport_button, transport_content};
 

@@ -2,79 +2,43 @@
 // No console window behind the app on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod backdrop;
-mod badge_art;
-mod bleed;
-mod board;
-mod collections;
-mod comments;
-mod corners;
-mod cover_crop;
-mod crate_covers;
-mod crate_dig;
+mod components;
 #[cfg(target_os = "linux")]
 // Tests never write the real desktop entry, so its code is unused there.
 #[cfg_attr(test, allow(dead_code))]
 mod desktop_entry;
 mod devices;
-mod dock;
-mod downloads;
-mod equalizer;
-mod fade;
-mod feeds;
-mod follow;
-mod frame;
-mod glass;
-mod glide;
+mod graphics;
 mod home;
-mod integrations;
-mod kinetic;
 mod library;
 mod links;
-mod liquid;
-mod login;
-mod looks;
-mod lyrics;
-mod marquee;
-mod media_controls;
 mod menu_actions;
 mod messages;
-mod now_playing;
-mod offline;
-mod pages;
-mod picture;
 mod player;
-mod playlist_edit;
-mod popover;
-mod problems;
 mod profile;
-mod pup;
-mod releases;
 mod search;
 mod services;
 mod settings;
-mod share_card;
-mod shell;
-mod skip_glyph;
-mod sleep_glow;
-mod song_menu;
-mod speed_dial;
 mod startup;
-mod stickers;
 mod subscriptions;
-mod sync;
-mod theme;
-mod tiles;
-mod title_bar;
 mod together;
-mod transitions;
-mod ui;
-mod videos;
-mod virtual_list;
-mod wash;
 mod welcome;
 mod window_view;
-mod woof_look;
+
+// The modules of each folder, under their old names.
+pub(crate) use components::{
+    comments, dock, frame, glide, kinetic, marquee, picture, popover, shell, song_menu, theme,
+    tiles, title_bar, ui, virtual_list, woof_look,
+};
+pub(crate) use graphics::{backdrop, corners, fade, glass, liquid, wash};
+pub(crate) use home::{board, crate_covers, crate_dig, feeds, releases};
+pub(crate) use library::{collections, cover_crop, downloads, offline, pages, playlist_edit};
+pub(crate) use player::{
+    bleed, equalizer, follow, looks, lyrics, media_controls, now_playing, skip_glyph, sleep_glow,
+    speed_dial, transitions, videos,
+};
+pub(crate) use profile::{badge_art, pup, share_card, stickers};
+pub(crate) use settings::{integrations, login, problems, sync};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

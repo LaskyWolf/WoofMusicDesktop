@@ -27,7 +27,7 @@ use trop::listen_brainz::listen_brainz_defaults::ListenBrainzSettings;
 use trop::networking::models::yt_item::SongItem;
 use trop::odesli::odesli::Odesli;
 
-use super::{PlayState, Player};
+use crate::{PlayState, Player};
 
 /// How long Settings waits for the Last.fm page to be approved in the browser.
 // ponytail: no Cancel button; a sign-in left unapproved ends after this. Add

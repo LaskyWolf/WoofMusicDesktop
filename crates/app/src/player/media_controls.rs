@@ -12,7 +12,7 @@ use trop::networking::models::yt_item::SongItem;
 use trop::services::download_covers::{DownloadCovers, LocalSong};
 use trop::utilities::connectivity::Connectivity;
 
-use super::{Message, PlayState, Player};
+use crate::{Message, PlayState, Player};
 
 /// The controls, once attached to the window; `None` if they failed to start.
 static CONTROLS: Mutex<Option<MediaControls>> = Mutex::new(None);
@@ -50,7 +50,7 @@ pub fn attach() -> Task<Message> {
 }
 
 fn start(window: &dyn window::Window) {
-    let config = PlayerConfig::new("WoofMusic").desktop_entry(super::APP_ID);
+    let config = PlayerConfig::new("WoofMusic").desktop_entry(crate::APP_ID);
     #[cfg(windows)]
     let config = {
         use window::raw_window_handle::RawWindowHandle;

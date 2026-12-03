@@ -70,56 +70,56 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 ### 2026-12-03 · Recently played
 
 - The dock's Recently played popup lists every play of today, repeats included, newest first, and scrolls when it doesn't fit. Before the day's first play it shows the last 6 songs heard.
-- Desktop: `crates/app/src/dock.rs` (`played_today`, `recent_popup`).
+- Desktop: `crates/app/src/components/dock.rs` (`played_today`, `recent_popup`).
 - iOS: `desktop only`. The dock is desktop layout.
 
 ### 2026-12-03 · Devices
 
 - The Devices card shows the last music of a device that isn't connected: "Last played: song". Clicking it plays that music here; Hide removes it until something newer is played.
-- Desktop: `crates/app/src/devices.rs` (`devices_card`).
+- Desktop: `crates/app/src/devices/mod.rs` (`devices_card`).
 - iOS: `ported` the other way: it is in `Trop/Devices/DevicesView.swift` on `feature/plays-and-devices`.
 
 ### 2026-12-03 · Playlists
 
 - After the first move in a playlist that YouTube shows sorted, YouTube's own order is read again. If it differs from the page's, the page's order is sent in one request.
-- Desktop: `crates/trop/src/services/playlist_reorder.rs` (`repairs`), `crates/trop/src/services/playlist_song_edits.rs` (`keep_order`), `crates/app/src/playlist_edit.rs` (`order_kept`).
+- Desktop: `crates/trop/src/services/playlist_reorder.rs` (`repairs`), `crates/trop/src/services/playlist_song_edits.rs` (`keep_order`), `crates/app/src/library/playlist_edit.rs` (`order_kept`).
 - iOS: `ported` from iOS `3bcd03d`.
 
 ### Before 2026-12-03 · AutoMix
 
 - New styles Swap, Riser and Tape Stop; half and double tempo matching; timed mixes for songs whose beats don't match; the last 5 transitions in Diagnostics.
-- Desktop: `crates/trop/src/audio/crossfade.rs`, `crates/trop/src/audio/mix_planner.rs`, `crates/trop/src/audio/track_analyzer.rs`, `crates/trop/tests/crossfade_test.rs`, `crates/app/src/settings.rs`.
+- Desktop: `crates/trop/src/audio/crossfade.rs`, `crates/trop/src/audio/mix_planner.rs`, `crates/trop/src/audio/track_analyzer.rs`, `crates/trop/tests/crossfade_test.rs`, `crates/app/src/settings/mod.rs`.
 - iOS: `port`. iOS has only Blend, Sweep, Echo, Wash and Loop.
 
 ### 2026-12-03 · Music videos
 
 - A video with the same title and artists as a song but a different recording (another mix) no longer stands in for it. When Video mode starts, the start of both audios is compared. If they don't line up, the song comes back and the pair is forgotten. If the audio can't be measured, the video stays.
-- Desktop: `crates/app/src/videos.rs` (`other_recording`), `crates/trop/src/audio/music_videos.rs` (`forget`), `crates/trop/src/audio/track_analyzer.rs` (`version_offset`).
+- Desktop: `crates/app/src/player/videos.rs` (`other_recording`), `crates/trop/src/audio/music_videos.rs` (`forget`), `crates/trop/src/audio/track_analyzer.rs` (`version_offset`).
 - iOS: `port`. `VideoMatch.isSameSong` has the same gap: titles and artists can't tell two mixes apart. iOS keeps the song's audio in Video mode, so it needs only the comparison, not the lyric shift.
 
 ### 2026-12-03 · Full-screen cover
 
 - F11 opens the full-screen cover while a video plays, and shows the video in a 16:9 card.
-- Desktop: `crates/app/src/main.rs` (`FullscreenCover`), `crates/app/src/looks.rs` (`fullscreen_cover`).
+- Desktop: `crates/app/src/main.rs` (`FullscreenCover`), `crates/app/src/player/looks.rs` (`fullscreen_cover`).
 - iOS: `desktop only`. F11 is a keyboard shortcut.
 
 ### 2026-12-03 · Lyrics in Video mode
 
 - Lyrics follow the video: they are shifted by the video's intro, and word-timed lyrics are looked up with the song's length.
-- Desktop: `crates/app/src/videos.rs` (`lyrics_lag`, `lyrics_song`), `crates/app/src/player.rs`.
+- Desktop: `crates/app/src/player/videos.rs` (`lyrics_lag`, `lyrics_song`), `crates/app/src/player/mod.rs`.
 - iOS: `desktop only`. iOS plays the song's audio under the video, so the lyrics already match.
 
 ### 2026-12-03 · Player
 
 - A volume slider under the transport sets WoofMusic's own volume, the same one as the app's row in the system mixer.
 - The lyrics ⋯ menu sits in line with the player tabs.
-- Desktop: `crates/app/src/player.rs`, `crates/trop/src/audio/player_controller/player_controller.rs`, `crates/app/src/lyrics.rs`.
+- Desktop: `crates/app/src/player/mod.rs`, `crates/trop/src/audio/player_controller/player_controller.rs`, `crates/app/src/player/lyrics.rs`.
 - iOS: `desktop only`. iOS has `PlayerVolumeSlider.swift` and its own lyrics layout.
 
 ### 2026-12-03 · Search and dock
 
 - The search field keeps its focus after it opens, and the dock no longer disappears.
-- Desktop: `crates/app/src/frame.rs` (`kept`), `crates/app/src/dock.rs`, `crates/app/src/main.rs`, `crates/app/src/theme.rs` (`dark_if`).
+- Desktop: `crates/app/src/components/frame.rs` (`kept`), `crates/app/src/components/dock.rs`, `crates/app/src/main.rs`, `crates/app/src/components/theme.rs` (`dark_if`).
 - iOS: `desktop only`. The bug came from how iced keeps widget state.
 
 ### 2026-11-19 → 2026-11-30 · Window layout redesign

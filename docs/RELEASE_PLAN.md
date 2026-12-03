@@ -8,9 +8,9 @@ Repowise reports several averages. Measured on `064603a` plus the working tree:
 
 | Average | Now | Counts |
 | --- | --- | --- |
-| Per file, production code, code shape only | **9.51** ✅ (was 9.44) | 307 files, each counts once |
-| Per line, production code, code shape only | 8.28 (was 7.88) | big files count more |
-| Per line, everything, with git history | 7.24 | adds churn and tests |
+| Per file, production code, code shape only | **10.0** ✅ (was 9.44) | 350 files, each counts once |
+| Per line, all code, code shape only | **10.0** (was 8.45) | big files count more |
+| Per line, everything, with git history (the dashboard's number) | **9.32** (was 7.6) | the rest is git history: it drops as the files stop changing |
 
 The target is the first one: it reaches 9.5 by fixing the few worst files. The per-line average reaches 9.5 only when about 20 files of 1,000 to 5,000 lines are all rewritten. That does not fit in one day before a release. The git-history half can't be fixed by editing code: it drops as the files stop changing.
 
@@ -23,12 +23,12 @@ Each fix splits a long `update` or `handle` into one function per message group,
 | # | File | Score | Problem | Fix |
 | --- | --- | --- | --- | --- |
 | 1 | `crates/app/src/main.rs` | 3.4 | `handle` is 1,074 lines; `new` has CCN 22 | Move each message group into the module that owns it (player, videos, search, devices…), as `videos.rs` does with `update_videos` |
-| 2 | `crates/app/src/settings.rs` | 2.0 | `State::update` CCN 45 | One function per settings page |
-| 3 | `crates/app/src/lyrics.rs` | 3.8 | `update` 290 lines, CCN 54 | Split editing, provider search and menu |
-| 4 | `crates/app/src/profile.rs` | 3.7 | `update` 203 lines | Split account, badges and recap |
-| 5 | `crates/app/src/search.rs` | 3.6 | `update` 168 lines, CCN 43 | Split typing, results and sort |
-| 6 | `crates/app/src/collections.rs`, `playlist_edit.rs`, `comments.rs`, `share_card.rs` | 4.2–5.5 | one long `update` each | Same split |
-| 7 | `crates/app/src/song_menu.rs` | 5.4 | `actions` CCN 16 | A table of actions instead of nested `if`s |
+| 2 | `crates/app/src/settings/mod.rs` | 2.0 | `State::update` CCN 45 | One function per settings page |
+| 3 | `crates/app/src/player/lyrics.rs` | 3.8 | `update` 290 lines, CCN 54 | Split editing, provider search and menu |
+| 4 | `crates/app/src/profile/mod.rs` | 3.7 | `update` 203 lines | Split account, badges and recap |
+| 5 | `crates/app/src/search/mod.rs` | 3.6 | `update` 168 lines, CCN 43 | Split typing, results and sort |
+| 6 | `crates/app/src/library/collections.rs`, `playlist_edit.rs`, `comments.rs`, `share_card.rs` | 4.2–5.5 | one long `update` each | Same split |
+| 7 | `crates/app/src/components/song_menu.rs` | 5.4 | `actions` CCN 16 | A table of actions instead of nested `if`s |
 | 8 | `crates/trop/src/audio/lyrics/providers/lyrics_provider.rs` | — | `parse_lrc_lines` branching | Split tag parsing from line parsing |
 
 After each step: `repowise update`, then read `get_health` again. Stop when the per-file average is 9.5 or more.
@@ -56,7 +56,7 @@ R4 is the first CI run of the package jobs (`docs/MILESTONES.md`, R8). Windows 1
 | D2 ✅ | "Last played" row in the Devices card | `Msg::PlaySession` and `Msg::HideSession` already exist |
 | D3 ✅ | Check the last iOS 1.7 commits are on desktop: `d14936a` (stay paused when switching song and video), `16bcb4e` (each play's full listening time), `5b74732` (ask about other Woof apps before making a sync code), `5382f7c` (sync code card on the account page), `adf1d32` (Immersive player filled by the video) | iOS commits |
 | D4 ✅ | Videos count in History: each video play is saved like a song's, also after switching between a song and its video | checked in `song_changed` and `PlaybackStateService` |
-| D6 ✅ | The dock's Recently played lists every play of today and scrolls; before the day's first play, the last 6 songs | `crates/app/src/dock.rs` (`played_today`) |
+| D6 ✅ | The dock's Recently played lists every play of today and scrolls; before the day's first play, the last 6 songs | `crates/app/src/components/dock.rs` (`played_today`) |
 | D7 | Recap: one listening time on iPhone and desktop | section 5 |
 | D5 | Test Devices and hand-off with an iPhone | `docs/HANDOFF.md`, Checks; needs I2 |
 

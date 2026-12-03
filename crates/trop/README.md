@@ -1,6 +1,6 @@
 # trop (Rust mirror)
 
-Rust translation of the WoofMusic app logic (`Trop/` in the WoofMusic repo): parsers, view-model data, later services and database. Screens are not translated; desktop screens live in `crates/app`.
+Rust translation of the WoofMusic app logic (`Trop/` in the WoofMusic repo): parsers, view-model data, later services and database. Screens are not translated: the desktop screens live in `crates/app/src`, in folders named after `Trop/`'s (`home/`, `player/`, `library/`, `search/`, `profile/`, `settings/`, `devices/`, `components/`).
 
 ## Rules
 
@@ -9,7 +9,7 @@ Same rules as `crates/swiftytube/README.md`, plus:
 - One Swift file = one Rust module, same folder in snake_case: `Trop/Networking/Models/HomePageParser.swift` → `src/networking/models/home_page_parser.rs`.
 - A Swift file that mixes a SwiftUI view with logic keeps only the logic, under the Dart translation's name: `Detail/AlbumDetailView.swift` → `src/detail/album_detail_parser.rs`, `Home/HomeViewModel.swift` → `src/home/home_view_model.rs` (data half only).
 - Database tables keep the names and columns of `Trop/Database/DatabaseMigrations.swift`.
-- `/TROP_COMMIT` holds the WoofMusic commit translated so far. Update it after each sync.
+- `/TROP_COMMIT` is the WoofMusic commit the whole translation was last compared with. Every change since then, in either app, gets a line in `docs/CHANGES.md` saying whether the other app needs it.
 
 ## Replacements for Swift-only code
 
@@ -32,9 +32,9 @@ Same rules as `crates/swiftytube/README.md`, plus:
 | Untimed rounds for VoiceOver in `CrateDigRound` | not ported: the app has no screen reader support, so every round is timed |
 | `AVPlayer` in `MusicVideos` | `audio/music_video_picture.rs`: a second, silent mpv that draws each frame in memory. The HLS quality is picked from the playlist, and a jump aims ahead by the time earlier jumps took |
 | `MusicVideos` swaps back to the song's own sound when the video is hidden | hiding a video only removes the picture. The sound keeps playing, so the song doesn't start again |
-| `SyncState`, `SettingsSync` and `SyncAccount` (Keychain, `UserDefaults`) | `settings/settings_sync.rs` (which settings sync, and the merge), `settings/woof_cloud.rs` (code, encryption, requests that follow no redirects) and `crates/app/src/sync.rs` (when it runs). The code is in the system's password store, one per account |
+| `SyncState`, `SettingsSync` and `SyncAccount` (Keychain, `UserDefaults`) | `settings/settings_sync.rs` (which settings sync, and the merge), `settings/woof_cloud.rs` (code, encryption, requests that follow no redirects) and `crates/app/src/settings/sync.rs` (when it runs). The code is in the system's password store, one per account |
 | `PlaySync` and `PlayWeek` | `settings/play_sync.rs`. Both apps run the cases of `play_sync_cases.json` |
-| `Devices/` (`DeviceConnection`, `DeviceMessage`, `Devices`) | `devices.rs` (messages and connection) and `crates/app/src/devices.rs` (what they do, and the bar) |
+| `Devices/` (`DeviceConnection`, `DeviceMessage`, `Devices`) | `devices.rs` (messages and connection) and `crates/app/src/devices/mod.rs` (what they do, and the bar) |
 | `Genius` lyrics with the page's header | `genius_provider.rs` leaves out the header, which Genius marks with `data-exclude-from-selection` |
 | `WelcomeView` shown once per install | shown once per computer: `welcome_done` next to the accounts' folders. The first sign-in takes over the guest's folder, with its sync code |
 | `persist` and `localInfo` in `PlaylistDetailView` | `detail/saved_playlist.rs`: the copy is used only when the request fails. `PlaylistHeaderCache` is not ported |
@@ -58,7 +58,7 @@ Same rules as `crates/swiftytube/README.md`, plus:
 | `SyncBridge.running` (`Task` shared by callers) | a `tokio::sync::Mutex<()>`: a caller that finds it held waits for that sync and does not start another |
 | `SettingsStore` sync flags | `SyncBridge::options()`: every section on, the Swift defaults |
 | `Notification.Name.libraryDidChange` | not ported yet (no screen listens) |
-| `DiscordRpcManager` over the Discord Social SDK (sign-in, token store, bridge) | not ported: the app sends the activity to the local Discord client over IPC (`crates/app/src/integrations.rs`) |
+| `DiscordRpcManager` over the Discord Social SDK (sign-in, token store, bridge) | not ported: the app sends the activity to the local Discord client over IPC (`crates/app/src/settings/integrations.rs`) |
 | `Crossfade` singleton driving mpv with `Task`s and timers | `crossfade::Crossfade` state machine: `tick` returns an `Action`, the player owns decks, timers and tasks and reports back (`plan_ready`, `deck_loaded`, `outgoing_ended`, ...) |
 | `planToken: UUID` | `u64` token in `Action::Plan`, bumped by every `reset` |
 | `runFade` / `runBeatMix` / `applyStyle` loops | `fade_gains` and `BeatMix::step`, one call per 50 ms step; they return gains and changed `af-command` values (`Effect`) |

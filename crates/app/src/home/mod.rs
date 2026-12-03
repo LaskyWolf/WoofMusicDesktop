@@ -4,6 +4,12 @@
 //! `sideColumn`). YouTube's shelves and the account's own sections are beside
 //! it.
 
+pub(crate) mod board;
+pub(crate) mod crate_covers;
+pub(crate) mod crate_dig;
+pub(crate) mod feeds;
+pub(crate) mod releases;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
@@ -33,7 +39,7 @@ use crate::glide::Glide;
 use crate::services::{HomeFeed, QUICK_PICKS_COUNT, Services};
 use crate::ui::{self, Covers};
 use crate::woof_look::blend;
-use crate::{App, Detail, Load, Message, Route, collections, releases, theme, tiles};
+use crate::{App, Detail, Load, Message, Route, collections, theme, tiles};
 
 /// Home's state in the app.
 pub struct Home {

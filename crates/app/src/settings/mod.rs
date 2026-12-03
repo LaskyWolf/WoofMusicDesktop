@@ -4,6 +4,11 @@
 //! Last.fm, ListenBrainz, Odesli) and Diagnostics (`DiagnosticsView`); plus
 //! "Copy song link".
 
+pub(crate) mod integrations;
+pub(crate) mod login;
+pub(crate) mod problems;
+pub(crate) mod sync;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -25,7 +30,7 @@ use trop::settings::settings_store::{
     PlayerBackgroundStyle, PlayerStyle, QuickPicksSize, SettingsStore, ThemeMode,
 };
 
-use crate::integrations::{self, Action, Status};
+use crate::integrations::{Action, Status};
 use crate::services::Services;
 use crate::transitions::Transitions;
 use crate::{Route, Session, theme, ui};

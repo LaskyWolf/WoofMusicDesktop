@@ -215,7 +215,7 @@ pub const GUTTER: f32 = 28.0;
 /// Space at a page's end, so its last row scrolls clear of the dock.
 pub const DOCK_ROOM: f32 = 132.0;
 
-const INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
+const INTER: &[u8] = include_bytes!("../../assets/InterVariable.ttf");
 
 /// Inter at each weight. cosmic-text only takes a font whose own weight is
 /// the one it's asked for, or else another family, and draws any weight of
