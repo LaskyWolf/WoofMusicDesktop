@@ -435,8 +435,16 @@ pub fn cues(mix: &Mix, tail: &TrackAnalysis, tail_start: f64, head: &TrackAnalys
 /// outgoing song plays on after the mix (a tail needs them). The music
 /// picks: a falling outgoing song gets an echo or a wash, a loud one meeting
 /// a rising one a sweep, a long outro over a steady beat a loop, clashing
-/// keys the tails that hide them. `variety` rotates between the styles left.
-pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety: i64) -> Style {
+/// keys the tails that hide them. `variety` rotates between the styles left,
+/// skipping the ones in `recent` (newest first) while others fit.
+pub fn style(
+    mix: &Mix,
+    echo_period: Option<f64>,
+    room: f64,
+    cues: Cues,
+    variety: i64,
+    recent: &[Style],
+) -> Style {
     let Some(period) = mix.beat_period else {
         return Style::Blend;
     };
@@ -444,11 +452,12 @@ pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety
     let pick = variety.unsigned_abs() as usize;
     // A big tempo change is heard on overlapping songs: these hide it.
     if (mix.speed - 1.0).abs() > WASH_TEMPO_CHANGE {
-        return if can_wash && pick.is_multiple_of(2) {
-            Style::Wash
+        let hiding: &[Style] = if can_wash {
+            &[Style::Wash, Style::TapeStop]
         } else {
-            Style::TapeStop
+            &[Style::TapeStop]
         };
+        return rotate(hiding, recent, pick);
     }
     let fits = fitting_styles(mix, echo_period, period, room);
     let styles: Vec<Style> = preferred_styles(mix, cues)
@@ -456,14 +465,28 @@ pub fn style(mix: &Mix, echo_period: Option<f64>, room: f64, cues: Cues, variety
         .copied()
         .filter(|s| fits.contains(s))
         .collect();
-    // Every other mix follows the music; the rest rotate through every
-    // style that fits, so none goes unheard.
-    let choice = if styles.is_empty() || pick % 2 == 1 {
-        fits
-    } else {
-        styles
-    };
-    choice[pick / 2 % choice.len()]
+    // Every other mix follows the music, unless it asks only for styles just
+    // heard; the rest rotate through every style that fits, so none goes
+    // unheard.
+    let follow_music = pick.is_multiple_of(2) && styles.iter().any(|s| !recent.contains(s));
+    let choice = if follow_music { styles } else { fits };
+    rotate(&choice, recent, pick / 2)
+}
+
+/// `options[pick]`, rotating, among the options not in `recent` (newest
+/// first). When every option was heard, only the newest ones are skipped.
+fn rotate(options: &[Style], recent: &[Style], pick: usize) -> Style {
+    (0..=recent.len())
+        .rev()
+        .find_map(|newest| {
+            let fresh: Vec<Style> = options
+                .iter()
+                .copied()
+                .filter(|s| !recent[..newest].contains(s))
+                .collect();
+            (!fresh.is_empty()).then(|| fresh[pick % fresh.len()])
+        })
+        .unwrap_or(Style::Blend)
 }
 
 /// Every style the mix leaves room for: a loop needs 4 bars, an echo a beat
@@ -505,8 +528,8 @@ fn preferred_styles(mix: &Mix, cues: Cues) -> &'static [Style] {
 
 /// The style of an AutoMix that couldn't match the beats: one that hides
 /// two tempos (no long overlap) or rides over them. `echo` when the
-/// outgoing song's echo was built for its beat.
-pub fn timed_style(echo: bool, variety: i64) -> Style {
+/// outgoing song's echo was built for its beat. Skips `recent` as `style`.
+pub fn timed_style(echo: bool, variety: i64, recent: &[Style]) -> Style {
     let mut fits = vec![
         Style::Sweep,
         Style::Swap,
@@ -517,7 +540,7 @@ pub fn timed_style(echo: bool, variety: i64) -> Style {
     if echo {
         fits.push(Style::Echo);
     }
-    fits[variety.unsigned_abs() as usize % fits.len()]
+    rotate(&fits, recent, variety.unsigned_abs() as usize)
 }
 
 /// Seconds the echo rings after the outgoing song is cut.

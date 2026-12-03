@@ -359,14 +359,14 @@ fn styles_rotate_and_follow_the_music() {
     let flat = Cues::default();
     let styles = |mix: &Mix, echo: Option<f64>, room: f64, cues: Cues| {
         let mut all: Vec<Style> = (0..40)
-            .map(|v| mix_planner::style(mix, echo, room, cues, v))
+            .map(|v| mix_planner::style(mix, echo, room, cues, v, &[]))
             .collect();
         all.sort_by_key(|s| s.as_str());
         all.dedup();
         all
     };
     assert_eq!(
-        mix_planner::style(&plain, None, 10.0, flat, 0),
+        mix_planner::style(&plain, None, 10.0, flat, 0, &[]),
         Style::Blend
     );
     assert_eq!(
@@ -395,7 +395,7 @@ fn styles_rotate_and_follow_the_music() {
         ..mix.clone()
     };
     assert_eq!(
-        mix_planner::style(&stretched, None, 10.0, flat, 0),
+        mix_planner::style(&stretched, None, 10.0, flat, 0, &[]),
         Style::Wash
     );
 
@@ -404,15 +404,15 @@ fn styles_rotate_and_follow_the_music() {
         ..flat
     };
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 0),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 0, &[]),
         Style::Echo
     );
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 2),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 2, &[]),
         Style::Wash
     );
     assert_eq!(
-        mix_planner::style(&mix, None, 0.5, falling, 0),
+        mix_planner::style(&mix, None, 0.5, falling, 0, &[]),
         Style::Sweep
     );
     let peak = Cues {
@@ -421,7 +421,7 @@ fn styles_rotate_and_follow_the_music() {
         ..flat
     };
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, peak, 0),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, peak, 0, &[]),
         Style::Sweep
     );
     let outro = Cues {
@@ -429,7 +429,7 @@ fn styles_rotate_and_follow_the_music() {
         ..flat
     };
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, outro, 0),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, outro, 0, &[]),
         Style::Loop
     );
     let clash = Mix {
@@ -437,9 +437,33 @@ fn styles_rotate_and_follow_the_music() {
         ..mix.clone()
     };
     assert_eq!(
-        mix_planner::style(&clash, Some(PERIOD), 10.0, peak, 0),
+        mix_planner::style(&clash, Some(PERIOD), 10.0, peak, 0, &[]),
         Style::Wash
     );
+}
+
+/// A style sits out the next 3 AutoMixes, even when the music keeps asking
+/// for it, both beat-matched and timed.
+#[test]
+fn a_style_waits_three_mixes_before_it_plays_again() {
+    let mix = auto(&tail(), &head()).unwrap();
+    let outro = Cues {
+        long_outro: true,
+        ..Cues::default()
+    };
+    let mut beat_matched = Vec::new();
+    let mut timed = Vec::new();
+    for v in 1..=30 {
+        let recent: Vec<Style> = beat_matched.iter().rev().take(3).copied().collect();
+        beat_matched.push(mix_planner::style(&mix, Some(PERIOD), 10.0, outro, v, &recent));
+        let recent: Vec<Style> = timed.iter().rev().take(3).copied().collect();
+        timed.push(mix_planner::timed_style(true, v, &recent));
+    }
+    for run in [&beat_matched, &timed] {
+        for window in run.windows(4) {
+            assert!(!window[1..].contains(&window[0]), "{run:?}");
+        }
+    }
 }
 
 #[test]
@@ -1002,7 +1026,7 @@ fn half_or_double_tempo_still_matches() {
 
 #[test]
 fn timed_styles_rotate_through_every_effect() {
-    let mut all: Vec<Style> = (0..12).map(|v| mix_planner::timed_style(true, v)).collect();
+    let mut all: Vec<Style> = (0..12).map(|v| mix_planner::timed_style(true, v, &[])).collect();
     all.sort_by_key(|s| s.as_str());
     all.dedup();
     assert_eq!(
@@ -1016,7 +1040,7 @@ fn timed_styles_rotate_through_every_effect() {
             Style::Wash
         ]
     );
-    assert!(!(0..12).any(|v| mix_planner::timed_style(false, v) == Style::Echo));
+    assert!(!(0..12).any(|v| mix_planner::timed_style(false, v, &[]) == Style::Echo));
 }
 
 #[test]

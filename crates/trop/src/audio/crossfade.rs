@@ -39,6 +39,8 @@ pub const HEAD_SECONDS: f64 = 45.0;
 pub const PLAN_DELAY: f64 = 10.0;
 /// Steps a timed AutoMix's effects run over: its fade split into this many "beats".
 pub const TIMED_BEATS: usize = 16;
+/// How many AutoMixes a style sits out after it plays, when others fit.
+const RECENT_STYLES: usize = 3;
 /// How long before the transition the next song is loaded so it is buffered in time.
 pub const PREPARE_LEAD: f64 = 12.0;
 /// Time to ease a changed tempo back to normal after the transition.
@@ -254,6 +256,8 @@ pub struct Crossfade {
     song_settings: Option<(String, TransitionSettings)>,
     /// AutoMixes planned so far, to rotate between styles.
     mix_count: i64,
+    /// The styles of the last AutoMixes, newest first: the next skips them.
+    recent_styles: Vec<Style>,
     /// The last few transitions, newest first.
     history: Vec<Transition>,
 }
@@ -595,16 +599,21 @@ impl Crossfade {
         if !has_effect_filters {
             return Style::Blend;
         }
-        if mix.is_beat_matched() {
-            self.mix_count += 1;
-            return mix_planner::style(mix, current_echo_delay, room, cues(), self.mix_count);
-        }
-        if wants_auto_mix {
+        let recent = &self.recent_styles;
+        let style = if mix.is_beat_matched() {
+            mix_planner::style(mix, current_echo_delay, room, cues(), self.mix_count + 1, recent)
+        } else if wants_auto_mix {
             // No common beat: still an AutoMix effect, timed by the clock.
-            self.mix_count += 1;
-            return mix_planner::timed_style(current_echo_delay.is_some(), self.mix_count);
+            mix_planner::timed_style(current_echo_delay.is_some(), self.mix_count + 1, recent)
+        } else {
+            return Style::Blend;
+        };
+        self.mix_count += 1;
+        if style != Style::Blend {
+            self.recent_styles.insert(0, style);
+            self.recent_styles.truncate(RECENT_STYLES);
         }
-        Style::Blend
+        style
     }
 
     /// The spare deck loaded the next song. True when the player should set
