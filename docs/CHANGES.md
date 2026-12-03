@@ -61,6 +61,13 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-03 · Dock
+- The dock bar is clear glass, matched to Safari's bar on iOS 26 (dark mode) from a screen recording: a 50% grey veil (0.32) in both themes, a blur of 0.3 px, white icons and labels in both themes, and the accent on the current tab. It was frosted (24 px blur, 78% tint). Menus and popovers keep their frosted glass; the panel rising from the dock starts with the bar's glass and frosts as it rises.
+- Every glass surface bends light as iOS 26 does: toward its middle, by 1.3 × the rim width at the edge, easing as (1 − x)³, over a rim 0.54 × the corner radius. Lines crossing the glass stay straight in the middle and fold into a mirrored band that hugs the edge. Before, the rim showed content from up to 22 px outside, squeezed into a 2 px band.
+- Every glass surface's rim light is iOS 26's: the top and bottom edges brighten alike over about 1.6 pt, the sides hardly at all. It was a light from the top left.
+- Desktop: `crates/app/src/components/dock.rs`, `crates/app/src/graphics/glass.wgsl`.
+- iOS: `desktop only` (iOS draws the tab bar and its glass with the system `TabView` and `glassEffect`).
+
 ### 2026-12-03 · Recap
 
 - A shared case of synced plays with its expected Recap numbers, so both apps can prove they show the same listening time.

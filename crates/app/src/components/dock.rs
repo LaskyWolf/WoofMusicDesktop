@@ -67,10 +67,13 @@ const SEARCH_GLASS: u64 = 13;
 const PANEL_GLASS: u64 = 18;
 const LENS_GLASS: u64 = 19;
 const PANEL_RADIUS: f32 = 34.0;
-/// The dock's and the panel's blur, logical px, and how solid the dock's
-/// glass is: its small text stays readable over the covers scrolling under it.
+/// The panel's, menus' and popovers' blur, logical px, and how solid their
+/// glass is: their text stays readable over any page.
 const BLUR: f32 = 24.0;
 const SOLID: f32 = 0.78;
+/// The dock bar is clear glass, like iOS's bars: the page shows through it,
+/// barely softened.
+const BAR_BLUR: f32 = 0.3;
 
 pub struct Panels {
     pub open: Option<Panel>,
@@ -584,7 +587,12 @@ impl App {
         };
         layers.push(at(
             rect,
-            opaque(glass::frosted(PANEL_GLASS, radius, self.panel_tint(), BLUR)),
+            opaque(glass::frosted(
+                PANEL_GLASS,
+                radius,
+                self.panel_tint(),
+                self.panel_blur(),
+            )),
         ));
         let moved = Rectangle {
             x: place.x + slide,
@@ -653,10 +661,15 @@ impl App {
         layers
     }
 
-    /// The panel's glass tint, from the dock's toward a solid fill as it rises.
+    /// The panel's blur, from the dock bar's toward a frost as it rises.
+    fn panel_blur(&self) -> f32 {
+        BAR_BLUR + (BLUR - BAR_BLUR) * self.panels.rise.value()
+    }
+
+    /// The panel's glass tint, from the dock bar's toward a solid fill as it rises.
     fn panel_tint(&self) -> Color {
         let rise = self.panels.rise.value();
-        let (dock, solid) = (tint(), panel_fill());
+        let (dock, solid) = (BAR_TINT, panel_fill());
         let mix = |a: f32, b: f32| a + (b - a) * rise;
         Color {
             r: mix(dock.r, solid.r),
@@ -679,6 +692,22 @@ impl App {
     /// window.
     pub(crate) fn dock_view(&self, down: f32) -> Element<'_, Message> {
         let dock = self.dock();
+        // The player is dark in the light theme too, and so is what's on it.
+        let on_player = self.dock_on_player();
+        let [platter, lens] = self.platter_layers(&dock, down);
+        // The bar's grey glass is the same in both themes, as on iOS, so
+        // what's on it is drawn with the dark colours: white icons.
+        theme::dark(|| self.dock_layers(&dock, down, on_player, platter, lens))
+    }
+
+    fn dock_layers<'a>(
+        &'a self,
+        dock: &Layout,
+        down: f32,
+        on_player: bool,
+        platter: Option<Element<'a, Message>>,
+        lens: Option<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
         let lower = |rect: Rectangle| Rectangle {
             y: rect.y + down,
             ..rect
@@ -699,9 +728,6 @@ impl App {
         };
         let (glyph, size, label, message) = search_round(open);
         let toggle = |panel| Message::ShowPanel((open != Some(panel)).then_some(panel));
-        // The player is dark in the light theme too, and so is what's on it.
-        let on_player = self.dock_on_player();
-        let [platter, lens] = self.platter_layers(&dock, down);
         let bar = || {
             stack![
                 at(
@@ -709,9 +735,9 @@ impl App {
                     opaque(self.dock_back(BAR_GLASS, dock.bar, radius))
                 ),
                 platter,
-                self.dock_left(&dock, down, on_player),
-                at(lower(dock.mini), self.mini(&dock)),
-                self.dock_progress(&dock, down),
+                self.dock_left(dock, down, on_player),
+                at(lower(dock.mini), self.mini(dock)),
+                self.dock_progress(dock, down),
             ]
             .into()
         };
@@ -754,7 +780,7 @@ impl App {
                 })
                 .into()
         } else {
-            surface(id, radius)
+            bar_surface(id, radius)
         }
     }
 
@@ -1806,9 +1832,14 @@ fn minutes_left(songs: &[SongItem]) -> String {
     }
 }
 
-/// The dock's glass.
+/// Frosted glass for menus and popovers.
 pub fn surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
     glass::frosted(id, radius, tint(), BLUR)
+}
+
+/// The dock bar's clear glass.
+fn bar_surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
+    glass::frosted(id, radius, BAR_TINT, BAR_BLUR)
 }
 
 fn tint() -> Color {
@@ -1817,6 +1848,10 @@ fn tint() -> Color {
         ..theme::glass_tint()
     }
 }
+
+/// A 50% grey veil, measured off Safari's bar on iOS 26 (dark mode), which
+/// keeps half of the page's contrast. The same in both themes, as on iOS.
+const BAR_TINT: Color = Color::from_rgba(0.32, 0.32, 0.32, 0.5);
 
 /// The panel's fill, a little see-through.
 pub fn panel_fill() -> Color {
@@ -1950,11 +1985,10 @@ fn mini_lines<'a>(title: String, detail: String, width: f32) -> Element<'a, Mess
 }
 
 /// A tab's glyph and label: in the accent when selected, as iOS tints them.
-/// It may not stand out from the song's colours, and it's too pale for the
-/// light theme's glass.
+/// It may not stand out from the song's colours.
 fn tab_tint(selected: bool, on_player: bool) -> Color {
-    if selected && !on_player && !theme::light() {
-        theme::accent()
+    if selected && !on_player {
+        theme::accent_text()
     } else {
         theme::text()
     }

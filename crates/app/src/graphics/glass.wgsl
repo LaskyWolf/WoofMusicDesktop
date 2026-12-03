@@ -67,22 +67,28 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     ) + 1e-5);
 
     // 0 at the edge, 1 once `bevel` px inside: the curved rim of the glass.
-    let bevel = min(r, 18.0 * scale);
+    // As on iOS 26: about 0.54 × the corner radius.
+    let bevel = min(0.54 * r, 18.0 * scale);
     let depth = clamp(-d / bevel, 0.0, 1.0);
-    let curve = 1.0 - sqrt(1.0 - (1.0 - depth) * (1.0 - depth)); // circular profile
+    // Convex profile: steepest at the edge, easing flat inside, with no kink.
+    let flat = 1.0 - depth;
+    let curve = flat * flat * flat;
 
     var col: vec3<f32>;
     var alpha = 1.0;
     if u.flags.x > 0.5 {
-        // Refraction: the rim bends light from just outside the glass inward,
-        // with a colour split that grows with the bend, like a lens edge.
+        // Refraction: convex glass bends light toward its middle. Measured off
+        // iOS 26: the bend is 1.3 × bevel at the edge and eases as (1 − x)³,
+        // so the outer ~60% of the rim folds into a mirrored band of what's
+        // just inside it, and lines crossing the glass curve to hug its edge.
+        // The colour split grows with the bend.
         // A lens also enlarges what's under its middle 1.16 times, as iOS's does
         // <https://github.com/sdegenaar/liquid_glass_widgets/pull/541>, and leaves
         // its colours alone.
         let lens = u.flags.w;
         let is_lens = lens > 0.0;
-        let bend = curve * 22.0 * scale * select(1.0, lens, is_lens);
-        let base = px + n * bend - local * 0.14 * lens * depth;
+        let bend = curve * 1.3 * bevel * select(1.0, lens, is_lens);
+        let base = px - n * bend - local * 0.14 * lens * depth;
         let blur = u.flags.y * scale;
         col = vec3(
             frosted(base + n * bend * 0.06, blur).r,
@@ -103,13 +109,12 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         alpha = 0.82;
     }
 
-    // Specular rim: light from the top left, a fainter bounce bottom right.
-    let light = normalize(vec2(-0.6, -0.8));
+    // Rim light, measured off iOS 26: the top and bottom edges brighten
+    // alike, +0.2 over the outer ~1.6 pt with a faint glow further in; the
+    // sides hardly at all.
     let rim = smoothstep(1.6 * scale, 0.0, -d);
-    let key = pow(max(dot(n, light), 0.0), 2.0);
-    let fill = pow(max(dot(n, -light), 0.0), 3.0) * 0.45;
-    col += vec3(1.0) * rim * (0.10 + 0.55 * (key + fill)) * u.flags.z;
-    col += vec3(1.0) * curve * 0.06 * (key + fill) * u.flags.z;
+    let ny2 = n.y * n.y;
+    col += vec3(1.0) * (rim * 0.2 + curve * 0.035) * ny2 * ny2 * u.flags.z;
 
     let a = alpha * coverage;
     if u.flags.w > 0.0 && u.flags.x > 0.5 {
