@@ -120,13 +120,7 @@ impl LastFMIntegration {
             self.current_song = Some(song.clone());
             self.was_playing = song.is_playing;
             self.on_song_start(&settings, song.is_playing, now).await;
-        } else if !self.song_started
-            && song.duration > 0.0
-            && self
-                .current_song
-                .as_ref()
-                .is_some_and(|s| s.duration <= 0.0)
-        {
+        } else if self.length_just_known(song) {
             // The player knows the length only a moment after the song starts.
             self.current_song = Some(song.clone());
             self.was_playing = song.is_playing;
@@ -137,13 +131,27 @@ impl LastFMIntegration {
                 .await;
         }
 
-        // Swift's scrobble `Task` wakes once the remaining time has played.
+        self.scrobble_if_due(&settings, now).await;
+    }
+
+    /// Whether the unstarted current song just got its length.
+    fn length_just_known(&self, song: &PlayingSong) -> bool {
+        !self.song_started
+            && song.duration > 0.0
+            && self
+                .current_song
+                .as_ref()
+                .is_some_and(|s| s.duration <= 0.0)
+    }
+
+    /// Swift's scrobble `Task` wakes once the remaining time has played.
+    async fn scrobble_if_due(&mut self, settings: &LastFMSettings, now: SystemTime) {
         if self.scrobble_timer_started_at_ms != 0
             && millis(now) - self.scrobble_timer_started_at_ms >= self.scrobble_remaining_millis
         {
             self.scrobble_timer_started_at_ms = 0;
             self.scrobble_remaining_millis = 0;
-            self.scrobble_song(&settings).await;
+            self.scrobble_song(settings).await;
         }
     }
 

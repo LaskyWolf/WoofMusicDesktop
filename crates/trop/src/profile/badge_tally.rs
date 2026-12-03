@@ -539,6 +539,15 @@ impl<'a> BadgeTally<'a> {
         if let Some(last) = self.last_played.insert(song, today) {
             self.raise(BadgeKind::Throwback, days_between(last, today));
         }
+        self.sort_song(play);
+        if let Some(artist) = play.artist.as_deref() {
+            self.add_artist(artist, song);
+        }
+    }
+
+    /// Files `play`'s song under short, long and own files.
+    fn sort_song(&mut self, play: &'a RecapPlay) {
+        let song = play.song_id.as_str();
         if play.length > 0 && play.length < SHORT_MINUTES * 60 {
             self.short_songs.insert(song);
         }
@@ -548,10 +557,9 @@ impl<'a> BadgeTally<'a> {
         if play.is_own_file {
             self.own_files.insert(song);
         }
+    }
 
-        let Some(artist) = play.artist.as_deref() else {
-            return;
-        };
+    fn add_artist(&mut self, artist: &'a str, song: &'a str) {
         let plays = count_one(&mut self.artist_plays, artist);
         if plays == PACK_PLAYS {
             self.pack_artists += 1;

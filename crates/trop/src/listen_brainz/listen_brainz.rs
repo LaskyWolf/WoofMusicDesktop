@@ -125,6 +125,23 @@ impl ListenBrainz {
         let Some(np) = now_playing else {
             return;
         };
+        self.count_play_time(np, now);
+
+        if !self.sent_now_playing
+            && self.listened >= ListenBrainzDefaults::NOW_PLAYING_DELAY_SECONDS
+        {
+            self.sent_now_playing = true;
+            self.send(np, ListenType::PlayingNow, None, &token).await;
+        }
+        if !self.submitted && self.has_listened_enough(np.duration) {
+            self.submitted = true;
+            self.send(np, ListenType::Single, Some(self.started_at), &token)
+                .await;
+        }
+    }
+
+    /// Adds the time `np` played since the last tick; a new song starts over.
+    fn count_play_time(&mut self, np: &PlayingSong, now: SystemTime) {
         if self.video_id.as_deref() != Some(np.video_id.as_str()) {
             self.video_id = Some(np.video_id.clone());
             self.started_at = now;
@@ -141,22 +158,12 @@ impl ListenBrainz {
             self.listened += elapsed.min(Duration::from_secs(1)).as_secs_f64();
         }
         self.last_tick = np.is_playing.then_some(now);
+    }
 
-        if !self.sent_now_playing
-            && self.listened >= ListenBrainzDefaults::NOW_PLAYING_DELAY_SECONDS
-        {
-            self.sent_now_playing = true;
-            self.send(np, ListenType::PlayingNow, None, &token).await;
-        }
-        let duration = np.duration;
-        if !self.submitted
-            && duration >= ListenBrainzDefaults::MIN_SONG_DURATION
+    /// Whether a song of `duration` seconds was heard long enough to count as a listen.
+    fn has_listened_enough(&self, duration: f64) -> bool {
+        duration >= ListenBrainzDefaults::MIN_SONG_DURATION
             && self.listened >= (duration / 2.0).min(ListenBrainzDefaults::MAX_LISTEN_SECONDS)
-        {
-            self.submitted = true;
-            self.send(np, ListenType::Single, Some(self.started_at), &token)
-                .await;
-        }
     }
 
     // ponytail: a listen that fails to send is dropped, not queued; add an

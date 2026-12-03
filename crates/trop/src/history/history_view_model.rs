@@ -237,17 +237,7 @@ pub fn merge(
     let mut everywhere: HashSet<String> = local.iter().map(|e| e.event.song_id.clone()).collect();
     for (title, songs) in remote {
         if let Some(day) = day_for_title(title, today) {
-            let rows = by_day.entry(day).or_default();
-            let mut known: HashSet<String> = rows.iter().map(|r| r.song.video_id.clone()).collect();
-            for song in songs {
-                if known.insert(song.video_id.clone()) {
-                    everywhere.insert(song.video_id.clone());
-                    rows.push(HistoryRow {
-                        song: song.clone(),
-                        event: None,
-                    });
-                }
-            }
+            add_day_shelf(by_day.entry(day).or_default(), songs, &mut everywhere);
             continue;
         }
         let rows: Vec<HistoryRow> = songs
@@ -284,6 +274,20 @@ pub fn merge(
     // A stable sort: for equal dates, a day stays before the period that starts on it.
     dated.sort_by_key(|(date, _)| std::cmp::Reverse(*date));
     dated.into_iter().map(|(_, day)| day).collect()
+}
+
+/// Adds the songs of a one-day shelf that the day doesn't list yet.
+fn add_day_shelf(rows: &mut Vec<HistoryRow>, songs: &[SongItem], everywhere: &mut HashSet<String>) {
+    let mut known: HashSet<String> = rows.iter().map(|r| r.song.video_id.clone()).collect();
+    for song in songs {
+        if known.insert(song.video_id.clone()) {
+            everywhere.insert(song.video_id.clone());
+            rows.push(HistoryRow {
+                song: song.clone(),
+                event: None,
+            });
+        }
+    }
 }
 
 fn local_day(time: SystemTime, tz: &TimeZone) -> Date {

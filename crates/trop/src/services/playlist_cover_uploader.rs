@@ -72,7 +72,15 @@ impl PlaylistCoverUploader {
                     "application/x-www-form-urlencoded;charset=utf-8",
                 )
         };
+        let blob_id = Self::upload(&signed, jpeg).await?;
+        Self::attach(bridge, playlist_id, &blob_id).await
+    }
 
+    /// Uploads `jpeg` with `signed` requests; returns the image's blob id.
+    async fn upload(
+        signed: &impl Fn(&str) -> reqwest::RequestBuilder,
+        jpeg: Vec<u8>,
+    ) -> Result<String, UploadError> {
         // 1. Open an upload session.
         let start = signed(UPLOAD_URL)
             .header("X-Goog-Upload-Protocol", "resumable")
@@ -109,11 +117,19 @@ impl PlaylistCoverUploader {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or(UploadError::Rejected("image upload"))?;
-        let blob_id = reply
+        reply
             .get("encryptedBlobId")
             .and_then(Value::as_str)
-            .ok_or(UploadError::Rejected("image upload"))?;
+            .map(str::to_owned)
+            .ok_or(UploadError::Rejected("image upload"))
+    }
 
+    /// Attaches the uploaded image to the playlist and saves its new cover URL.
+    async fn attach(
+        bridge: &SyncBridge,
+        playlist_id: &str,
+        blob_id: &str,
+    ) -> Result<Option<String>, UploadError> {
         // 3. Attach the uploaded image to the playlist.
         let response = bridge
             .client

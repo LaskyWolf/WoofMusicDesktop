@@ -133,7 +133,6 @@ impl GeniusProvider {
     /// description), which can't be selected. Swift keeps it.
     fn extract_lyrics_containers(html: &str) -> Vec<String> {
         const MARKER: &str = "data-lyrics-container=\"true\"";
-        const HEADER: &str = "data-exclude-from-selection=\"true\"";
         let mut results = Vec::new();
         let mut scan = 0;
         while let Some(found) = html[scan..].find(MARKER) {
@@ -142,40 +141,9 @@ impl GeniusProvider {
             let Some(tag_close) = html[after_marker..].find('>') else {
                 break;
             };
-            let inner_start = after_marker + tag_close + 1;
-            let mut pos = inner_start;
-            let mut depth = 1;
-            let mut text = String::new();
-            // Where the text to keep starts, and how deep the header is.
-            let mut start = inner_start;
-            let mut header = None;
-            while pos < html.len() && depth > 0 {
-                let rest = &html[pos..];
-                if rest.starts_with("<div") {
-                    depth += 1;
-                    let Some(gt) = rest.find('>') else { break };
-                    if header.is_none() && rest[..gt].contains(HEADER) {
-                        header = Some(depth);
-                        text.push_str(&html[start..pos]);
-                    }
-                    pos += gt + 1;
-                } else if rest.starts_with("</div>") {
-                    if header == Some(depth) {
-                        header = None;
-                        start = pos + "</div>".len();
-                    }
-                    depth -= 1;
-                    // Swift's slice also keeps "</div" of the closing tag.
-                    if depth == 0 {
-                        text.push_str(&html[start..pos]);
-                        results.push(std::mem::take(&mut text));
-                    }
-                    pos += "</div>".len();
-                } else {
-                    pos += rest.chars().next().map_or(1, char::len_utf8);
-                }
-            }
-            scan = pos;
+            let (text, end) = ContainerReader::read(html, after_marker + tag_close + 1);
+            results.extend(text);
+            scan = end;
         }
         results
     }
@@ -184,6 +152,73 @@ impl GeniusProvider {
     fn html_to_text(html: &str) -> String {
         let s = BR.replace_all(html, "\n").replace("</p>", "\n");
         TAG.replace_all(&s, "").decoding_html_entities()
+    }
+}
+
+/// Reads one lyrics container, matching nested `<div>`s, without the header.
+struct ContainerReader<'a> {
+    html: &'a str,
+    depth: usize,
+    text: String,
+    /// Where the text to keep starts, and how deep the header is.
+    start: usize,
+    header: Option<usize>,
+}
+
+impl<'a> ContainerReader<'a> {
+    const HEADER: &'static str = "data-exclude-from-selection=\"true\"";
+
+    /// The container's text from `inner_start` (`None` when it never closes),
+    /// and where reading stopped.
+    fn read(html: &'a str, inner_start: usize) -> (Option<String>, usize) {
+        let mut reader = Self {
+            html,
+            depth: 1,
+            text: String::new(),
+            start: inner_start,
+            header: None,
+        };
+        let mut pos = inner_start;
+        while pos < html.len() && reader.depth > 0 {
+            let rest = &html[pos..];
+            pos = if rest.starts_with("<div") {
+                let Some(next) = reader.open_div(pos) else {
+                    break;
+                };
+                next
+            } else if rest.starts_with("</div>") {
+                reader.close_div(pos)
+            } else {
+                pos + rest.chars().next().map_or(1, char::len_utf8)
+            };
+        }
+        ((reader.depth == 0).then_some(reader.text), pos)
+    }
+
+    /// The `<div` at `pos`; returns where its tag ends.
+    fn open_div(&mut self, pos: usize) -> Option<usize> {
+        self.depth += 1;
+        let rest = &self.html[pos..];
+        let gt = rest.find('>')?;
+        if self.header.is_none() && rest[..gt].contains(Self::HEADER) {
+            self.header = Some(self.depth);
+            self.text.push_str(&self.html[self.start..pos]);
+        }
+        Some(pos + gt + 1)
+    }
+
+    /// The `</div>` at `pos`; returns where it ends.
+    fn close_div(&mut self, pos: usize) -> usize {
+        if self.header == Some(self.depth) {
+            self.header = None;
+            self.start = pos + "</div>".len();
+        }
+        self.depth -= 1;
+        // Swift's slice also keeps "</div" of the closing tag.
+        if self.depth == 0 {
+            self.text.push_str(&self.html[self.start..pos]);
+        }
+        pos + "</div>".len()
     }
 }
 

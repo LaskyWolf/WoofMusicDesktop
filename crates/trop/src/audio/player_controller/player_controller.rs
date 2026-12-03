@@ -498,26 +498,43 @@ impl PlayerController {
         let tiers = [(true, true), (false, true), (true, false), (false, false)]
             .into_iter()
             .filter(|(bass, effects)| (has_bass || !bass) && (has_effects || !effects));
-        let mut accepted = (false, false);
-        let mut failure = None;
-        for (bass, effects) in tiers {
-            let chain = filter_chain(
+        let (accepted, failure) = Self::set_first_accepted_chain(deck, tiers, |bass, effects| {
+            filter_chain(
                 bass_gain,
                 echo_delay,
                 bass,
                 effects,
                 equalizer.as_deref(),
                 gain,
-            );
+            )
+        });
+        self.record_filter_support(accepted, failure);
+    }
+
+    /// Sets the first chain mpv accepts, from the richest tier down. Returns
+    /// the accepted `(bass, effects)` tier and the last failure when none was.
+    fn set_first_accepted_chain(
+        deck: &MpvDeck,
+        tiers: impl Iterator<Item = (bool, bool)>,
+        chain_for: impl Fn(bool, bool) -> String,
+    ) -> ((bool, bool), Option<(String, libmpv2::Error)>) {
+        let mut failure = None;
+        for (bass, effects) in tiers {
+            let chain = chain_for(bass, effects);
             match deck.set("af", &chain) {
-                Ok(()) => {
-                    accepted = (bass, effects);
-                    failure = None;
-                    break;
-                }
+                Ok(()) => return ((bass, effects), None),
                 Err(error) => failure = Some((chain, error)),
             }
         }
+        ((false, false), failure)
+    }
+
+    /// Turns off the filters mpv rejected and logs the first chain failure.
+    fn record_filter_support(
+        &self,
+        accepted: (bool, bool),
+        failure: Option<(String, libmpv2::Error)>,
+    ) {
         let mut shared = lock(&self.shared);
         if shared.has_effect_filters && !accepted.1 {
             shared.has_effect_filters = false;
@@ -607,19 +624,7 @@ impl PlayerController {
             }
             // The spare deck reports to the crossfade only.
             if lock(decks).active != *deck {
-                let mut shared = lock(shared);
-                match event {
-                    Some(Ok(Event::FileLoaded)) => shared.events.spare_loaded = true,
-                    Some(Err(error)) => {
-                        log::warn!("Spare deck failed to load: {error}");
-                        shared.events.spare_failed = true;
-                    }
-                    Some(Ok(Event::EndFile(reason))) if reason == mpv_end_file_reason::Error => {
-                        log::warn!("Spare deck failed to load: end of file with an error");
-                        shared.events.spare_failed = true;
-                    }
-                    _ => {}
-                }
+                Self::handle_spare_event(shared, event);
                 continue;
             }
             match event {
@@ -633,6 +638,23 @@ impl PlayerController {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The spare deck's event: it only tells the crossfade whether it loaded.
+    fn handle_spare_event(shared: &Mutex<Shared>, event: Option<Result<Event, libmpv2::Error>>) {
+        let mut shared = lock(shared);
+        match event {
+            Some(Ok(Event::FileLoaded)) => shared.events.spare_loaded = true,
+            Some(Err(error)) => {
+                log::warn!("Spare deck failed to load: {error}");
+                shared.events.spare_failed = true;
+            }
+            Some(Ok(Event::EndFile(reason))) if reason == mpv_end_file_reason::Error => {
+                log::warn!("Spare deck failed to load: end of file with an error");
+                shared.events.spare_failed = true;
+            }
+            _ => {}
         }
     }
 

@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension};
 use super::badge_tally::{self, RecapBadge, RecapPlay};
 use crate::database::DbDate;
 use crate::database::database_service::DatabaseService;
+use crate::database::entities::song_entity::SongEntity;
 use crate::history::history_view_model::{RemoteSection, day_for_title, shelf_date};
 use crate::networking::models::yt_item::SongItem;
 use crate::services::download_covers::LocalSong;
@@ -255,88 +256,25 @@ fn stats(
     // A song this app played in the period is already counted: YouTube
     // history lists the app's own plays too.
     let local_ids: HashSet<&str> = local.iter().map(|p| p.song_id.as_str()).collect();
-    let mut remote_songs: HashMap<&str, &SongItem> = HashMap::new();
-    for entry in remote {
-        remote_songs
-            .entry(&entry.song.video_id)
-            .or_insert(&entry.song);
-    }
-    // Badges read local plays only: a history song's hour is unknown.
-    let remote_plays: Vec<RecapPlay> = remote
-        .iter()
-        .filter(|entry| !local_ids.contains(entry.song.video_id.as_str()))
-        .map(|entry| {
-            let seconds = if entry.song.duration > 0 {
-                entry.song.duration
-            } else {
-                UNKNOWN_SONG_SECONDS
-            };
-            let song = &entry.song;
-            RecapPlay {
-                song_id: song.video_id.clone(),
-                time: entry.time,
-                ms: play_ms(seconds.saturating_mul(1000)),
-                artist: song.artists.first().map(|a| a.name.clone()),
-                is_episode: song.music_video_type.as_deref()
-                    == Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE"),
-                ..RecapPlay::default()
-            }
-        })
-        .collect();
+    let remote_songs = remote_song_map(remote);
+    let remote_plays = remote_recap_plays(remote, &local_ids);
     let in_period: Vec<&RecapPlay> = local.into_iter().chain(remote_plays.iter()).collect();
     let total_ms: i64 = in_period.iter().map(|p| p.ms).sum();
+    let weekly = weekly_ms(&in_period, interval, tz);
 
-    let start_day = interval.start.to_zoned(tz.clone()).date();
-    let end_day = interval.end.to_zoned(tz.clone()).date();
-    let days_between = |a: Date, b: Date| a.until(b).map_or(0, |span| span.get_days() as i64);
-    let day_count = days_between(start_day, end_day).max(1);
-    // Whole weeks; the last one takes the month's leftover days.
-    let mut weekly = vec![0i64; (day_count / 7).max(1) as usize];
-    for p in &in_period {
-        let index = (days_between(start_day, p.time.to_zoned(tz.clone()).date()) / 7)
-            .clamp(0, weekly.len() as i64 - 1);
-        weekly[index as usize] += p.ms;
-    }
-
-    let music: Vec<&&RecapPlay> = in_period.iter().filter(|p| !p.is_episode).collect();
+    let music: Vec<&RecapPlay> = in_period
+        .iter()
+        .copied()
+        .filter(|p| !p.is_episode)
+        .collect();
     let mut song_plays: HashMap<&str, i64> = HashMap::new();
     for p in &music {
         *song_plays.entry(&p.song_id).or_default() += 1;
     }
-    // Most plays; ties go to the smaller id, like Swift's comparator.
-    let top_song_id = song_plays
-        .iter()
-        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
-        .map(|(id, _)| id.to_string());
-
-    let mut artist_ms: HashMap<&str, i64> = HashMap::new();
-    let mut artist_plays: HashMap<&str, i64> = HashMap::new();
-    let mut artist_song_plays: HashMap<&str, HashMap<&str, i64>> = HashMap::new();
-    for p in &music {
-        let Some(artist) = p.artist.as_deref() else {
-            continue;
-        };
-        *artist_ms.entry(artist).or_default() += p.ms;
-        *artist_plays.entry(artist).or_default() += 1;
-        *artist_song_plays
-            .entry(artist)
-            .or_default()
-            .entry(&p.song_id)
-            .or_default() += 1;
-    }
-    let mut ranked: Vec<(&str, i64)> = artist_ms.iter().map(|(k, v)| (*k, *v)).collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let top_artist_names: Vec<&str> = ranked.into_iter().take(5).map(|(name, _)| name).collect();
-    let artist_top_song: HashMap<&str, String> = top_artist_names
-        .iter()
-        .filter_map(|name| {
-            let songs = artist_song_plays.get(name)?;
-            let (id, _) = songs
-                .iter()
-                .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))?;
-            Some((*name, id.to_string()))
-        })
-        .collect();
+    let top_song_id = most_played(&song_plays);
+    let tally = ArtistTally::of(&music);
+    let top_artist_names = tally.top_names();
+    let artist_top_song = tally.top_songs(&top_artist_names);
 
     let mut ids: Vec<String> = artist_top_song.values().cloned().collect();
     ids.extend(top_song_id.clone());
@@ -345,48 +283,14 @@ fn stats(
     let songs = DatabaseService::fetch_song_map_by_ids(&ids, db)?;
     let top_song = top_song_id.and_then(|id| {
         let plays = song_plays.get(id.as_str()).copied().unwrap_or(0);
-        if let Some(song) = songs.get(&id) {
-            return Some(RecapSong {
-                title: song.title.clone(),
-                artist: song.artist_name.clone(),
-                thumbnail_url: song.thumbnail_url.clone(),
-                plays,
-                id,
-            });
-        }
-        remote_songs.get(id.as_str()).map(|song| RecapSong {
-            title: song.title.clone(),
-            artist: song.artists.first().map(|a| a.name.clone()),
-            thumbnail_url: song.thumbnail_url.clone(),
-            plays,
-            id,
-        })
+        recap_song(id, plays, &songs, &remote_songs)
     });
     let mut top_artists = Vec::new();
     for name in top_artist_names {
-        let picture: Option<String> = db
-            .query_row(
-                "SELECT thumbnail_url FROM artist WHERE name = ? AND thumbnail_url IS NOT NULL LIMIT 1",
-                [name],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let song_cover = artist_top_song.get(name).and_then(|id| {
-            songs
-                .get(id)
-                .and_then(|s| s.thumbnail_url.clone())
-                .or_else(|| {
-                    remote_songs
-                        .get(id.as_str())
-                        .and_then(|s| s.thumbnail_url.clone())
-                })
-        });
-        top_artists.push(RecapArtist {
-            name: name.to_owned(),
-            minutes: artist_ms.get(name).copied().unwrap_or(0) / 60_000,
-            plays: artist_plays.get(name).copied().unwrap_or(0),
-            thumbnail_url: picture.or(song_cover),
-        });
+        let song_cover = artist_top_song
+            .get(name)
+            .and_then(|id| song_cover(id, &songs, &remote_songs));
+        top_artists.push(tally.artist(db, name, song_cover)?);
     }
 
     let badges = badge_tally::badges(plays, time_bent, tz);
@@ -409,9 +313,173 @@ fn stats(
     })
 }
 
+/// The YouTube history plays this app didn't make. Badges read local plays
+/// only: a history song's hour is unknown.
+fn remote_recap_plays(remote: &[RemotePlay], local_ids: &HashSet<&str>) -> Vec<RecapPlay> {
+    remote
+        .iter()
+        .filter(|entry| !local_ids.contains(entry.song.video_id.as_str()))
+        .map(|entry| {
+            let seconds = if entry.song.duration > 0 {
+                entry.song.duration
+            } else {
+                UNKNOWN_SONG_SECONDS
+            };
+            let song = &entry.song;
+            RecapPlay {
+                song_id: song.video_id.clone(),
+                time: entry.time,
+                ms: play_ms(seconds.saturating_mul(1000)),
+                artist: song.artists.first().map(|a| a.name.clone()),
+                is_episode: song.music_video_type.as_deref()
+                    == Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE"),
+                ..RecapPlay::default()
+            }
+        })
+        .collect()
+}
+
+/// Milliseconds per whole week of `interval`; the last week takes the
+/// month's leftover days.
+fn weekly_ms(in_period: &[&RecapPlay], interval: Interval, tz: &TimeZone) -> Vec<i64> {
+    let start_day = interval.start.to_zoned(tz.clone()).date();
+    let end_day = interval.end.to_zoned(tz.clone()).date();
+    let days_between = |a: Date, b: Date| a.until(b).map_or(0, |span| span.get_days() as i64);
+    let day_count = days_between(start_day, end_day).max(1);
+    let mut weekly = vec![0i64; (day_count / 7).max(1) as usize];
+    for p in in_period {
+        let index = (days_between(start_day, p.time.to_zoned(tz.clone()).date()) / 7)
+            .clamp(0, weekly.len() as i64 - 1);
+        weekly[index as usize] += p.ms;
+    }
+    weekly
+}
+
+/// Each history song once, by id: its first entry.
+fn remote_song_map(remote: &[RemotePlay]) -> HashMap<&str, &SongItem> {
+    let mut remote_songs: HashMap<&str, &SongItem> = HashMap::new();
+    for entry in remote {
+        remote_songs
+            .entry(&entry.song.video_id)
+            .or_insert(&entry.song);
+    }
+    remote_songs
+}
+
+/// The cover of song `id`, saved or from the history.
+fn song_cover(
+    id: &str,
+    songs: &HashMap<String, SongEntity>,
+    remote_songs: &HashMap<&str, &SongItem>,
+) -> Option<String> {
+    songs
+        .get(id)
+        .and_then(|s| s.thumbnail_url.clone())
+        .or_else(|| remote_songs.get(id).and_then(|s| s.thumbnail_url.clone()))
+}
+
+/// The id with the most plays; ties go to the smaller id, like Swift's comparator.
+fn most_played(plays: &HashMap<&str, i64>) -> Option<String> {
+    plays
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+        .map(|(id, _)| id.to_string())
+}
+
+/// Song `id` from the saved songs, else from the YouTube history.
+fn recap_song(
+    id: String,
+    plays: i64,
+    songs: &HashMap<String, SongEntity>,
+    remote_songs: &HashMap<&str, &SongItem>,
+) -> Option<RecapSong> {
+    if let Some(song) = songs.get(&id) {
+        return Some(RecapSong {
+            title: song.title.clone(),
+            artist: song.artist_name.clone(),
+            thumbnail_url: song.thumbnail_url.clone(),
+            plays,
+            id,
+        });
+    }
+    remote_songs.get(id.as_str()).map(|song| RecapSong {
+        title: song.title.clone(),
+        artist: song.artists.first().map(|a| a.name.clone()),
+        thumbnail_url: song.thumbnail_url.clone(),
+        plays,
+        id,
+    })
+}
+
+/// Listening time, plays and plays per song of each artist in the period.
+#[derive(Default)]
+struct ArtistTally<'a> {
+    ms: HashMap<&'a str, i64>,
+    plays: HashMap<&'a str, i64>,
+    song_plays: HashMap<&'a str, HashMap<&'a str, i64>>,
+}
+
+impl<'a> ArtistTally<'a> {
+    fn of(music: &[&'a RecapPlay]) -> Self {
+        let mut tally = Self::default();
+        for p in music {
+            let Some(artist) = p.artist.as_deref() else {
+                continue;
+            };
+            *tally.ms.entry(artist).or_default() += p.ms;
+            *tally.plays.entry(artist).or_default() += 1;
+            *tally
+                .song_plays
+                .entry(artist)
+                .or_default()
+                .entry(&p.song_id)
+                .or_default() += 1;
+        }
+        tally
+    }
+
+    /// The five most listened artists, ties by name.
+    fn top_names(&self) -> Vec<&'a str> {
+        let mut ranked: Vec<(&str, i64)> = self.ms.iter().map(|(k, v)| (*k, *v)).collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        ranked.into_iter().take(5).map(|(name, _)| name).collect()
+    }
+
+    /// The most played song of each of `names`.
+    fn top_songs(&self, names: &[&'a str]) -> HashMap<&'a str, String> {
+        names
+            .iter()
+            .filter_map(|name| Some((*name, most_played(self.song_plays.get(name)?)?)))
+            .collect()
+    }
+
+    /// `name`'s entry, with the artist table's picture before `song_cover`.
+    fn artist(
+        &self,
+        db: &Connection,
+        name: &str,
+        song_cover: Option<String>,
+    ) -> rusqlite::Result<RecapArtist> {
+        let picture: Option<String> = db
+            .query_row(
+                "SELECT thumbnail_url FROM artist WHERE name = ? AND thumbnail_url IS NOT NULL LIMIT 1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(RecapArtist {
+            name: name.to_owned(),
+            minutes: self.ms.get(name).copied().unwrap_or(0) / 60_000,
+            plays: self.plays.get(name).copied().unwrap_or(0),
+            thumbnail_url: picture.or(song_cover),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::networking::models::yt_item::YTArtist;
 
     fn at(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -504,5 +572,55 @@ mod tests {
         assert!(stats.total_minutes >= 5, "{}", stats.total_minutes);
         assert!(stats.weekly_minutes.iter().all(|m| *m >= 0));
         assert!(stats.top_artists.iter().all(|a| a.minutes >= 0));
+    }
+
+    #[test]
+    fn history_songs_count_once_and_can_be_the_top_song() {
+        let db = DatabaseService::open_in_memory();
+        let plays = vec![song_play("a", "2026-10-02T12:00:00Z", 4, "Pup")];
+        let history = |id: &str, seconds: i64, cover: &str| RemotePlay {
+            song: SongItem {
+                video_id: id.into(),
+                title: format!("Song {id}"),
+                duration: seconds,
+                artists: vec![YTArtist {
+                    name: "Wolf".into(),
+                    id: None,
+                }],
+                thumbnail_url: Some(cover.into()),
+                ..SongItem::default()
+            },
+            time: at("2026-10-10T00:00:00Z"),
+        };
+        let remote = [
+            history("a", 600, "https://a"),
+            history("h", 0, "https://h1"),
+            history("h", 0, "https://h2"),
+        ];
+        let tz = TimeZone::UTC;
+        let interval = month_containing(at("2026-10-15T00:00:00Z"), &tz);
+        let stats = db
+            .read(|db| stats(db, &plays, &remote, interval, false, &tz))
+            .unwrap();
+        assert_eq!(stats.plays, 3);
+        assert_eq!(stats.total_minutes, 10);
+        assert_eq!(stats.weekly_minutes, vec![4, 6, 0, 0]);
+        let top = stats.top_song.unwrap();
+        assert_eq!(
+            (top.id.as_str(), top.title.as_str(), top.plays),
+            ("h", "Song h", 2)
+        );
+        assert_eq!(top.thumbnail_url.as_deref(), Some("https://h1"));
+        assert_eq!(top.artist.as_deref(), Some("Wolf"));
+        let wolf = &stats.top_artists[0];
+        assert_eq!(
+            (wolf.name.as_str(), wolf.minutes, wolf.plays),
+            ("Wolf", 6, 2)
+        );
+        assert_eq!(wolf.thumbnail_url.as_deref(), Some("https://h1"));
+        assert_eq!(
+            stats.top_artists[1].thumbnail_url.as_deref(),
+            Some("https://a")
+        );
     }
 }

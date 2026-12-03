@@ -54,13 +54,7 @@ pub fn build(db: &DatabaseService, now: SystemTime) -> Vec<Mix> {
         .fetch_top_songs_between(30, year_ago, month_ago)
         .unwrap_or_default();
 
-    let mut seen = HashSet::new();
-    let favorites: Vec<SongEntity> = top
-        .iter()
-        .chain(&liked)
-        .filter(|song| seen.insert(song.id.clone()) && is_music(song))
-        .cloned()
-        .collect();
+    let favorites = favorites(&top, &liked);
 
     let mut mixes: Vec<Mix> = [
         mix(
@@ -94,7 +88,24 @@ pub fn build(db: &DatabaseService, now: SystemTime) -> Vec<Mix> {
     .into_iter()
     .flatten()
     .collect();
-    for (index, artist) in top_artists(&top).into_iter().enumerate() {
+    mixes.extend(artist_mixes(&top, &favorites));
+    mixes
+}
+
+/// The most played songs, then the liked ones, each once and music only.
+fn favorites(top: &[SongEntity], liked: &[SongEntity]) -> Vec<SongEntity> {
+    let mut seen = HashSet::new();
+    top.iter()
+        .chain(liked)
+        .filter(|song| seen.insert(song.id.clone()) && is_music(song))
+        .cloned()
+        .collect()
+}
+
+/// A mix of `favorites` for each of the two most played artists.
+fn artist_mixes(top: &[SongEntity], favorites: &[SongEntity]) -> Vec<Mix> {
+    let mut mixes = Vec::new();
+    for (index, artist) in top_artists(top).into_iter().enumerate() {
         let songs: Vec<SongEntity> = favorites
             .iter()
             .filter(|song| song.artist_name.as_deref() == Some(artist.as_str()))

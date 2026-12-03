@@ -133,10 +133,8 @@ impl LyricsParsing {
         let mut keyed: Vec<(f64, LyricLine)> = Vec::new();
         for line in split_lines(raw) {
             let Some((times, text)) = Self::parse_lrc_timestamps(line) else {
-                let text = line.trim();
-                if keep_untimed && !text.is_empty() && !METADATA_TAG.is_match(text) {
-                    let key = keyed.last().map_or(f64::NEG_INFINITY, |(key, _)| *key);
-                    keyed.push((key, LyricLine::new(text, None)));
+                if keep_untimed {
+                    Self::push_untimed(&mut keyed, line);
                 }
                 continue;
             };
@@ -153,22 +151,37 @@ impl LyricsParsing {
         }
         keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut lines: Vec<LyricLine> = keyed.into_iter().map(|(_, line)| line).collect();
-        // `[offset:+500]` in ms: a positive offset shows the lyrics earlier.
+        Self::apply_offset(&mut lines, raw);
+        lines
+    }
+
+    /// An untimed line, unless blank or a metadata tag: it stays right after
+    /// the line before it.
+    fn push_untimed(keyed: &mut Vec<(f64, LyricLine)>, line: &str) {
+        let text = line.trim();
+        if !text.is_empty() && !METADATA_TAG.is_match(text) {
+            let key = keyed.last().map_or(f64::NEG_INFINITY, |(key, _)| *key);
+            keyed.push((key, LyricLine::new(text, None)));
+        }
+    }
+
+    /// `[offset:+500]` in ms: a positive offset shows the lyrics earlier.
+    fn apply_offset(lines: &mut [LyricLine], raw: &str) {
         let offset = split_lines(raw)
             .find_map(|line| OFFSET_TAG.captures(line.trim()))
             .and_then(|tag| tag[1].parse::<f64>().ok())
             .map_or(0.0, |ms| ms / 1000.0);
-        if offset != 0.0 {
-            let shift = |t: f64| (t - offset).max(0.0);
-            for line in &mut lines {
-                line.start_time = line.start_time.map(shift);
-                for word in line.words.iter_mut().flatten() {
-                    word.start_time = shift(word.start_time);
-                    word.end_time = word.end_time.map(shift);
-                }
+        if offset == 0.0 {
+            return;
+        }
+        let shift = |t: f64| (t - offset).max(0.0);
+        for line in lines {
+            line.start_time = line.start_time.map(shift);
+            for word in line.words.iter_mut().flatten() {
+                word.start_time = shift(word.start_time);
+                word.end_time = word.end_time.map(shift);
             }
         }
-        lines
     }
 
     /// Enhanced LRC word tags: `<00:12.00>Never <00:12.50>gonna<00:13.25>`.

@@ -301,32 +301,38 @@ impl HomeViewModel {
     }
 
     fn order_sections(&self, sections: Vec<HomeSection>) -> Vec<HomeSection> {
-        let mut filtered = Vec::new();
-        for section in sections {
-            // Videos aren't supported, so YouTube's video shelves are dropped,
-            // along with shelves that repeat Library, Explore or local sections.
-            if let HomeSection::HomePage(page_section, _) = &section
-                && Self::is_hidden_server_shelf(&page_section.title)
-            {
-                continue;
-            }
-            let f = self.apply_filters(section);
-            // Kept while empty: pinned songs fill it. Off hides pinned songs too.
-            if matches!(f, HomeSection::QuickPicks(_)) {
-                if self.show_quick_picks {
-                    filtered.push(f);
-                }
-                continue;
-            }
-            if !f.items().is_empty() {
-                filtered.push(f);
-            }
-        }
+        let filtered = sections
+            .into_iter()
+            .filter_map(|section| self.shown_section(section))
+            .collect();
+        let mut ordered = Self::dedup_by_id(filtered);
+        // Stable sort: ties on weight keep first-seen order.
+        ordered.sort_by_key(|s| std::cmp::Reverse(Self::section_weight(s)));
+        ordered
+    }
 
-        // Keeps first-seen order; a later section with the same id and more
-        // items replaces the earlier one in place.
+    /// `section` with the filters applied, or `None` when it is hidden.
+    fn shown_section(&self, section: HomeSection) -> Option<HomeSection> {
+        // Videos aren't supported, so YouTube's video shelves are dropped,
+        // along with shelves that repeat Library, Explore or local sections.
+        if let HomeSection::HomePage(page_section, _) = &section
+            && Self::is_hidden_server_shelf(&page_section.title)
+        {
+            return None;
+        }
+        let f = self.apply_filters(section);
+        // Kept while empty: pinned songs fill it. Off hides pinned songs too.
+        if matches!(f, HomeSection::QuickPicks(_)) {
+            return self.show_quick_picks.then_some(f);
+        }
+        (!f.items().is_empty()).then_some(f)
+    }
+
+    /// Keeps first-seen order; a later section with the same id and more
+    /// items replaces the earlier one in place.
+    fn dedup_by_id(sections: Vec<HomeSection>) -> Vec<HomeSection> {
         let mut by_id: Vec<(String, HomeSection)> = Vec::new();
-        for section in filtered {
+        for section in sections {
             let id = section.id();
             match by_id.iter_mut().find(|(existing, _)| *existing == id) {
                 Some((_, existing)) => {
@@ -337,10 +343,7 @@ impl HomeViewModel {
                 None => by_id.push((id, section)),
             }
         }
-        let mut ordered: Vec<HomeSection> = by_id.into_iter().map(|(_, s)| s).collect();
-        // Stable sort: ties on weight keep first-seen order.
-        ordered.sort_by_key(|s| std::cmp::Reverse(Self::section_weight(s)));
-        ordered
+        by_id.into_iter().map(|(_, s)| s).collect()
     }
 
     pub fn is_hidden_server_shelf(title: &str) -> bool {

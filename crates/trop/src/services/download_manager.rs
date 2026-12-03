@@ -336,35 +336,52 @@ impl DownloadManager {
         if LocalSong::is_local(&video_id) {
             return Ok(false);
         }
-        let token = {
-            let mut inner = self.inner();
-            if let Some(ActiveDownload {
-                state: DownloadState::Downloading(_),
-                ..
-            }) = inner.downloads.get(&video_id)
-            {
-                return Ok(false);
-            }
-            if !inner.batch.contains(&video_id) {
-                inner.join_batch([&video_id]);
-            }
-            inner.next_token += 1;
-            let token = inner.next_token;
-            inner.tokens.insert(video_id.clone(), token);
-            inner.downloads.insert(
-                video_id.clone(),
-                ActiveDownload {
-                    song: song.clone(),
-                    state: DownloadState::Downloading(0.0),
-                },
-            );
-            token
+        let Some(token) = self.start_run(&song) else {
+            return Ok(false);
         };
         // Queued downloads stay at 0 until a slot frees up.
         let result = match self.slots.acquire().await {
             Ok(_slot) => self.run(&song, token, resolve).await,
             Err(_) => Err(Stop::Cancelled),
         };
+        self.finish_run(video_id, token, result)
+    }
+
+    /// Marks `song` as downloading and returns its run's token, or `None`
+    /// when it is already downloading.
+    fn start_run(&self, song: &SongItem) -> Option<u64> {
+        let video_id = &song.video_id;
+        let mut inner = self.inner();
+        if let Some(ActiveDownload {
+            state: DownloadState::Downloading(_),
+            ..
+        }) = inner.downloads.get(video_id)
+        {
+            return None;
+        }
+        if !inner.batch.contains(video_id) {
+            inner.join_batch([video_id]);
+        }
+        inner.next_token += 1;
+        let token = inner.next_token;
+        inner.tokens.insert(video_id.clone(), token);
+        inner.downloads.insert(
+            video_id.clone(),
+            ActiveDownload {
+                song: song.clone(),
+                state: DownloadState::Downloading(0.0),
+            },
+        );
+        Some(token)
+    }
+
+    /// Records how run `token` of `video_id` ended.
+    fn finish_run(
+        &self,
+        video_id: String,
+        token: u64,
+        result: Result<(), Stop>,
+    ) -> Result<bool, String> {
         let mut inner = self.inner();
         // A newer run for this id owns the state.
         if inner.tokens.get(&video_id) != Some(&token) {
@@ -461,17 +478,7 @@ impl DownloadManager {
         let mut written = 0_u64;
         let mut total = None;
         loop {
-            let mut response = self
-                .http
-                .get(url)
-                .header(reqwest::header::USER_AGENT, "Mozilla/5.0")
-                .header(
-                    reqwest::header::RANGE,
-                    format!("bytes={written}-{}", written + RANGE_CHUNK - 1),
-                )
-                .send()
-                .await?
-                .error_for_status()?;
+            let mut response = self.request_range(url, written).await?;
             // A server without ranges answers 200 with the whole file.
             let ranged = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
             total = if ranged {
@@ -481,11 +488,7 @@ impl DownloadManager {
             };
             let start = written;
             while let Some(chunk) = response.chunk().await? {
-                if !self.is_current(video_id, token) {
-                    return Err(Stop::Cancelled);
-                }
-                file.write_all(&chunk)?;
-                written += chunk.len() as u64;
+                written += self.write_chunk(&mut file, &chunk, video_id, token)?;
                 self.set_progress(video_id, token, progress(written, total));
             }
             if !ranged || written == start || total.is_none_or(|total| written >= total) {
@@ -493,14 +496,37 @@ impl DownloadManager {
             }
         }
         file.flush()?;
-        // A dropped connection can end the body early without an error.
-        if total.is_some_and(|total| total != written) || written < MINIMUM_AUDIO_BYTES {
-            log::error!("Download of {video_id} cut short: {written} of {total:?} bytes");
-            return Err(Stop::Failed(
-                "The download stopped early. Try again.".to_owned(),
-            ));
+        check_complete(video_id, written, total)
+    }
+
+    /// Asks for the `RANGE_CHUNK` bytes of `url` from `written` on.
+    async fn request_range(&self, url: &str, written: u64) -> Result<reqwest::Response, Stop> {
+        Ok(self
+            .http
+            .get(url)
+            .header(reqwest::header::USER_AGENT, "Mozilla/5.0")
+            .header(
+                reqwest::header::RANGE,
+                format!("bytes={written}-{}", written + RANGE_CHUNK - 1),
+            )
+            .send()
+            .await?
+            .error_for_status()?)
+    }
+
+    /// Writes `chunk` unless the run was cancelled; returns its length.
+    fn write_chunk(
+        &self,
+        file: &mut std::fs::File,
+        chunk: &[u8],
+        video_id: &str,
+        token: u64,
+    ) -> Result<u64, Stop> {
+        if !self.is_current(video_id, token) {
+            return Err(Stop::Cancelled);
         }
-        Ok(())
+        file.write_all(chunk)?;
+        Ok(chunk.len() as u64)
     }
 
     fn is_current(&self, video_id: &str, token: u64) -> bool {
@@ -699,6 +725,17 @@ impl DownloadManager {
 }
 
 /// The full size in a `Content-Range: bytes 0-99/1234` header.
+/// A dropped connection can end the body early without an error.
+fn check_complete(video_id: &str, written: u64, total: Option<u64>) -> Result<(), Stop> {
+    if total.is_some_and(|total| total != written) || written < MINIMUM_AUDIO_BYTES {
+        log::error!("Download of {video_id} cut short: {written} of {total:?} bytes");
+        return Err(Stop::Failed(
+            "The download stopped early. Try again.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn content_range_total(response: &reqwest::Response) -> Option<u64> {
     let header = response.headers().get(reqwest::header::CONTENT_RANGE)?;
     header.to_str().ok()?.rsplit_once('/')?.1.parse().ok()

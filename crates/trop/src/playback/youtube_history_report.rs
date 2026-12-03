@@ -88,15 +88,33 @@ impl YouTubeHistoryReport {
         if auth.sapisid.is_none() || auth.cookies.is_empty() {
             return true;
         }
+        let Some(tracking) = self
+            .fetch_tracking(client, signature_timestamp, auth.account_id())
+            .await
+        else {
+            Self::note(Err("YouTube answered as if signed out".into()));
+            return false;
+        };
+        self.open_play(client, &tracking).await;
+        if let Some(url) = self.watch(seconds, true) {
+            Self::send(client, url).await;
+        }
+        true
+    }
+
+    /// The play's tracking addresses; `None` when YouTube answers as if signed out.
+    async fn fetch_tracking(
+        &self,
+        client: &InnerTubeClient,
+        signature_timestamp: Option<i64>,
+        account_id: Option<&str>,
+    ) -> Option<Result<Value, String>> {
         // As Swift sends it. YouTube refuses some requests that name the
         // account, so without an answer it's asked again without the name.
         let mut tracking = Err(String::new());
-        for account in auth.account_id().map(Some).into_iter().chain([None]) {
+        for account in account_id.map(Some).into_iter().chain([None]) {
             tracking = match self.player(client, signature_timestamp, account).await {
-                Ok(answer) if is_signed_out(&answer) => {
-                    Self::note(Err("YouTube answered as if signed out".into()));
-                    return false;
-                }
+                Ok(answer) if is_signed_out(&answer) => return None,
                 Ok(mut answer) => match answer.remove("playbackTracking") {
                     Some(tracking) => Ok(tracking),
                     None => Err(format!(
@@ -110,22 +128,23 @@ impl YouTubeHistoryReport {
                 break;
             }
         }
-        let address = |key: &str| match &tracking {
+        Some(tracking)
+    }
+
+    /// Keeps the watch-time address and reports the play's start.
+    async fn open_play(&self, client: &InnerTubeClient, tracking: &Result<Value, String>) {
+        let address = |key: &str| match tracking {
             Ok(tracking) => tracking[key]["baseUrl"].as_str(),
             Err(_) => None,
         };
         self.lock().watchtime_url = address("videostatsWatchtimeUrl").map(str::to_owned);
         let playback = address("videostatsPlaybackUrl")
             .and_then(|playback| self.address(playback, &[("cmt", text(0.0))]));
-        match (playback, &tracking) {
+        match (playback, tracking) {
             (Some(url), _) => Self::send(client, url).await,
             (None, Err(problem)) => Self::note(Err(problem.clone())),
             (None, Ok(_)) => Self::note(Err("no usable tracking address".into())),
         }
-        if let Some(url) = self.watch(seconds, true) {
-            Self::send(client, url).await;
-        }
-        true
     }
 
     /// Swift `SignedInnerTube.post("player", …)`.

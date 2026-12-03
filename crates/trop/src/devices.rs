@@ -474,38 +474,9 @@ async fn connection(
     events: &mpsc::UnboundedSender<Event>,
     check: &Notify,
 ) -> End {
-    let lost = End::Lost(Duration::ZERO);
-    // "https" becomes "wss", "http" becomes "ws".
-    let url = format!(
-        "{}/api/sync/live/{CHANNEL}",
-        server.replacen("http", "ws", 1)
-    );
-    let (Ok(mut request), Ok(mut token), Ok(id)) = (
-        url.into_client_request(),
-        HeaderValue::try_from(format!("Bearer {code}")),
-        HeaderValue::try_from(from),
-    ) else {
-        return lost;
-    };
-    token.set_sensitive(true);
-    request.headers_mut().insert(AUTHORIZATION, token);
-    request.headers_mut().insert(ID_HEADER, id);
-    // It follows no redirect, so the code can't be sent on to another server.
-    let connect = tokio::time::timeout(CONNECT, tokio_tungstenite::connect_async(request));
-    let connected = tokio::select! {
-        connected = connect => connected,
-        () = check.notified() => return End::Retried,
-    };
-    let socket = match connected {
-        Ok(Ok((socket, _))) => socket,
-        Ok(Err(Error::Http(answer))) => {
-            return match answer.status() {
-                StatusCode::UNAUTHORIZED => End::UnknownCode,
-                StatusCode::NOT_FOUND => End::Missing,
-                _ => lost,
-            };
-        }
-        _ => return lost,
+    let socket = match connect(server, code, from, check).await {
+        Ok(socket) => socket,
+        Err(end) => return end,
     };
     let opened = Instant::now();
     let (mut sink, mut source) = socket.split();
@@ -540,15 +511,7 @@ async fn connection(
                 heard = Instant::now();
                 answer = None;
                 match frame {
-                    Some(Ok(Frame::Text(text))) => {
-                        if let Some(message) = open(code, &text)
-                            && message.from != from
-                            && message.is_for(from)
-                            && seen.insert(message.id.clone())
-                        {
-                            let _ = events.send(Event::Received(Box::new(message)));
-                        }
-                    }
+                    Some(Ok(Frame::Text(text))) => deliver(code, from, &text, &mut seen, events),
                     Some(Ok(Frame::Close(Some(close)))) if u16::from(close.code) == REPLACED => {
                         return End::SameId;
                     }
@@ -563,6 +526,61 @@ async fn connection(
         }
     }
     End::Lost(opened.elapsed())
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Opens the relay's socket, or tells how the attempt ended.
+async fn connect(server: &str, code: &SyncCode, from: &str, check: &Notify) -> Result<Socket, End> {
+    let lost = End::Lost(Duration::ZERO);
+    // "https" becomes "wss", "http" becomes "ws".
+    let url = format!(
+        "{}/api/sync/live/{CHANNEL}",
+        server.replacen("http", "ws", 1)
+    );
+    let (Ok(mut request), Ok(mut token), Ok(id)) = (
+        url.into_client_request(),
+        HeaderValue::try_from(format!("Bearer {code}")),
+        HeaderValue::try_from(from),
+    ) else {
+        return Err(lost);
+    };
+    token.set_sensitive(true);
+    request.headers_mut().insert(AUTHORIZATION, token);
+    request.headers_mut().insert(ID_HEADER, id);
+    // It follows no redirect, so the code can't be sent on to another server.
+    let connect = tokio::time::timeout(CONNECT, tokio_tungstenite::connect_async(request));
+    let connected = tokio::select! {
+        connected = connect => connected,
+        () = check.notified() => return Err(End::Retried),
+    };
+    match connected {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(Error::Http(answer))) => Err(match answer.status() {
+            StatusCode::UNAUTHORIZED => End::UnknownCode,
+            StatusCode::NOT_FOUND => End::Missing,
+            _ => lost,
+        }),
+        _ => Err(lost),
+    }
+}
+
+/// Passes on a frame for this device that it hasn't seen yet.
+fn deliver(
+    code: &SyncCode,
+    from: &str,
+    text: &str,
+    seen: &mut HashSet<String>,
+    events: &mpsc::UnboundedSender<Event>,
+) {
+    if let Some(message) = open(code, text)
+        && message.from != from
+        && message.is_for(from)
+        && seen.insert(message.id.clone())
+    {
+        let _ = events.send(Event::Received(Box::new(message)));
+    }
 }
 
 /// `None` when it isn't from a device with this code, or is of a newer kind.
@@ -710,6 +728,38 @@ mod tests {
         }
     }
 
+    /// What the pretend relay sends: only "6" (once) and "7" are for "me".
+    fn relay_frames(code: &SyncCode) -> Vec<String> {
+        let message = |from: &str, id: &str, to: Option<&str>, body: Body| {
+            let message = Message {
+                from: from.into(),
+                id: id.into(),
+                at: 0,
+                to: to.map(Into::into),
+                body,
+            };
+            serde_json::to_vec(&message).unwrap()
+        };
+        let seal = |message: Vec<u8>| code.seal(BOX, &message).to_string();
+        let stranger = SyncCode::parse("0000-0000-0000-0000").unwrap();
+        vec![
+            "pong".to_owned(),
+            "{".to_owned(),
+            stranger
+                .seal(BOX, &message("a", "0", None, Body::Bye {}))
+                .to_string(),
+            code.seal("woofmusic.settings", &message("a", "1", None, Body::Bye {}))
+                .to_string(),
+            seal(br#"{"type":"dance","from":"a","id":"2","at":0}"#.to_vec()),
+            seal(message("me", "3", None, Body::Bye {})),
+            seal(message("a", "4", Some("other"), Body::Take {})),
+            seal(message("a", "5", None, Body::Take {})),
+            seal(message("a", "6", Some("me"), Body::Take {})),
+            seal(message("a", "6", Some("me"), Body::Take {})),
+            seal(message("a", "7", None, Body::Bye {})),
+        ]
+    }
+
     /// A pretend relay: what isn't for this device, comes twice or can't be
     /// opened isn't passed on. A lost connection is opened again.
     #[tokio::test(start_paused = true)]
@@ -725,34 +775,7 @@ mod tests {
                 let hello = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 let hello = open(&code, &hello).unwrap();
                 assert!(matches!(hello.body, Body::Hello { .. }) && hello.from == "me");
-                let message = |from: &str, id: &str, to: Option<&str>, body: Body| {
-                    let message = Message {
-                        from: from.into(),
-                        id: id.into(),
-                        at: 0,
-                        to: to.map(Into::into),
-                        body,
-                    };
-                    serde_json::to_vec(&message).unwrap()
-                };
-                let seal = |message: Vec<u8>| code.seal(BOX, &message).to_string();
-                let stranger = SyncCode::parse("0000-0000-0000-0000").unwrap();
-                for frame in [
-                    "pong".to_owned(),
-                    "{".to_owned(),
-                    stranger
-                        .seal(BOX, &message("a", "0", None, Body::Bye {}))
-                        .to_string(),
-                    code.seal("woofmusic.settings", &message("a", "1", None, Body::Bye {}))
-                        .to_string(),
-                    seal(br#"{"type":"dance","from":"a","id":"2","at":0}"#.to_vec()),
-                    seal(message("me", "3", None, Body::Bye {})),
-                    seal(message("a", "4", Some("other"), Body::Take {})),
-                    seal(message("a", "5", None, Body::Take {})),
-                    seal(message("a", "6", Some("me"), Body::Take {})),
-                    seal(message("a", "6", Some("me"), Body::Take {})),
-                    seal(message("a", "7", None, Body::Bye {})),
-                ] {
+                for frame in relay_frames(&code) {
                     ws.send(Frame::text(frame)).await.unwrap();
                 }
                 drop(ws);

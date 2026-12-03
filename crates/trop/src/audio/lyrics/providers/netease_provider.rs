@@ -59,45 +59,7 @@ impl NeteaseProvider {
         let mut best_index = 0;
         let mut best_score = f64::NEG_INFINITY;
         for (i, song) in songs.iter().enumerate() {
-            let name = Self::normalize(song.get("name").and_then(Value::as_str).unwrap_or(""));
-            let artists: Vec<String> = song
-                .get("artists")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|a| a.get("name").and_then(Value::as_str).map(Self::normalize))
-                .collect();
-            let album = Self::normalize(
-                song.get("album")
-                    .and_then(|a| a.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-            );
-            let sdur = song.get("duration").and_then(Value::as_i64).unwrap_or(0);
-
-            let mut score = 0.0;
-            if name == clean_title {
-                score += 100.0;
-            } else if name.contains(clean_title) || clean_title.contains(&name) {
-                score += 60.0;
-            } else {
-                score -= 30.0;
-            }
-            if !query_artist.is_empty()
-                && artists
-                    .iter()
-                    .any(|a| a.contains(&query_artist) || query_artist.contains(a.as_str()))
-            {
-                score += 80.0;
-            } else if !query_artist.is_empty() {
-                score -= 20.0;
-            }
-            if !expected_album.is_empty() && album == expected_album {
-                score += 40.0;
-            }
-            if dur > 0 && sdur > 0 {
-                score += (30.0 - (sdur - dur).abs() as f64 / 1000.0).max(0.0);
-            }
+            let score = Self::score(song, clean_title, &query_artist, &expected_album, dur);
             if score > best_score {
                 best_score = score;
                 best_index = i;
@@ -110,6 +72,64 @@ impl NeteaseProvider {
         match songs[best_index].get("id")? {
             Value::String(id) => Some(id.clone()),
             id => Some(id.to_string()),
+        }
+    }
+
+    /// How well `song` matches: title, artist, album, then length (`dur` in ms).
+    fn score(
+        song: &JsonDict,
+        clean_title: &str,
+        query_artist: &str,
+        expected_album: &str,
+        dur: i64,
+    ) -> f64 {
+        let name = Self::normalize(song.get("name").and_then(Value::as_str).unwrap_or(""));
+        let artists: Vec<String> = song
+            .get("artists")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.get("name").and_then(Value::as_str).map(Self::normalize))
+            .collect();
+        let album = Self::normalize(
+            song.get("album")
+                .and_then(|a| a.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let sdur = song.get("duration").and_then(Value::as_i64).unwrap_or(0);
+
+        let mut score = Self::title_score(&name, clean_title);
+        score += Self::artist_score(&artists, query_artist);
+        if !expected_album.is_empty() && album == expected_album {
+            score += 40.0;
+        }
+        if dur > 0 && sdur > 0 {
+            score += (30.0 - (sdur - dur).abs() as f64 / 1000.0).max(0.0);
+        }
+        score
+    }
+
+    fn title_score(name: &str, clean_title: &str) -> f64 {
+        if name == clean_title {
+            100.0
+        } else if name.contains(clean_title) || clean_title.contains(name) {
+            60.0
+        } else {
+            -30.0
+        }
+    }
+
+    fn artist_score(artists: &[String], query_artist: &str) -> f64 {
+        if query_artist.is_empty() {
+            0.0
+        } else if artists
+            .iter()
+            .any(|a| a.contains(query_artist) || query_artist.contains(a.as_str()))
+        {
+            80.0
+        } else {
+            -20.0
         }
     }
 

@@ -404,6 +404,44 @@ impl MusicVideoPicture {
 
     /// Keeps the picture at the sound's `time` and `speed`.
     pub fn follow(&mut self, time: f64, is_playing: bool, speed: f64) {
+        let has_jumped = self.read_events();
+        if self.has_failed || !self.is_ready() {
+            return;
+        }
+        let Some(position) = self.position() else {
+            return;
+        };
+        // After a shorter video's end, its last frame stays.
+        let length = self.mpv.get_property("duration").unwrap_or(f64::INFINITY);
+        let time = time.min(length);
+        let drift = time - position;
+        if has_jumped && is_playing {
+            self.learn_lead(drift);
+        }
+        if !self.is_seeking && must_jump(drift, is_playing) {
+            self.jump(time, length, is_playing);
+        }
+        if is_playing {
+            self.set_speed(speed * (1.0 + correction(drift)));
+        }
+        self.set_paused(!is_playing);
+    }
+
+    /// A jump made while playing landed `drift` behind: jump further ahead next time.
+    fn learn_lead(&mut self, drift: f64) {
+        if !self.is_paused {
+            self.lead = (self.lead + drift).clamp(0.0, MAX_LEAD);
+        }
+    }
+
+    fn set_paused(&mut self, is_paused: bool) {
+        if self.is_paused != is_paused && self.mpv.set_property("pause", is_paused).is_ok() {
+            self.is_paused = is_paused;
+        }
+    }
+
+    /// Reads mpv's waiting events. Returns whether a jump just finished.
+    fn read_events(&mut self) -> bool {
         let mut has_jumped = false;
         while let Some(event) = self.mpv.wait_event(0.0) {
             match event {
@@ -420,43 +458,29 @@ impl MusicVideoPicture {
                 _ => {}
             }
         }
-        if self.has_failed || !self.is_ready() {
-            return;
-        }
-        let Some(position) = self.position() else {
-            return;
-        };
-        // After a shorter video's end, its last frame stays.
-        let length = self.mpv.get_property("duration").unwrap_or(f64::INFINITY);
-        let time = time.min(length);
-        let drift = time - position;
-        if has_jumped && is_playing && !self.is_paused {
-            self.lead = (self.lead + drift).clamp(0.0, MAX_LEAD);
-        }
-        if !self.is_seeking && must_jump(drift, is_playing) {
-            let lead = if is_playing { self.lead } else { 0.0 };
-            let target = (time + lead).min(length).max(0.0).to_string();
-            self.is_seeking = self
-                .mpv
-                .command("seek", &[&target, "absolute+exact"])
-                .is_ok();
-        }
-        if is_playing {
-            let speed = speed * (1.0 + correction(drift));
-            if (self.speed - speed).abs() > 0.005 && self.mpv.set_property("speed", speed).is_ok() {
-                self.speed = speed;
-            }
-        }
-        if self.is_paused == is_playing && self.mpv.set_property("pause", !is_playing).is_ok() {
-            self.is_paused = !is_playing;
+        has_jumped
+    }
+
+    /// Jumps to `time`, ahead by the learned lead while playing.
+    fn jump(&mut self, time: f64, length: f64, is_playing: bool) {
+        let lead = if is_playing { self.lead } else { 0.0 };
+        let target = (time + lead).min(length).max(0.0).to_string();
+        self.is_seeking = self
+            .mpv
+            .command("seek", &[&target, "absolute+exact"])
+            .is_ok();
+    }
+
+    /// Plays at `speed`, unless it is already close.
+    fn set_speed(&mut self, speed: f64) {
+        if (self.speed - speed).abs() > 0.005 && self.mpv.set_property("speed", speed).is_ok() {
+            self.speed = speed;
         }
     }
 
     /// Stops the picture where it is.
     pub fn pause(&mut self) {
-        if !self.is_paused && self.mpv.set_property("pause", true).is_ok() {
-            self.is_paused = true;
-        }
+        self.set_paused(true);
     }
 }
 
