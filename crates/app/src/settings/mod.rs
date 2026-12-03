@@ -8,6 +8,7 @@ pub(crate) mod integrations;
 pub(crate) mod login;
 pub(crate) mod problems;
 pub(crate) mod sync;
+mod updater;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,6 +35,7 @@ use crate::integrations::{Action, Status};
 use crate::services::Services;
 use crate::transitions::Transitions;
 use crate::{Route, Session, theme, ui};
+use updater::{Installed, Release};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -185,6 +187,24 @@ pub struct State {
 
     /// Bytes used and saved songs, read when the Downloads tab opens.
     download_stats: Option<(u64, usize)>,
+    /// Diagnostics' Updates group.
+    update: Update,
+    update_check: bool,
+    /// How this copy updates, read once: finding out writes a test file.
+    install: updater::Install,
+}
+
+#[derive(Debug, Clone, Default)]
+enum Update {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    Installing(Release),
+    /// Installed; the next start runs it.
+    Restart(Release),
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +238,25 @@ pub enum Message {
     OdesliConnect,
     OdesliDone(Result<Status, String>),
     OdesliDisconnect,
+    CheckUpdate,
+    /// The check's answer; `true` for the check at start, which only speaks up
+    /// when there is a new version.
+    UpdateChecked(Result<Option<Release>, String>, bool),
+    InstallUpdate,
+    UpdateInstalled(Result<Installed, String>),
+    /// The "Check for updates" switch.
+    UpdateCheck(bool),
+    OpenReleases,
+}
+
+/// Looks for a new version; at start only where this copy can install it.
+pub fn check_update(at_start: bool) -> Task<crate::Message> {
+    if at_start && !updater::check_at_start() {
+        return Task::none();
+    }
+    Task::perform(updater::check(), move |result| {
+        crate::Message::Settings(Message::UpdateChecked(result, at_start))
+    })
 }
 
 /// Reads the integrations' status, at start and when Settings opens.
@@ -345,6 +384,9 @@ impl State {
             problems: Vec::new(),
 
             download_stats: None,
+            update: Update::Idle,
+            update_check: updater::check_enabled(),
+            install: updater::install(),
         }
     }
 
@@ -432,6 +474,12 @@ impl State {
             message @ (Message::OdesliConnect
             | Message::OdesliDone(..)
             | Message::OdesliDisconnect) => self.update_odesli_connect(message),
+            message @ (Message::CheckUpdate
+            | Message::UpdateChecked(..)
+            | Message::InstallUpdate
+            | Message::UpdateInstalled(..)
+            | Message::UpdateCheck(..)
+            | Message::OpenReleases) => self.update_updates(message),
         }
     }
 
@@ -600,6 +648,80 @@ impl State {
                 self.odesli_key = key;
                 Task::none()
             }
+            _ => unreachable!("`update` sends only these here"),
+        }
+    }
+
+    fn update_updates(&mut self, message: Message) -> Task<crate::Message> {
+        match message {
+            Message::CheckUpdate => {
+                self.update = Update::Checking;
+                check_update(false)
+            }
+            Message::UpdateChecked(result, at_start) => {
+                let (update, notice) = match result {
+                    Ok(Some(release)) => (
+                        Update::Available(release.clone()),
+                        Some(format!(
+                            "WoofMusic {} is out: account page → Diagnostics",
+                            release.version
+                        )),
+                    ),
+                    Ok(None) => (Update::UpToDate, None),
+                    Err(error) => {
+                        log::warn!("Update check failed: {error}");
+                        (
+                            Update::Failed(format!("Couldn't check for updates: {error}")),
+                            None,
+                        )
+                    }
+                };
+                // The check at start stays quiet unless there is something new.
+                if at_start && notice.is_none() {
+                    return Task::none();
+                }
+                self.update = update;
+                notice.map_or(Task::none(), |n| Task::done(crate::Message::Notify(n)))
+            }
+            Message::InstallUpdate => {
+                let Update::Available(release) = std::mem::take(&mut self.update) else {
+                    return Task::none();
+                };
+                self.update = Update::Installing(release.clone());
+                Task::perform(updater::install_update(release), |result| {
+                    crate::Message::Settings(Message::UpdateInstalled(result))
+                })
+            }
+            Message::UpdateInstalled(result) => {
+                let Update::Installing(release) = std::mem::take(&mut self.update) else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(Installed::Restart) => self.update = Update::Restart(release),
+                    // The installer replaces the files once the app is closed.
+                    Ok(Installed::Quit) => return iced::exit(),
+                    Err(error) => {
+                        log::warn!("Update failed: {error}");
+                        self.update = Update::Failed(error);
+                    }
+                }
+                Task::none()
+            }
+            Message::UpdateCheck(on) => match updater::set_check_enabled(on) {
+                Ok(()) => {
+                    self.update_check = on;
+                    Task::none()
+                }
+                Err(error) => Task::done(crate::Message::Notify(format!(
+                    "Couldn't save the setting: {error}"
+                ))),
+            },
+            Message::OpenReleases => match integrations::open_in_browser(updater::RELEASES_PAGE) {
+                Err(error) => Task::done(crate::Message::Notify(format!(
+                    "Couldn't open the browser: {error}"
+                ))),
+                Ok(()) => Task::none(),
+            },
             _ => unreachable!("`update` sends only these here"),
         }
     }
@@ -1172,6 +1294,10 @@ impl State {
         ]
         .spacing(8);
         column![
+            ui::section_title("Updates"),
+            Space::new().height(12),
+            self.updates(),
+            Space::new().height(32),
             caption("Paste the report into a bug report so the problem can be found."),
             Space::new().height(12),
             row![copy, check].spacing(8).align_y(Alignment::Center),
@@ -1209,6 +1335,75 @@ impl State {
                     .collect(),
             )
         }
+    }
+
+    /// The version, the "Check for Updates" switch, and what the last check found.
+    fn updates(&self) -> Element<'_, crate::Message> {
+        let check_now = |label| Some(quiet_button(label, Some(Message::CheckUpdate)));
+        let releases = || {
+            Some(quiet_button(
+                "Open Releases Page",
+                Some(Message::OpenReleases),
+            ))
+        };
+        let (detail, control) = match &self.update {
+            Update::Idle => (caption(""), check_now("Check Now")),
+            Update::Checking => (caption("Checking…"), Some(quiet_button("Check Now", None))),
+            Update::UpToDate => (
+                caption("This is the latest version."),
+                check_now("Check Now"),
+            ),
+            Update::Available(release) => match (&self.install, &release.package) {
+                (updater::Install::Manual(reason), _) => (
+                    caption(format!("Version {} is out. {reason}", release.version)),
+                    releases(),
+                ),
+                (_, None) => (
+                    caption(format!(
+                        "Version {} is out, without a package for this system.",
+                        release.version
+                    )),
+                    releases(),
+                ),
+                (_, Some(_)) => (
+                    caption(format!("Version {} is out.", release.version)),
+                    Some(ui::accent_button(
+                        "Update",
+                        None,
+                        Some(crate::Message::Settings(Message::InstallUpdate)),
+                    )),
+                ),
+            },
+            Update::Installing(release) => (
+                caption(format!("Downloading version {}…", release.version)),
+                None,
+            ),
+            Update::Restart(release) => (
+                caption(format!(
+                    "Version {} is installed. Quit and reopen WoofMusic to use it.",
+                    release.version
+                )),
+                None,
+            ),
+            Update::Failed(error) => (error_text(error), check_now("Check Again")),
+        };
+        group(vec![
+            setting(
+                concat!("WoofMusic ", env!("CARGO_PKG_VERSION")),
+                detail,
+                control,
+            ),
+            divider(),
+            setting(
+                "Check for Updates at Start",
+                caption(
+                    "Only where this copy can install them: the AppImage, or the Windows installer.",
+                ),
+                Some(toggle(self.update_check, |on| {
+                    crate::Message::Settings(Message::UpdateCheck(on))
+                })),
+            ),
+        ])
     }
 
     /// Swift `LastFMSettingsView`'s Options and Scrobble Configuration.

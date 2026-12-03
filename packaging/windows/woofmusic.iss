@@ -49,3 +49,5 @@ Root: HKA; Subkey: "Software\Classes\woofmusic\shell\open\command"; ValueType: s
 
 [Run]
 Filename: "{app}\woofmusic.exe"; Description: "{cm:LaunchProgram,WoofMusic}"; Flags: nowait postinstall skipifsilent
+; The app's own updater installs silently: reopen it afterwards.
+Filename: "{app}\woofmusic.exe"; Flags: nowait; Check: WizardSilent

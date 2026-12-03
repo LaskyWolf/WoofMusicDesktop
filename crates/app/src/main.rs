@@ -2807,7 +2807,9 @@ mod tests {
         let search = app.dock().search;
         let at = Point::new(search.center_x(), search.y + search.height - 4.0);
         let _ = app.update(Message::GlassPress(Some(at)));
-        let _ = app.update(Message::GlassPress(Some(at + iced::Vector::new(-30.0, 0.0))));
+        let _ = app.update(Message::GlassPress(Some(
+            at + iced::Vector::new(-30.0, 0.0),
+        )));
         std::thread::sleep(Duration::from_millis(400));
         let (held, blur) = app.bounced(search);
         assert!(held.width > search.width * 1.1, "{held:?}");
@@ -2903,11 +2905,15 @@ mod tests {
             let mut ui = Simulator::with_size(iced::Settings::default(), app.window, app.view());
             let _ = ui.snapshot(&iced::Theme::Dark);
             ui.point_at(at);
-            ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+            ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))]);
             ui.into_messages().collect()
         };
         assert!(
-            messages.iter().any(|m| matches!(m, Message::GlassPress(Some(_)))),
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::GlassPress(Some(_)))),
             "{messages:?}"
         );
         for message in messages {
@@ -2936,7 +2942,9 @@ mod tests {
         assert_eq!((home, explore), (None, None));
         assert!(library.is_some_and(|t| t > 0.05), "{library:?}");
         assert!(app.tab_popping());
-        std::thread::sleep(Duration::from_secs_f32(crate::components::tab_glyphs::LONGEST));
+        std::thread::sleep(Duration::from_secs_f32(
+            crate::components::tab_glyphs::LONGEST,
+        ));
         assert_eq!(app.tab_moves()[1], None);
         assert!(!app.tab_popping());
     }

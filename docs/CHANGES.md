@@ -63,10 +63,10 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ### 2026-12-03 · Updates
 - At start, the AppImage and the Windows installer copy check GitHub Releases for a newer version and say so above the player bar.
-- Settings → Diagnostics → Updates shows the version, checks on demand, and installs the update. The download is kept only if it matches the release's `.sha256` file. The AppImage is replaced in place and the new version runs at the next start; on Windows the installer runs silently and reopens the app.
+- Diagnostics (on the account page) → Updates shows the version, checks on demand, and installs the update. The download is kept only if it matches the release's `.sha256` file. The AppImage is replaced in place and the new version runs at the next start; on Windows the installer runs silently and reopens the app.
 - Copies that can't update themselves (a `cargo` build, a read-only folder, an all-users Windows install) say why and link the Releases page.
 - The "Check for Updates at Start" switch turns the check at start off.
-- Desktop: `crates/app/src/updater.rs`, `crates/app/src/settings.rs`, `.github/workflows/build.yml` (`.sha256` files), `packaging/windows/woofmusic.iss` (reopen after a silent install). Branch `feat/auto-update`.
+- Desktop: `crates/app/src/settings/updater.rs`, `crates/app/src/settings/mod.rs`, `crates/app/src/startup.rs`, `.github/workflows/build.yml` (`.sha256` files), `packaging/windows/woofmusic.iss` (reopen after a silent install).
 - iOS: `desktop only` (the App Store updates WoofMusic).
 
 ### 2026-12-03 · Top bar

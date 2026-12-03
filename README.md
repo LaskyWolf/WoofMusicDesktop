@@ -45,6 +45,16 @@ There is no release yet: [build it from source](#build-from-source). Once a rele
   Everything the app needs is inside the file.
 - **Windows 10/11** (x64): run `WoofMusic-<version>-setup.exe`. It installs for your user only, without admin rights. The sign-in window uses Microsoft Edge WebView2, which Windows 11 includes; on Windows 10 install it from <https://developer.microsoft.com/microsoft-edge/webview2/> if sign-in does not open.
 
+### Updates
+
+At start, the app checks the Releases page for a newer version and tells you above the player bar. Install it from the account page: **Diagnostics → Updates → Update**.
+
+- The app keeps a download only if its SHA-256 matches the `.sha256` file published with the release. Otherwise it deletes the download and shows an error.
+- **AppImage**: the new file replaces the old one. Quit and reopen the app to use it. The AppImage's folder must be writable.
+- **Windows**: the new installer runs silently, closes the app and reopens it.
+- A copy built from source, or installed for all users on Windows, doesn't check at start. **Check Now** still tells you about a new version and opens the Releases page.
+- Turn off **Check for Updates at Start** in the same place to stop the check. The app then contacts GitHub only when you press **Check Now**.
+
 ## Sync
 
 Settings Sync, on the account page, connects the app to WoofMusic on iPhone and to other computers, through Woof Cloud. Everything is encrypted before it leaves the device. Make a code on one device and enter it on the others.

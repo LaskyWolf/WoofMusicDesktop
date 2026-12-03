@@ -49,6 +49,7 @@ impl App {
                 media_controls::attach(),
                 saved,
                 settings::load(),
+                settings::check_update(true),
                 sync::load_code(),
                 stats,
                 profile::dev_open(),

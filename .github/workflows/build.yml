@@ -52,6 +52,14 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$("${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0' }}".TrimStart('v'))" packaging\windows\woofmusic.iss
+      # The app's updater installs a package only if it matches its .sha256 file.
+      - name: Checksums
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          for file in WoofMusic-x86_64.AppImage target/installer/*.exe; do
+            [ -f "$file" ] && (cd "$(dirname "$file")" && sha256sum "$(basename "$file")" > "$(basename "$file").sha256")
+          done
       # Opens the app, saves a picture of its first page and quits.
       - name: Launch on Windows
         if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && runner.os == 'Windows'
@@ -75,5 +83,7 @@ jobs:
         with:
           files: |
             WoofMusic-x86_64.AppImage
+            WoofMusic-x86_64.AppImage.sha256
             target/installer/*.exe
+            target/installer/*.exe.sha256
           fail_on_unmatched_files: false
