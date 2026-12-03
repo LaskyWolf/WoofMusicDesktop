@@ -435,38 +435,13 @@ impl MutationService {
         song_count: i64,
         duration: i64,
     ) -> Result<(), SyncError> {
-        let mut resolved_playlist_id = playlist_id.filter(|p| !p.is_empty()).map(str::to_string);
         let fetched_album = self.store.fetch_album(browse_id)?;
-        if resolved_playlist_id.is_none() {
-            resolved_playlist_id = fetched_album
-                .as_ref()
-                .and_then(|a| a.playlist_id.clone())
-                .filter(|p| !p.is_empty());
-        }
-        if resolved_playlist_id.is_none() {
-            resolved_playlist_id = self.album_playlist_id(browse_id).await?;
-        }
-        let entity = match fetched_album.clone() {
-            Some(mut existing) => {
-                existing.bookmarked_at = Some(SystemTime::now());
-                if let Some(thumbnail_url) = thumbnail_url {
-                    existing.thumbnail_url = Some(thumbnail_url.to_string());
-                }
-                if resolved_playlist_id.is_some() {
-                    existing.playlist_id = resolved_playlist_id.clone();
-                }
-                if !title.is_empty() {
-                    existing.title = title.to_string();
-                }
-                if song_count > 0 {
-                    existing.song_count = song_count;
-                }
-                if duration > 0 {
-                    existing.duration = duration;
-                }
-                existing
-            }
-            None => SyncAlbum {
+        let resolved_playlist_id = self
+            .resolve_album_playlist_id(browse_id, playlist_id, fetched_album.as_ref())
+            .await?;
+        let entity = Self::bookmarked_album(
+            fetched_album.clone(),
+            SyncAlbum {
                 id: browse_id.to_string(),
                 title: title.to_string(),
                 playlist_id: resolved_playlist_id.clone(),
@@ -476,7 +451,7 @@ impl MutationService {
                 bookmarked_at: Some(SystemTime::now()),
                 is_uploaded: false,
             },
-        };
+        );
         self.store.save_album(&entity)?;
         let Some(pid) = resolved_playlist_id else {
             SwiftyTubeLog::error(&format!(
@@ -489,16 +464,66 @@ impl MutationService {
                 self.client.rate_playlist(&pid, "LIKE", None, None).await?;
                 Ok(())
             },
-            async {
-                if let Some(original) = &fetched_album {
-                    let _ = self.store.save_album(original);
-                } else if let Ok(Some(mut restored)) = self.store.fetch_album(browse_id) {
-                    restored.bookmarked_at = None;
-                    let _ = self.store.save_album(&restored);
-                }
-            },
+            async { self.restore_album(browse_id, fetched_album.as_ref()) },
         )
         .await
+    }
+
+    /// The album's playlist id: the given one, else the stored row's, else
+    /// the one on its browse page.
+    async fn resolve_album_playlist_id(
+        &self,
+        browse_id: &str,
+        playlist_id: Option<&str>,
+        fetched_album: Option<&SyncAlbum>,
+    ) -> Result<Option<String>, SyncError> {
+        let known = playlist_id
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                fetched_album
+                    .and_then(|a| a.playlist_id.clone())
+                    .filter(|p| !p.is_empty())
+            });
+        match known {
+            Some(pid) => Ok(Some(pid)),
+            None => self.album_playlist_id(browse_id).await,
+        }
+    }
+
+    /// `fresh` merged over the stored row when there is one: bookmarked now,
+    /// keeping stored values `fresh` leaves empty.
+    fn bookmarked_album(stored: Option<SyncAlbum>, fresh: SyncAlbum) -> SyncAlbum {
+        let Some(mut existing) = stored else {
+            return fresh;
+        };
+        existing.bookmarked_at = fresh.bookmarked_at;
+        if fresh.thumbnail_url.is_some() {
+            existing.thumbnail_url = fresh.thumbnail_url;
+        }
+        if fresh.playlist_id.is_some() {
+            existing.playlist_id = fresh.playlist_id;
+        }
+        if !fresh.title.is_empty() {
+            existing.title = fresh.title;
+        }
+        if fresh.song_count > 0 {
+            existing.song_count = fresh.song_count;
+        }
+        if fresh.duration > 0 {
+            existing.duration = fresh.duration;
+        }
+        existing
+    }
+
+    /// Rollback of `save_album`: the original row, else the new row unbookmarked.
+    fn restore_album(&self, browse_id: &str, original: Option<&SyncAlbum>) {
+        if let Some(original) = original {
+            let _ = self.store.save_album(original);
+        } else if let Ok(Some(mut restored)) = self.store.fetch_album(browse_id) {
+            restored.bookmarked_at = None;
+            let _ = self.store.save_album(&restored);
+        }
     }
 
     /// Swift default: `playlist_id: None`.
@@ -597,24 +622,15 @@ impl MutationService {
         feedback_token: Option<&str>,
     ) -> Result<(), SyncError> {
         let original = self.store.fetch_podcast(browse_id)?;
-        let podcast = match original.clone() {
-            Some(mut existing) => {
-                existing.subscribed_at = Some(SystemTime::now());
-                if !name.is_empty() {
-                    existing.name = name.to_string();
-                }
-                if let Some(thumbnail_url) = thumbnail_url {
-                    existing.thumbnail_url = Some(thumbnail_url.to_string());
-                }
-                existing
-            }
-            None => SyncPodcast {
+        let podcast = Self::subscribed_podcast(
+            original.clone(),
+            SyncPodcast {
                 id: browse_id.to_string(),
                 name: name.to_string(),
                 thumbnail_url: thumbnail_url.map(str::to_string),
                 subscribed_at: Some(SystemTime::now()),
             },
-        };
+        );
         self.store.save_podcast(&podcast)?;
         let Some(token) = feedback_token else {
             let channel = channel_id.unwrap_or(browse_id);
@@ -634,16 +650,35 @@ impl MutationService {
                     .await?;
                 Ok(())
             },
-            async {
-                if let Some(original) = &original {
-                    let _ = self.store.save_podcast(original);
-                } else if let Ok(Some(mut restored)) = self.store.fetch_podcast(browse_id) {
-                    restored.subscribed_at = None;
-                    let _ = self.store.save_podcast(&restored);
-                }
-            },
+            async { self.restore_podcast(browse_id, original.as_ref()) },
         )
         .await
+    }
+
+    /// `fresh` merged over the stored row when there is one: subscribed now,
+    /// keeping the stored name and artwork `fresh` leaves empty.
+    fn subscribed_podcast(stored: Option<SyncPodcast>, fresh: SyncPodcast) -> SyncPodcast {
+        let Some(mut existing) = stored else {
+            return fresh;
+        };
+        existing.subscribed_at = fresh.subscribed_at;
+        if !fresh.name.is_empty() {
+            existing.name = fresh.name;
+        }
+        if fresh.thumbnail_url.is_some() {
+            existing.thumbnail_url = fresh.thumbnail_url;
+        }
+        existing
+    }
+
+    /// Rollback of `subscribe_podcast`: the original row, else the new row unsubscribed.
+    fn restore_podcast(&self, browse_id: &str, original: Option<&SyncPodcast>) {
+        if let Some(original) = original {
+            let _ = self.store.save_podcast(original);
+        } else if let Ok(Some(mut restored)) = self.store.fetch_podcast(browse_id) {
+            restored.subscribed_at = None;
+            let _ = self.store.save_podcast(&restored);
+        }
     }
 
     /// Swift defaults: `channel_id`/`feedback_token: None`.

@@ -132,37 +132,24 @@ impl<'a> PlaylistDetailService<'a> {
         let mut had_shelf = false;
         let mut first_page: Option<JsonDict> = None;
         loop {
-            // Continuation requests carry only the token; resending browseId
-            // makes the server ignore it and return page one again.
-            let args = match token.take() {
-                Some(continuation) => BrowseArgs {
-                    continuation: Some(continuation),
-                    ..BrowseArgs::default()
-                },
-                None => BrowseArgs::id(browse_id.clone()),
-            };
-            let json = self.client.browse(args).await?;
+            let json = self
+                .client
+                .browse(Self::page_args(token.take(), &browse_id))
+                .await?;
             if let Some(items) = Self::extract_playlist_items(&json) {
                 had_shelf = true;
                 all_items.extend(items.into_iter().cloned());
             }
             token = Self::extract_playlist_continuation(&json).map(str::to_string);
-            if first_page.is_none() {
-                first_page = Some(json);
-            }
+            first_page.get_or_insert(json);
             pages += 1;
-            if let Some(t) = &token
-                && !seen_tokens.insert(t.clone())
-            {
-                let message = format!("fetchPlaylist {playlist_id}: repeated continuation token");
-                if throw_on_truncation {
-                    return Err(InnerTubeError::TruncatedResponse(message));
-                }
-                SwiftyTubeLog::error(&format!("{message}, stopping"));
-                break;
-            }
-            if pages >= max_pages {
-                let message = format!("fetchPlaylist {playlist_id}: hit {max_pages}-page cap");
+            if let Some(message) = Self::truncation(
+                playlist_id,
+                token.as_deref(),
+                &mut seen_tokens,
+                pages,
+                max_pages,
+            ) {
                 if throw_on_truncation {
                     return Err(InnerTubeError::TruncatedResponse(message));
                 }
@@ -176,22 +163,59 @@ impl<'a> PlaylistDetailService<'a> {
 
         let first_page = first_page.unwrap_or_default();
         if !had_shelf {
-            let detail = Self::diagnose_no_shelf(&first_page);
-            SwiftyTubeLog::error(&format!("fetchPlaylist {playlist_id}: {detail}"));
-            if let Some(prompt) = Self::sign_in_prompt_text(&first_page) {
-                SwiftyTubeLog::error(&format!(
-                    "fetchPlaylist {playlist_id}: server sent a sign-in prompt ({prompt}) — session not accepted"
-                ));
-                return Err(InnerTubeError::SessionExpired);
-            }
-            return Err(InnerTubeError::InvalidResponseContent(format!(
-                "no playlist shelf in browse response ({detail})"
-            )));
+            return Err(Self::no_shelf_error(playlist_id, &first_page));
         }
         Ok(PlaylistRows {
             first_page,
             rows: all_items,
         })
+    }
+
+    /// Continuation requests carry only the token; resending browseId makes
+    /// the server ignore it and return page one again.
+    fn page_args(token: Option<String>, browse_id: &str) -> BrowseArgs {
+        match token {
+            Some(continuation) => BrowseArgs {
+                continuation: Some(continuation),
+                ..BrowseArgs::default()
+            },
+            None => BrowseArgs::id(browse_id.to_string()),
+        }
+    }
+
+    /// Why paging must stop early: a token seen before, or `pages` reaching
+    /// `max_pages`. Records `token` in `seen_tokens`.
+    fn truncation(
+        playlist_id: &str,
+        token: Option<&str>,
+        seen_tokens: &mut HashSet<String>,
+        pages: usize,
+        max_pages: usize,
+    ) -> Option<String> {
+        if let Some(t) = token
+            && !seen_tokens.insert(t.to_string())
+        {
+            return Some(format!(
+                "fetchPlaylist {playlist_id}: repeated continuation token"
+            ));
+        }
+        (pages >= max_pages)
+            .then(|| format!("fetchPlaylist {playlist_id}: hit {max_pages}-page cap"))
+    }
+
+    /// The error for a response with no track shelf, logged with its diagnosis.
+    fn no_shelf_error(playlist_id: &str, first_page: &JsonDict) -> InnerTubeError {
+        let detail = Self::diagnose_no_shelf(first_page);
+        SwiftyTubeLog::error(&format!("fetchPlaylist {playlist_id}: {detail}"));
+        if let Some(prompt) = Self::sign_in_prompt_text(first_page) {
+            SwiftyTubeLog::error(&format!(
+                "fetchPlaylist {playlist_id}: server sent a sign-in prompt ({prompt}) — session not accepted"
+            ));
+            return InnerTubeError::SessionExpired;
+        }
+        InnerTubeError::InvalidResponseContent(format!(
+            "no playlist shelf in browse response ({detail})"
+        ))
     }
 
     pub fn diagnose_no_shelf(json: &JsonDict) -> String {

@@ -426,6 +426,101 @@ async fn listen_brainz_validate_reads_user_name_or_rejects_token() {
     );
 }
 
+/// The ListenBrainz submissions the mock session saw, as JSON.
+fn submissions(sent: &Mutex<Vec<Sent>>) -> Vec<Value> {
+    sent.lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.url.ends_with("submit-listens"))
+        .map(|s| serde_json::from_str(&s.body).unwrap())
+        .collect()
+}
+
+/// The `playing_now` body for the 60 s song "aaaaaaaaaaa".
+fn expected_playing_now() -> Value {
+    json!({
+        "listen_type": "playing_now",
+        "payload": [{
+            "track_metadata": {
+                "artist_name": "Daft Punk",
+                "track_name": "One More Time",
+                "release_name": "Discovery",
+                "additional_info": {
+                    "media_player": "Woof Music",
+                    "submission_client": "Woof Music",
+                    "music_service": "music.youtube.com",
+                    "origin_url": "https://music.youtube.com/watch?v=aaaaaaaaaaa",
+                    "duration_ms": 60000
+                }
+            }
+        }]
+    })
+}
+
+/// A 60 s song counts after 30 s of play; the first tick only starts the clock.
+async fn listen_brainz_counts_a_short_song_at_half(lb: &mut ListenBrainz, sent: &Mutex<Vec<Sent>>) {
+    let a = song("aaaaaaaaaaa", 60.0, true);
+    for second in 0..=29 {
+        lb.tick(Some(&a), at(1_000 + second)).await;
+    }
+    let sent_so_far = submissions(sent);
+    assert_eq!(sent_so_far.len(), 1);
+    assert_eq!(sent_so_far[0], expected_playing_now());
+    lb.tick(Some(&a), at(1_030)).await;
+    let sent_so_far = submissions(sent);
+    assert_eq!(sent_so_far.len(), 2);
+    assert_eq!(sent_so_far[1]["listen_type"], "single");
+    assert_eq!(sent_so_far[1]["payload"][0]["listened_at"], 1_000);
+    assert_eq!(
+        sent.lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .authorization
+            .as_deref(),
+        Some("Token tok")
+    );
+}
+
+/// Paused time does not count; a 20 min song counts at 4 min.
+async fn listen_brainz_skips_paused_time(lb: &mut ListenBrainz, sent: &Mutex<Vec<Sent>>) {
+    let b = PlayingSong {
+        album: None,
+        ..song("bbbbbbbbbbb", 1_200.0, true)
+    };
+    lb.tick(Some(&b), at(2_000)).await;
+    lb.tick(
+        Some(&PlayingSong {
+            is_playing: false,
+            ..b.clone()
+        }),
+        at(2_001),
+    )
+    .await;
+    lb.tick(Some(&b), at(2_500)).await;
+    for second in 1..=239 {
+        lb.tick(Some(&b), at(2_500 + second)).await;
+    }
+    let sent_so_far = submissions(sent);
+    assert_eq!(sent_so_far.len(), 3);
+    assert!(
+        sent_so_far[2]["payload"][0]["track_metadata"]
+            .get("release_name")
+            .is_none()
+    );
+    lb.tick(Some(&b), at(2_740)).await;
+    assert_eq!(submissions(sent).len(), 4);
+}
+
+/// Songs under 30 s never count.
+async fn listen_brainz_never_counts_tiny_songs(lb: &mut ListenBrainz, sent: &Mutex<Vec<Sent>>) {
+    let c = song("ccccccccccc", 20.0, true);
+    for second in 0..=20 {
+        lb.tick(Some(&c), at(3_000 + second)).await;
+    }
+    assert_eq!(submissions(sent)[4..].len(), 1);
+}
+
 #[tokio::test]
 async fn listen_brainz_sends_now_playing_then_a_listen_at_half_the_song() {
     mock_keyring();
@@ -444,91 +539,10 @@ async fn listen_brainz_sends_now_playing_then_a_listen_at_half_the_song() {
         ListenBrainzSettings::load(&defaults).user_name.as_deref(),
         Some("woofuser")
     );
-    let submissions = || -> Vec<Value> {
-        sent.lock()
-            .unwrap()
-            .iter()
-            .filter(|s| s.url.ends_with("submit-listens"))
-            .map(|s| serde_json::from_str(&s.body).unwrap())
-            .collect()
-    };
 
-    // A 60 s song counts after 30 s of play; the first tick only starts the clock.
-    let a = song("aaaaaaaaaaa", 60.0, true);
-    for second in 0..=29 {
-        lb.tick(Some(&a), at(1_000 + second)).await;
-    }
-    let sent_so_far = submissions();
-    assert_eq!(sent_so_far.len(), 1);
-    assert_eq!(
-        sent_so_far[0],
-        json!({
-            "listen_type": "playing_now",
-            "payload": [{
-                "track_metadata": {
-                    "artist_name": "Daft Punk",
-                    "track_name": "One More Time",
-                    "release_name": "Discovery",
-                    "additional_info": {
-                        "media_player": "Woof Music",
-                        "submission_client": "Woof Music",
-                        "music_service": "music.youtube.com",
-                        "origin_url": "https://music.youtube.com/watch?v=aaaaaaaaaaa",
-                        "duration_ms": 60000
-                    }
-                }
-            }]
-        })
-    );
-    lb.tick(Some(&a), at(1_030)).await;
-    let sent_so_far = submissions();
-    assert_eq!(sent_so_far.len(), 2);
-    assert_eq!(sent_so_far[1]["listen_type"], "single");
-    assert_eq!(sent_so_far[1]["payload"][0]["listened_at"], 1_000);
-    assert_eq!(
-        sent.lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .authorization
-            .as_deref(),
-        Some("Token tok")
-    );
-
-    // Paused time does not count; a 20 min song counts at 4 min.
-    let b = PlayingSong {
-        album: None,
-        ..song("bbbbbbbbbbb", 1_200.0, true)
-    };
-    lb.tick(Some(&b), at(2_000)).await;
-    lb.tick(
-        Some(&PlayingSong {
-            is_playing: false,
-            ..b.clone()
-        }),
-        at(2_001),
-    )
-    .await;
-    lb.tick(Some(&b), at(2_500)).await;
-    for second in 1..=239 {
-        lb.tick(Some(&b), at(2_500 + second)).await;
-    }
-    let sent_so_far = submissions();
-    assert_eq!(sent_so_far.len(), 3);
-    assert!(
-        sent_so_far[2]["payload"][0]["track_metadata"]
-            .get("release_name")
-            .is_none()
-    );
-    lb.tick(Some(&b), at(2_740)).await;
-    assert_eq!(submissions().len(), 4);
-
-    // Songs under 30 s never count.
-    let c = song("ccccccccccc", 20.0, true);
-    for second in 0..=20 {
-        lb.tick(Some(&c), at(3_000 + second)).await;
-    }
-    assert_eq!(submissions()[4..].len(), 1);
+    listen_brainz_counts_a_short_song_at_half(&mut lb, &sent).await;
+    listen_brainz_skips_paused_time(&mut lb, &sent).await;
+    listen_brainz_never_counts_tiny_songs(&mut lb, &sent).await;
 
     lb.disconnect();
     assert_eq!(lb.user_name(), None);

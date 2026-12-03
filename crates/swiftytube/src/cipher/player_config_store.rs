@@ -304,60 +304,53 @@ impl PlayerConfigStore {
 
         let mut configs = Configs::new();
         for (hash, entry) in players {
-            let Some(entry) = entry.as_object() else {
+            let Some(config) = Self::parse_entry(hash, entry) else {
                 continue;
             };
-            if !HASH_REGEX.is_match(hash) {
-                continue;
-            }
-            let Some(sig) = entry
-                .get("sig")
-                .and_then(Value::as_str)
-                .filter(|s| SIG_REGEX.is_match(s))
-            else {
-                continue;
-            };
-            let Some(n_class) = entry
-                .get("nClass")
-                .and_then(Value::as_str)
-                .filter(|s| N_CLASS_REGEX.is_match(s))
-            else {
-                continue;
-            };
-            let Some(sts) = int_primitive(entry.get("sts")).filter(|sts| *sts > 0) else {
-                continue;
-            };
-
-            let mut aliases = Vec::new();
-            if let Some(alias_array) = entry.get("aliases").and_then(Value::as_array) {
-                let valid: Option<Vec<String>> = alias_array
-                    .iter()
-                    .map(|a| {
-                        a.as_str()
-                            .filter(|a| HASH_REGEX.is_match(a))
-                            .map(str::to_string)
-                    })
-                    .collect();
-                let Some(valid) = valid else { continue };
-                aliases = valid;
-            }
-
-            let keys: Vec<&String> = std::iter::once(hash).chain(&aliases).collect();
+            let aliases = config.aliases.as_deref().unwrap_or_default();
+            let keys: Vec<&String> = std::iter::once(hash).chain(aliases).collect();
             let unique: std::collections::HashSet<&&String> = keys.iter().collect();
             if unique.len() != keys.len() || keys.iter().any(|k| configs.contains_key(*k)) {
                 return None;
             }
-            configs.insert(
-                hash.clone(),
-                PlayerConfig {
-                    sig: Some(sig.to_string()),
-                    n_class: Some(n_class.to_string()),
-                    sts: Some(sts),
-                    aliases: Some(aliases),
-                },
-            );
+            configs.insert(hash.clone(), config);
         }
         Some(configs)
+    }
+
+    /// One table entry, or None when its hash, sig, nClass, sts or any
+    /// alias is invalid.
+    fn parse_entry(hash: &str, entry: &Value) -> Option<PlayerConfig> {
+        let entry = entry.as_object()?;
+        if !HASH_REGEX.is_match(hash) {
+            return None;
+        }
+        let sig = entry
+            .get("sig")
+            .and_then(Value::as_str)
+            .filter(|s| SIG_REGEX.is_match(s))?;
+        let n_class = entry
+            .get("nClass")
+            .and_then(Value::as_str)
+            .filter(|s| N_CLASS_REGEX.is_match(s))?;
+        let sts = int_primitive(entry.get("sts")).filter(|sts| *sts > 0)?;
+        let aliases = match entry.get("aliases").and_then(Value::as_array) {
+            Some(alias_array) => alias_array
+                .iter()
+                .map(|a| {
+                    a.as_str()
+                        .filter(|a| HASH_REGEX.is_match(a))
+                        .map(str::to_string)
+                })
+                .collect::<Option<Vec<String>>>()?,
+            None => Vec::new(),
+        };
+        Some(PlayerConfig {
+            sig: Some(sig.to_string()),
+            n_class: Some(n_class.to_string()),
+            sts: Some(sts),
+            aliases: Some(aliases),
+        })
     }
 
     // MARK: - Disk helpers

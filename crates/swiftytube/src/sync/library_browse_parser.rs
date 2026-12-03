@@ -350,19 +350,7 @@ impl LibraryBrowseParser {
                 .iter()
                 .find(|run| *run != " • " && !run.starts_with("http"))
                 .cloned();
-            let mut song_count = 0;
-            let mut duration = 0;
-            for run in &subtitle_runs {
-                if run.contains("song") || run.contains("Songs") || run.contains("tracks") {
-                    let num = run.trim().split(' ').find(|s| !s.is_empty()).unwrap_or("");
-                    song_count = num.parse().unwrap_or(0);
-                }
-                if run.contains(':') {
-                    duration = DurationFormat::parse_clock(run)
-                        .or_else(|| run.parse().ok())
-                        .unwrap_or(0);
-                }
-            }
+            let (song_count, duration) = Self::album_counts(&subtitle_runs);
             return Some(ParsedAlbum {
                 browse_id,
                 title,
@@ -385,6 +373,25 @@ impl LibraryBrowseParser {
             duration: 0,
             playlist_id: None,
         })
+    }
+
+    /// `(song_count, duration)` from an album's subtitle runs; the last
+    /// matching run of each kind wins, 0 when none.
+    fn album_counts(subtitle_runs: &[String]) -> (i64, i64) {
+        let mut song_count = 0;
+        let mut duration = 0;
+        for run in subtitle_runs {
+            if run.contains("song") || run.contains("Songs") || run.contains("tracks") {
+                let num = run.trim().split(' ').find(|s| !s.is_empty()).unwrap_or("");
+                song_count = num.parse().unwrap_or(0);
+            }
+            if run.contains(':') {
+                duration = DurationFormat::parse_clock(run)
+                    .or_else(|| run.parse().ok())
+                    .unwrap_or(0);
+            }
+        }
+        (song_count, duration)
     }
 
     pub fn parse_artist(item: &JsonDict) -> Option<ParsedArtist> {

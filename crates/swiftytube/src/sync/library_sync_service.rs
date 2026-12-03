@@ -30,57 +30,77 @@ impl LibrarySyncService {
         options: LibrarySyncOptions,
         on_likes_refresh: impl Future<Output = ()>,
     ) -> LibrarySyncResult {
-        fn log_failure(section: &str, error: &SyncError) {
-            SwiftyTubeLog::error(&format!("{section} error: {error:?} ({error})"));
-        }
         let mut result = LibrarySyncResult::default();
-        if options.sync_artists {
-            match self.sync_subscribed_artists().await {
-                Ok(ids) => {
-                    result.artist_ids = ids;
-                    result.completed_sections += 1;
-                }
-                Err(error) => log_failure("syncSubscribedArtists", &error),
-            }
+        if let Some(ids) = Self::section(
+            options.sync_artists,
+            "syncSubscribedArtists",
+            self.sync_subscribed_artists(),
+        )
+        .await
+        {
+            result.artist_ids = ids;
+            result.completed_sections += 1;
         }
-        if options.sync_playlists {
-            match self.sync_liked_playlists().await {
-                Ok(ids) => {
-                    result.playlist_ids = ids;
-                    result.completed_sections += 1;
-                }
-                Err(error) => log_failure("syncLikedPlaylists", &error),
-            }
+        if let Some(ids) = Self::section(
+            options.sync_playlists,
+            "syncLikedPlaylists",
+            self.sync_liked_playlists(),
+        )
+        .await
+        {
+            result.playlist_ids = ids;
+            result.completed_sections += 1;
         }
-        if options.sync_albums {
-            match self.sync_saved_albums().await {
-                Ok(ids) => {
-                    result.album_ids = ids;
-                    result.completed_sections += 1;
-                }
-                Err(error) => log_failure("syncSavedAlbums", &error),
-            }
+        if let Some(ids) = Self::section(
+            options.sync_albums,
+            "syncSavedAlbums",
+            self.sync_saved_albums(),
+        )
+        .await
+        {
+            result.album_ids = ids;
+            result.completed_sections += 1;
         }
-        if options.sync_podcasts {
-            match self.sync_subscribed_podcasts().await {
-                Ok(ids) => {
-                    result.podcast_ids = ids;
-                    result.completed_sections += 1;
-                }
-                Err(error) => log_failure("syncPodcasts", &error),
-            }
+        if let Some(ids) = Self::section(
+            options.sync_podcasts,
+            "syncPodcasts",
+            self.sync_subscribed_podcasts(),
+        )
+        .await
+        {
+            result.podcast_ids = ids;
+            result.completed_sections += 1;
         }
-        if options.sync_songs {
-            match self.sync_liked_songs().await {
-                Ok(ids) => {
-                    result.song_ids = ids;
-                    result.completed_sections += 1;
-                }
-                Err(error) => log_failure("syncLikedSongs", &error),
-            }
+        if let Some(ids) = Self::section(
+            options.sync_songs,
+            "syncLikedSongs",
+            self.sync_liked_songs(),
+        )
+        .await
+        {
+            result.song_ids = ids;
+            result.completed_sections += 1;
         }
         on_likes_refresh.await;
         result
+    }
+
+    /// Runs one section when enabled; its ids, or `None` after logging the failure.
+    async fn section(
+        enabled: bool,
+        name: &str,
+        sync: impl Future<Output = Result<HashSet<String>, SyncError>>,
+    ) -> Option<HashSet<String>> {
+        if !enabled {
+            return None;
+        }
+        match sync.await {
+            Ok(ids) => Some(ids),
+            Err(error) => {
+                SwiftyTubeLog::error(&format!("{name} error: {error:?} ({error})"));
+                None
+            }
+        }
     }
 }
 

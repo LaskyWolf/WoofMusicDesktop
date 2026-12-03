@@ -146,8 +146,28 @@ impl FormatSelector {
             return None;
         }
 
-        let audio_formats = Self::audio_bearing_formats(formats)?;
+        let pool = Self::download_pool(Self::audio_bearing_formats(formats)?);
+        let selected = if download_quality == DownloadQuality::Standard {
+            Self::standard_download(pool, standard_target_bitrate)
+        } else {
+            max_by(&pool, Self::format_score)
+        };
 
+        if let Some(selected) = selected {
+            SwiftyTubeLog::debug(&format!(
+                "Download selected: itag={} codec={} bitrate={}",
+                selected.itag.unwrap_or(0),
+                selected.codec(),
+                selected.bitrate.unwrap_or(0),
+            ));
+        }
+
+        selected
+    }
+
+    /// Fetchable formats (direct URL or cipher) when any, narrowed to AAC
+    /// when any, else Opus.
+    fn download_pool(audio_formats: Vec<&Format>) -> Vec<&Format> {
         // Prefer formats we can actually fetch (direct URL or cipher).
         let fetchable: Vec<&Format> = audio_formats
             .iter()
@@ -174,7 +194,7 @@ impl FormatSelector {
             .collect();
 
         let no_aac = aac_formats.is_empty();
-        let mut pool = if no_aac { candidates } else { aac_formats };
+        let pool = if no_aac { candidates } else { aac_formats };
         SwiftyTubeLog::debug(&format!(
             "Download pool: {} format(s){}",
             pool.len(),
@@ -184,33 +204,22 @@ impl FormatSelector {
                 " (AAC preferred)"
             }
         ));
+        pool
+    }
 
-        let selected = if download_quality == DownloadQuality::Standard {
-            let capped: Vec<&Format> = pool
-                .iter()
-                .filter(|f| {
-                    f.bitrate.unwrap_or(standard_target_bitrate) <= standard_target_bitrate + 32000
-                })
-                .copied()
-                .collect();
-            if !capped.is_empty() {
-                pool = capped;
-            }
-            min_by(&pool, |f| f.bitrate.unwrap_or(i64::MAX))
-        } else {
-            max_by(&pool, Self::format_score)
-        };
-
-        if let Some(selected) = selected {
-            SwiftyTubeLog::debug(&format!(
-                "Download selected: itag={} codec={} bitrate={}",
-                selected.itag.unwrap_or(0),
-                selected.codec(),
-                selected.bitrate.unwrap_or(0),
-            ));
+    /// Standard quality: the lowest bitrate, among formats near the target when any.
+    fn standard_download(mut pool: Vec<&Format>, standard_target_bitrate: i64) -> Option<&Format> {
+        let capped: Vec<&Format> = pool
+            .iter()
+            .filter(|f| {
+                f.bitrate.unwrap_or(standard_target_bitrate) <= standard_target_bitrate + 32000
+            })
+            .copied()
+            .collect();
+        if !capped.is_empty() {
+            pool = capped;
         }
-
-        selected
+        min_by(&pool, |f| f.bitrate.unwrap_or(i64::MAX))
     }
 
     fn format_score(format: &Format) -> i64 {

@@ -93,42 +93,40 @@ impl ArtistCredits {
     /// repeats merged (keeping the copy that carries a page id).
     pub fn parse(runs: &[&JsonDict]) -> Vec<ArtistCredit> {
         let mut credits: Vec<ArtistCredit> = Vec::new();
-        for run in runs {
-            let Some(text) = as_string(run.get("text")) else {
-                continue;
-            };
-            let trimmed = text.trim();
-            let browse_id = Self::browse_id(run);
-            if let Some(id) = browse_id
-                && Self::is_album_or_playlist_link(id, run)
-            {
-                continue;
-            }
-            // A run that opens an artist page names one even when the name
-            // looks like a count or a year ("311", "1914").
-            if !Self::is_artist_link(browse_id, run) && !Self::is_artist_name(trimmed) {
-                continue;
-            }
-            // Channel ids stay attached (topic channels included): a channel
-            // page for the right person beats a name-search lottery that can
-            // land on a different person with a similar name.
-            let name = Self::cleaned_name(trimmed);
-            if name.is_empty() {
-                continue;
-            }
-            let lower = name.to_lowercase();
+        for credit in runs.iter().filter_map(|run| Self::credit(run)) {
+            let lower = credit.name.to_lowercase();
             if let Some(existing) = credits.iter_mut().find(|c| c.name.to_lowercase() == lower) {
-                if existing.browse_id.is_none() && browse_id.is_some() {
-                    existing.browse_id = browse_id.map(str::to_string);
+                if existing.browse_id.is_none() && credit.browse_id.is_some() {
+                    existing.browse_id = credit.browse_id;
                 }
                 continue;
             }
-            credits.push(ArtistCredit {
-                name,
-                browse_id: browse_id.map(str::to_string),
-            });
+            credits.push(credit);
         }
         credits
+    }
+
+    /// The credit one run names, if any: not a release link, a real name
+    /// (or an artist link), non-empty once cleaned.
+    fn credit(run: &JsonDict) -> Option<ArtistCredit> {
+        let trimmed = as_string(run.get("text"))?.trim();
+        let browse_id = Self::browse_id(run);
+        if browse_id.is_some_and(|id| Self::is_album_or_playlist_link(id, run)) {
+            return None;
+        }
+        // A run that opens an artist page names one even when the name
+        // looks like a count or a year ("311", "1914").
+        if !Self::is_artist_link(browse_id, run) && !Self::is_artist_name(trimmed) {
+            return None;
+        }
+        // Channel ids stay attached (topic channels included): a channel
+        // page for the right person beats a name-search lottery that can
+        // land on a different person with a similar name.
+        let name = Self::cleaned_name(trimmed);
+        (!name.is_empty()).then(|| ArtistCredit {
+            name,
+            browse_id: browse_id.map(str::to_string),
+        })
     }
 
     // MARK: - Link policy

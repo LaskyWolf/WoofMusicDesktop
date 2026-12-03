@@ -46,6 +46,35 @@ struct State {
     context: Option<Context>,
 }
 
+/// What `CipherHTMLBuilder::patch_player_js` exports from player.js.
+#[derive(Default)]
+struct CipherFunctions {
+    sig_config: Option<String>,
+    n_class: Option<String>,
+    n_js_expression: Option<String>,
+    raw_n_func_body: Option<String>,
+    /// True when the sig comes from the config table as an expression.
+    is_expression: bool,
+}
+
+impl CipherFunctions {
+    fn from_config(config: PlayerConfig) -> Self {
+        let functions = Self {
+            sig_config: config.sig_function().body,
+            n_class: config.n_function().var_name,
+            n_js_expression: config.n_js_expression(),
+            raw_n_func_body: None,
+            is_expression: true,
+        };
+        SwiftyTubeLog::debug(&format!(
+            "Config found: sig={}, nClass={}",
+            functions.sig_config.as_deref().unwrap_or("?"),
+            functions.n_class.as_deref().unwrap_or("?")
+        ));
+        functions
+    }
+}
+
 /// QuickJS runtime running patched player.js for sig/n-transform calls.
 pub struct CipherJsEngine {
     /// Swift `@MainActor` class with a `loadTask`: one tokio `Mutex` serializes
@@ -107,63 +136,18 @@ impl CipherJsEngine {
 
         let player_js = self.fetcher.get_player_js().await?;
 
-        let mut sig_config = None;
-        let mut n_class = None;
-        let mut n_js_expression = None;
-        let mut raw_n_func_body = None;
-        let is_expression;
-        let mut config = self.config_store.config(&hash).await;
-        if config.is_none() {
-            self.config_store.force_refresh(&hash).await;
-            config = self.config_store.config(&hash).await;
-        }
-        if let Some(config) = config {
-            sig_config = config.sig_function().body;
-            n_class = config.n_function().var_name;
-            n_js_expression = config.n_js_expression();
-            is_expression = true;
-            SwiftyTubeLog::debug(&format!(
-                "Config found: sig={}, nClass={}",
-                sig_config.as_deref().unwrap_or("?"),
-                n_class.as_deref().unwrap_or("?")
-            ));
-        } else {
-            SwiftyTubeLog::debug(&format!(
-                "No config for hash {hash}, trying heuristic extraction"
-            ));
-            let extracted = self.extractor.extract(&player_js, Some(&hash)).await;
-            is_expression = false;
-            if extracted.sig_js.is_empty() {
-                SwiftyTubeLog::notice("Heuristic extraction failed, using fallback");
-            } else {
-                sig_config = Some(Self::strip_parens(&extracted.sig_js).to_string());
-                SwiftyTubeLog::debug("Heuristic extraction succeeded");
-            }
-            if let Some(n_class_heuristic) = extracted.n_class {
-                SwiftyTubeLog::debug(&format!(
-                    "Extracted nClass={n_class_heuristic} heuristically"
-                ));
-                n_js_expression = PlayerConfig {
-                    n_class: Some(n_class_heuristic.clone()),
-                    ..PlayerConfig::default()
-                }
-                .n_js_expression();
-                n_class = Some(n_class_heuristic);
-            } else if let Some(n_js) = extracted.n_js {
-                raw_n_func_body = Some(Self::strip_parens(&n_js).to_string());
-                SwiftyTubeLog::debug("Extracted n-transform function heuristically");
-            } else {
-                SwiftyTubeLog::debug("No n-transform found via heuristics");
-            }
-        }
+        let functions = match self.player_config(&hash).await {
+            Some(config) => CipherFunctions::from_config(config),
+            None => self.heuristic_functions(&player_js, &hash).await,
+        };
 
         let patched_js = CipherHTMLBuilder::patch_player_js(
             &player_js,
-            sig_config.as_deref(),
-            is_expression,
-            n_class.as_deref(),
-            n_js_expression.as_deref(),
-            raw_n_func_body.as_deref(),
+            functions.sig_config.as_deref(),
+            functions.is_expression,
+            functions.n_class.as_deref(),
+            functions.n_js_expression.as_deref(),
+            functions.raw_n_func_body.as_deref(),
         );
 
         state.context = None;
@@ -171,6 +155,56 @@ impl CipherJsEngine {
         // about a second, once per player hash. Move it to `spawn_blocking` if
         // the UI stutters on the first cipher resolve.
         let context = Self::build_context(&patched_js)?;
+        Self::log_discovery(&context)?;
+        state.context = Some(context);
+        state.is_ready = true;
+        SwiftyTubeLog::debug(&format!("Ready (QuickJS, hash={hash})"));
+        Ok(())
+    }
+
+    /// The config-table entry for `hash`, refreshing the table once when it is missing.
+    async fn player_config(&self, hash: &str) -> Option<PlayerConfig> {
+        if let Some(config) = self.config_store.config(hash).await {
+            return Some(config);
+        }
+        self.config_store.force_refresh(hash).await;
+        self.config_store.config(hash).await
+    }
+
+    /// Cipher functions found by scanning player.js, for hashes the table lacks.
+    async fn heuristic_functions(&self, player_js: &str, hash: &str) -> CipherFunctions {
+        SwiftyTubeLog::debug(&format!(
+            "No config for hash {hash}, trying heuristic extraction"
+        ));
+        let extracted = self.extractor.extract(player_js, Some(hash)).await;
+        let mut functions = CipherFunctions::default();
+        if extracted.sig_js.is_empty() {
+            SwiftyTubeLog::notice("Heuristic extraction failed, using fallback");
+        } else {
+            functions.sig_config = Some(Self::strip_parens(&extracted.sig_js).to_string());
+            SwiftyTubeLog::debug("Heuristic extraction succeeded");
+        }
+        if let Some(n_class_heuristic) = extracted.n_class {
+            SwiftyTubeLog::debug(&format!(
+                "Extracted nClass={n_class_heuristic} heuristically"
+            ));
+            functions.n_js_expression = PlayerConfig {
+                n_class: Some(n_class_heuristic.clone()),
+                ..PlayerConfig::default()
+            }
+            .n_js_expression();
+            functions.n_class = Some(n_class_heuristic);
+        } else if let Some(n_js) = extracted.n_js {
+            functions.raw_n_func_body = Some(Self::strip_parens(&n_js).to_string());
+            SwiftyTubeLog::debug("Extracted n-transform function heuristically");
+        } else {
+            SwiftyTubeLog::debug("No n-transform found via heuristics");
+        }
+        functions
+    }
+
+    /// Runs the bridge script and logs which functions it found.
+    fn log_discovery(context: &Context) -> Result<(), CipherError> {
         let discovery: Result<String, String> =
             context.with(|ctx| eval(&ctx, CipherHTMLBuilder::BRIDGE_SCRIPT));
         let discovery = discovery.map_err(CipherError::JsExecutionFailed)?;
@@ -180,9 +214,6 @@ impl CipherJsEngine {
                 info["sigFuncName"], info["nFuncName"], info["info"]
             ));
         }
-        state.context = Some(context);
-        state.is_ready = true;
-        SwiftyTubeLog::debug(&format!("Ready (QuickJS, hash={hash})"));
         Ok(())
     }
 
@@ -204,7 +235,6 @@ impl CipherJsEngine {
             .context
             .as_ref()
             .ok_or_else(|| CipherError::JsExecutionFailed("runtime is nil".into()))?;
-        let evaluate = |script: String| Self::evaluate_js(context, &script);
 
         let params = Self::parse_query_string(cipher_text);
         let url_param = params
@@ -221,55 +251,75 @@ impl CipherJsEngine {
             .map_err(|_| CipherError::InvalidResponse("Could not decode URL".into()))?
             .into_owned();
 
-        let mut url = decoded_url.clone();
-        if let Some(sig) = sig_encoded {
-            let built_url = evaluate(format!(
+        let url = match sig_encoded {
+            Some(sig) => Self::signed_url(context, &decoded_url, sp_param, sig)?,
+            None => decoded_url,
+        };
+        Ok(Self::transformed_n(context, url))
+    }
+
+    /// `url` signed with `sig`: through `buildSignedUrl`, else the
+    /// deobfuscated sig appended as `sp_param`.
+    fn signed_url(
+        context: &Context,
+        url: &str,
+        sp_param: &str,
+        sig: &str,
+    ) -> Result<String, CipherError> {
+        let built_url = Self::evaluate_js(
+            context,
+            &format!(
                 "buildSignedUrl({}, {}, {})",
-                escape_js(&decoded_url),
+                escape_js(url),
                 escape_js(sp_param),
                 escape_js(sig)
-            ))?;
-            if let Some(built_url) = built_url.filter(|u| u.starts_with("http")) {
-                url = built_url;
-            } else {
-                let Some(deobfuscated) =
-                    evaluate(format!("deobfuscateSig(null,null,{})", escape_js(sig)))?
-                else {
-                    return Err(CipherError::DeobfuscationFailed(
-                        "sig deobfuscation returned nil (no cipher function exported)".into(),
-                    ));
-                };
-                let separator = if url.contains('?') { '&' } else { '?' };
-                let encoded_sig = utf8_percent_encode(&deobfuscated, URL_QUERY_ALLOWED);
-                url = format!("{url}{separator}{sp_param}={encoded_sig}");
-            }
+            ),
+        )?;
+        if let Some(built_url) = built_url.filter(|u| u.starts_with("http")) {
+            return Ok(built_url);
         }
+        let Some(deobfuscated) = Self::evaluate_js(
+            context,
+            &format!("deobfuscateSig(null,null,{})", escape_js(sig)),
+        )?
+        else {
+            return Err(CipherError::DeobfuscationFailed(
+                "sig deobfuscation returned nil (no cipher function exported)".into(),
+            ));
+        };
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let encoded_sig = utf8_percent_encode(&deobfuscated, URL_QUERY_ALLOWED);
+        Ok(format!("{url}{separator}{sp_param}={encoded_sig}"))
+    }
 
-        if let Some(n_value) = N_PARAM.captures(&url).map(|c| c[1].to_string()) {
-            let transformed = evaluate(format!("transformN({})", escape_js(&n_value)))
+    /// `url` with its `n` parameter transformed, or dropped when the
+    /// transform fails or returns it unchanged.
+    fn transformed_n(context: &Context, mut url: String) -> String {
+        let Some(n_value) = N_PARAM.captures(&url).map(|c| c[1].to_string()) else {
+            return url;
+        };
+        let transformed =
+            Self::evaluate_js(context, &format!("transformN({})", escape_js(&n_value)))
                 .ok()
                 .flatten()
                 .filter(|t| !t.is_empty() && *t != n_value);
-            let n = regex::escape(&n_value);
-            // Rust's regex has no lookaround: the `[?&]` before and the `&`/end
-            // after are captured and put back instead.
-            if let Some(transformed) = transformed {
-                let pattern = Regex::new(&format!("([?&])n={n}(&|$)")).expect("escaped pattern");
-                url = pattern
-                    .replace_all(&url, |c: &regex::Captures| {
-                        format!("{}n={transformed}{}", &c[1], &c[2])
-                    })
-                    .into_owned();
-            } else {
-                let pattern = Regex::new(&format!("&?n={n}(&|$)")).expect("escaped pattern");
-                url = pattern.replace_all(&url, "$1").replace("?&", "?");
-                if url.ends_with('?') {
-                    url.pop();
-                }
-            }
+        let n = regex::escape(&n_value);
+        // Rust's regex has no lookaround: the `[?&]` before and the `&`/end
+        // after are captured and put back instead.
+        if let Some(transformed) = transformed {
+            let pattern = Regex::new(&format!("([?&])n={n}(&|$)")).expect("escaped pattern");
+            return pattern
+                .replace_all(&url, |c: &regex::Captures| {
+                    format!("{}n={transformed}{}", &c[1], &c[2])
+                })
+                .into_owned();
         }
-
-        Ok(url)
+        let pattern = Regex::new(&format!("&?n={n}(&|$)")).expect("escaped pattern");
+        url = pattern.replace_all(&url, "$1").replace("?&", "?");
+        if url.ends_with('?') {
+            url.pop();
+        }
+        url
     }
 
     // MARK: - Private
