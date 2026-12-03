@@ -40,9 +40,20 @@ pub struct SavedProfile {
     pub thumbnail_url: Option<String>,
 }
 
+/// Set once by tests, so they never read or write the user's real data.
+static TEST_BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Points every data file of this process at `dir`. Only for tests.
+pub fn use_test_dir(dir: PathBuf) {
+    let _ = TEST_BASE.set(dir);
+}
+
 /// `$XDG_DATA_HOME` (or `~/.local/share`) on Linux, `%APPDATA%` on Windows,
 /// then `WoofMusic`.
 pub fn base_dir() -> Option<PathBuf> {
+    if let Some(dir) = TEST_BASE.get() {
+        return Some(dir.clone());
+    }
     let env = |name| {
         std::env::var_os(name)
             .filter(|v: &std::ffi::OsString| !v.is_empty())

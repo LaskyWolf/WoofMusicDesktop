@@ -1904,7 +1904,8 @@ pub fn songs_label(count: i64) -> String {
 impl Services {
     /// No libmpv and an in-memory database; nothing reaches the network until a task runs.
     pub fn for_test() -> Arc<Self> {
-        let dir = std::env::temp_dir().join("woofmusic-test");
+        let dir = std::env::temp_dir().join(format!("woofmusic-test-{}", std::process::id()));
+        swiftytube::auth::profile_storage::use_test_dir(dir.join("data"));
         let client = Arc::new(InnerTubeClient::new(
             SwiftyTubeConfig::music(),
             AuthState::guest(),
