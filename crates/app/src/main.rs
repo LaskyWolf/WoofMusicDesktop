@@ -37,6 +37,7 @@ mod looks;
 mod lyrics;
 mod marquee;
 mod media_controls;
+mod menu_actions;
 mod messages;
 mod now_playing;
 mod offline;
@@ -58,7 +59,9 @@ mod skip_glyph;
 mod sleep_glow;
 mod song_menu;
 mod speed_dial;
+mod startup;
 mod stickers;
+mod subscriptions;
 mod sync;
 mod theme;
 mod tiles;
@@ -70,6 +73,7 @@ mod videos;
 mod virtual_list;
 mod wash;
 mod welcome;
+mod window_view;
 mod woof_look;
 
 use std::collections::{HashMap, HashSet};
@@ -766,245 +770,6 @@ pub enum Message {
 }
 
 impl App {
-    fn new() -> (Self, Task<Message>) {
-        let services = Services::new();
-        let settings = settings::State::new(&services);
-        let mut stack = vec![Entry {
-            route: settings.start_route(),
-            offset: 0.0,
-        }];
-        match dev_route() {
-            Some(route) if route.key().is_none() => stack[0].route = route,
-            Some(route) => stack.push(Entry { route, offset: 0.0 }),
-            None => {}
-        }
-        let mut app = Self {
-            profiles: Registry::load(),
-            switching: false,
-            panels: dock::Panels::default(),
-            popovers: popover::Popovers::default(),
-            view: player::View::default(),
-            board: board::Board::default(),
-            tabs: Glide::at(dock::tab_index(&stack[0].route).unwrap_or(0) as f32),
-            pages_slide: false,
-            heard_first: None,
-            heard_moved: None,
-            speed_dial: None,
-            services: services.clone(),
-            maximized: false,
-            zoom: 1.0,
-            stack,
-            home: home::Home::default(),
-            crate_dig: crate_dig::Game::default(),
-            videos: videos::Videos::default(),
-            offline_title: Glide::at(0.0),
-            explore: None,
-            releases: releases::State::default(),
-            // Dev aid: WOOF_FAMILY=Pop opens Explore with that family chosen.
-            explore_family: std::env::var("WOOF_FAMILY").ok(),
-            details: HashMap::new(),
-            search: search::State::default(),
-            covers: HashMap::new(),
-            missing_covers: HashSet::new(),
-            loading_covers: HashSet::new(),
-            library: None,
-            library_filter: None,
-            shelves: library::State::new(),
-            syncing: false,
-            player: Player::default(),
-            // Dev aid: WOOF_NOW_PLAYING=1 opens the full player once a song plays.
-            now_playing: std::env::var("WOOF_NOW_PLAYING").is_ok(),
-            lyrics: None,
-            queue_list: virtual_list::State::default(),
-            queue_drag: None,
-            artwork: None,
-            colors: now_playing::Colors::default(),
-            wash: wash::Wash::default(),
-            platter: None,
-            plays: PlaybackStateService::default(),
-            report: None,
-            feeds: feeds::Feeds::default(),
-            profile: profile::Profile::default(),
-            studio: None,
-            together: together::Room::default(),
-            comments: comments::Comments::default(),
-            transitions: services
-                .player
-                .clone()
-                .map(|player| Transitions::new(player, transition_settings())),
-            // Dev aid: WOOF_SIGNED_IN=1 shows the signed-in pages without a session.
-            sessions: 0,
-            session: if std::env::var("WOOF_SIGNED_IN").is_ok() {
-                Session::SignedIn(None)
-            } else {
-                Session::Guest
-            },
-            sign_in_error: None,
-            cookie_header: String::new(),
-            downloads: downloads::Downloads::default(),
-            menu: None,
-            right_click: Point::ORIGIN,
-            press: Point::ORIGIN,
-            window: dev_size().unwrap_or(WINDOW_SIZE),
-            liked: HashSet::new(),
-            notice: None,
-            defaults: PlayerDefaults::default_path()
-                .map(|path| PlayerDefaults::load(&path))
-                .unwrap_or_default(),
-            speed: PlaybackSpeed::default(),
-            sleep: SleepTimer::default(),
-            song_end: None,
-            skip: skip_glyph::Skip::default(),
-            looks: looks::Looks::default(),
-            sponsor: SponsorBlock::default(),
-            saved_queue: SavedQueue::default(),
-            episodes: EpisodePlaybackStore::default_path()
-                .map(|path| EpisodePlaybackStore::load(&path))
-                .unwrap_or_default(),
-            playlist_edit: playlist_edit::State::default(),
-            collections: collections::State::default(),
-            link_request: 0,
-            lyrics_extras: lyrics::State::new(&services),
-            stream_volume: None,
-            settings,
-            sync: sync::State::load(),
-            devices: devices::Devices::new(base_dir().map(|dir| dir.join("device_id"))),
-            welcome: welcome::Welcome::first(),
-        };
-        // Swift `restoreQueueIfNeeded`: back on the last song, not playing.
-        // WOOF_MENU restores it too, for the menu on a profile without network.
-        if (app.settings.prefs.persist_queue || std::env::var("WOOF_MENU").is_ok())
-            && let Some(saved) = SavedQueue::default_path().map(|path| SavedQueue::load(&path))
-            && let Some(queue) = Queue::restored(&saved)
-        {
-            app.player.queue = queue;
-            app.saved_queue = saved;
-        }
-        app.player.queue.is_repeat_on = app.defaults.repeat;
-        if app.now_playing {
-            app.view = player::View::open();
-        }
-        // Dev aids: WOOF_LYRICS=1 and WOOF_COMMENTS=1 open that card.
-        for (name, card) in [
-            ("WOOF_LYRICS", player::Card::Lyrics),
-            ("WOOF_COMMENTS", player::Card::Comments),
-        ] {
-            if std::env::var(name).is_ok() {
-                app.view.card = card;
-                app.view.open_top(true);
-            }
-        }
-        app.board = board::Board::saved(app.defaults.board.as_deref());
-        // Dev aid: WOOF_LOOK=cover|bloom|sleep starts that player look;
-        // sleep:5 starts the night sky 5 s in, sleep:-12 12 s before the end.
-        match std::env::var("WOOF_LOOK").as_deref() {
-            // cover:0.4 is 0.4 s into the opening when the snapshot is taken.
-            Ok(look) if look.starts_with("cover") => {
-                let into = look.strip_prefix("cover:").and_then(|s| s.parse().ok());
-                let shot = std::env::var("WOOF_SNAPSHOT_DELAY")
-                    .ok()
-                    .and_then(|ms| ms.parse().ok())
-                    .map(Duration::from_millis);
-                let opened = match (into, shot) {
-                    (Some(into), Some(shot)) => {
-                        Instant::now() + shot - Duration::from_secs_f32(into)
-                    }
-                    _ => Instant::now(),
-                };
-                app.looks.open_cover(opened);
-            }
-            Ok("bloom") => app.looks.bloom_start(Instant::now()),
-            Ok(look) if look.starts_with("sleep:-") => {
-                let left: f32 = look["sleep:-".len()..].parse().unwrap_or(5.0);
-                let now = Instant::now();
-                app.sleep
-                    .start(1, now - Duration::from_secs_f32(60.0 - left));
-            }
-            Ok(look) if look.starts_with("sleep") => {
-                let into = look.strip_prefix("sleep:").and_then(|s| s.parse().ok());
-                let ended = Instant::now() - Duration::from_secs_f32(into.unwrap_or(0.0));
-                app.looks.slept(ended, "Sweet dreams");
-            }
-            _ => {}
-        }
-        app.speed.show_rates = app.defaults.podcast_speeds.clone();
-        let time_bent = app.note_time_bent();
-        if let Some(player) = &services.player {
-            player.set_volume(app.defaults.volume);
-            player.set_equalizer(app.defaults.equalizer());
-        }
-        // Dev aid: WOOF_SEARCH=query searches at start; WOOF_TYPE=query only
-        // types it.
-        let search = match (std::env::var("WOOF_SEARCH"), std::env::var("WOOF_TYPE")) {
-            (Ok(query), _) => {
-                app.search.query = query;
-                Task::done(Message::Search(search::Msg::Submit))
-            }
-            (_, Ok(query)) => Task::done(Message::Search(search::Msg::Input(query))),
-            _ => links::launched().map_or(Task::none(), |opened| {
-                Task::done(Message::OpenLink(opened.link))
-            }),
-        };
-        let enter = app.enter();
-        let restored = app.song_changed();
-        let panel = app.start_panel();
-        let panel = app.show_panel(panel);
-        let popover = app.start_popover();
-        let popover = app.show_popover(popover);
-        if std::env::var("WOOF_PANEL").is_ok_and(|panel| panel == "edit") {
-            let _ = app.update_board(board::Msg::Edit);
-        }
-        let saved = downloads::load(&services);
-        // Dev aid: WOOF_SCROLL=px scrolls the page once it has loaded.
-        let scroll = match std::env::var("WOOF_SCROLL")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
-            Some(offset) => {
-                Task::future(tokio::time::sleep(Duration::from_secs(10))).then(move |_| {
-                    // scroll_to moves the page without its on_scroll: report it too.
-                    Task::batch([
-                        scroll_page_to(offset),
-                        Task::done(Message::PageScrolled(offset)),
-                    ])
-                })
-            }
-            None => Task::none(),
-        };
-        let stats = app.settings.stats(&services);
-        let menu = if app.player.song().is_some() && std::env::var("WOOF_MENU").is_ok() {
-            // Once the window is up and the session back.
-            Task::future(tokio::time::sleep(Duration::from_secs(2))).then(|_| dev_menu())
-        } else {
-            Task::none()
-        };
-        (
-            app,
-            Task::batch([
-                // Home loads once the saved session is back, so it is the account's Home.
-                Task::perform(services.clone().restore(), Message::SessionReady),
-                Task::future(services.trim_covers()).discard(),
-                enter,
-                restored,
-                time_bent,
-                panel,
-                popover,
-                search,
-                scroll,
-                snapshot_task(),
-                media_controls::attach(),
-                saved,
-                settings::load(),
-                sync::load_code(),
-                stats,
-                profile::dev_open(),
-                backdrop::apply(),
-                menu,
-                iced::system::theme().map(Message::SystemTheme),
-            ]),
-        )
-    }
-
     fn route(&self) -> &Route {
         &self.stack.last().expect("the stack is never empty").route
     }
@@ -1448,213 +1213,6 @@ impl App {
                 .radio(video_id.clone(), RadioOptions::default()),
             move |result| Message::AutoplayRadio(video_id, result),
         )
-    }
-
-    fn menu_action(&mut self, action: song_menu::Action) -> Task<Message> {
-        use song_menu::Action;
-        let Some(mut menu) = self.menu.take() else {
-            return Task::none();
-        };
-        let song = menu.song.clone();
-        match action {
-            Action::PlayNext => {
-                self.player.queue.enqueue_next(song);
-                self.notify("Playing next")
-            }
-            Action::AddToQueue => {
-                self.player.queue.append(std::slice::from_ref(&song));
-                self.notify("Added to the queue")
-            }
-            Action::Like(liked) => self.like(song, liked),
-            Action::AddToPlaylist => {
-                menu.open(song_menu::Page::Playlists(None), self.press);
-                self.menu = Some(menu);
-                Task::perform(self.services.clone().playlists(), Message::MenuPlaylists)
-            }
-            Action::AddTo(playlist_id, name) => {
-                // It stays open, to add the song to others too.
-                let is_new = menu.added.insert(playlist_id.clone());
-                self.menu = Some(menu);
-                if !is_new {
-                    return Task::none();
-                }
-                let added = self
-                    .services
-                    .clone()
-                    .add_to_playlist(playlist_id.clone(), song.video_id);
-                Task::perform(added, move |result| {
-                    Message::AddedToPlaylist(playlist_id, name, result)
-                })
-            }
-            Action::NewPlaylist => {
-                menu.page = song_menu::Page::NewPlaylist(String::new());
-                self.menu = Some(menu);
-                iced::widget::operation::focus(song_menu::NEW_PLAYLIST_INPUT)
-            }
-            Action::PlaylistName(name) => {
-                menu.page = song_menu::Page::NewPlaylist(name);
-                self.menu = Some(menu);
-                Task::none()
-            }
-            Action::CreatePlaylist => {
-                let song_menu::Page::NewPlaylist(name) = &menu.page else {
-                    return Task::none();
-                };
-                let title = name.trim().to_owned();
-                if title.is_empty() {
-                    self.menu = Some(menu);
-                    return Task::none();
-                }
-                Task::perform(
-                    self.services
-                        .clone()
-                        .create_playlist_with(title.clone(), vec![song.video_id]),
-                    move |result| {
-                        let added = result.and_then(|(_, added)| added);
-                        Message::AddedToPlaylist(String::new(), title.clone(), added)
-                    },
-                )
-            }
-            Action::StartRadio => {
-                menu.open(
-                    song_menu::Page::Radio(self.settings.prefs.radio_options()),
-                    self.press,
-                );
-                self.menu = Some(menu);
-                Task::none()
-            }
-            Action::RadioStyle(_) | Action::RadioLimit(_) | Action::RadioExplicit(_) => {
-                if let song_menu::Page::Radio(options) = &mut menu.page {
-                    match action {
-                        Action::RadioStyle(style) => options.style = style,
-                        Action::RadioLimit(limit) => options.limit = limit,
-                        Action::RadioExplicit(on) => options.allow_explicit = on,
-                        _ => {}
-                    }
-                }
-                self.menu = Some(menu);
-                Task::none()
-            }
-            Action::RadioStart => {
-                let song_menu::Page::Radio(options) = menu.page else {
-                    return Task::none();
-                };
-                let mut prefs = self.settings.prefs.clone();
-                prefs.save_radio_options(options);
-                Task::batch([
-                    self.settings
-                        .update(settings::Message::Change(prefs), &self.services),
-                    self.start_radio(song, options),
-                ])
-            }
-            Action::GoTo(route) => self.update(Message::Navigate(route)),
-            Action::ShareLyrics => self.update(Message::Lyrics(lyrics::Message::ShareCard(None))),
-            Action::Suggest => {
-                self.menu = None;
-                self.update(Message::Together(together::Msg::Suggest(Box::new(song))))
-            }
-            Action::ShareCard => {
-                let content = share_card::Content {
-                    lines: Vec::new(),
-                    title: song.title.clone(),
-                    artist: ui::artists(&song.artists),
-                    cover: None,
-                    colors: trop::utilities::ui_image_color_extraction::FALLBACK_COLORS,
-                    start_time: None,
-                    video_id: Some(song.video_id.clone()),
-                };
-                // The cover first, so the card opens complete.
-                match song.thumbnail_url.clone() {
-                    Some(url) => Task::perform(self.services.clone().artwork(url), move |art| {
-                        let mut content = content.clone();
-                        if let Some(art) = art {
-                            content.cover = Some(art.image);
-                            content.colors = art.colors;
-                        }
-                        Message::OpenStudio(content, false)
-                    }),
-                    None => Task::done(Message::OpenStudio(content, false)),
-                }
-            }
-            Action::Download => self.update_download(downloads::Msg::Start(Box::new(song))),
-            Action::RemoveDownload => {
-                self.update_download(downloads::Msg::RemoveSongs(vec![song.video_id]))
-            }
-            Action::OpenArtist(artist) => self.update(Message::OpenArtist(artist)),
-            Action::ShowArtists => {
-                let kinds = song_menu::named_artists(&song)
-                    .into_iter()
-                    .map(|artist| {
-                        Task::perform(
-                            self.services.clone().artist_kind(artist.name.clone()),
-                            |_| Message::Noop,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                menu.open(song_menu::Page::Artists, self.press);
-                self.menu = Some(menu);
-                Task::batch(kinds)
-            }
-            Action::ShowDetails => {
-                menu.page = song_menu::Page::Details(None);
-                self.menu = Some(menu);
-                let id = song.video_id.clone();
-                Task::perform(
-                    self.services
-                        .clone()
-                        .song_details(id.clone(), song.duration),
-                    move |details| Message::MenuDetails(id.clone(), Box::new(details)),
-                )
-            }
-            Action::Pin(pinned) => self.pin(song, pinned),
-            Action::RemoveFromQueue(index) => {
-                self.player.queue.remove(index);
-                Task::none()
-            }
-            Action::StopAndClear => self.stop_and_clear(),
-            Action::Open(page) => {
-                menu.open(page, self.press);
-                self.menu = Some(menu);
-                Task::none()
-            }
-            Action::Video => self.update_videos(videos::Msg::Toggle),
-            Action::Select => {
-                if let Some(row) = menu.row {
-                    self.collections.select(row.index);
-                }
-                Task::none()
-            }
-            Action::RemoveFromPlaylist => {
-                let Some(row) = menu.row else {
-                    return Task::none();
-                };
-                self.collections.select(row.index);
-                self.remove_picked()
-            }
-            Action::SleepMinutes(minutes) => {
-                menu.page = song_menu::Page::Sleep(sleep_timer::digits(&minutes));
-                self.menu = Some(menu);
-                Task::none()
-            }
-            Action::Sleep(Some(minutes)) => {
-                let minutes = minutes.clamp(1, sleep_timer::LONGEST);
-                self.sleep.start(minutes, Instant::now());
-                self.defaults.sleep_minutes = minutes;
-                let summary = self.sleep.summary(Instant::now()).unwrap_or_default();
-                Task::batch([
-                    self.notify(&format!("Sleep timer: {summary}")),
-                    self.save_defaults(),
-                ])
-            }
-            Action::Sleep(None) => {
-                self.sleep.cancel();
-                self.notify("Sleep timer off")
-            }
-            Action::SleepAtSongEnd => {
-                self.sleep.stop_at_song_end();
-                self.notify("Pausing at the end of this song")
-            }
-        }
     }
 
     /// Swift `LikeStore.toggle`: the heart changes at once and comes back if the account says no.
@@ -2387,128 +1945,6 @@ impl App {
         media_controls::publish(&self.player, volume, &self.services.downloads.covers);
     }
 
-    fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions = vec![
-            window::resize_events().map(|(_, size)| Message::Resized(size)),
-            iced::system::theme_changes().map(Message::SystemTheme),
-            keyboard::listen().filter_map(shortcut),
-            window::events().filter_map(|(_, event)| {
-                matches!(event, window::Event::Focused).then_some(Message::Focused)
-            }),
-            media_controls::events(),
-            Subscription::run(connection_changes),
-            window::close_requests().map(Message::CloseWindow),
-            links::subscription(),
-        ];
-        if self.player.song().is_some() {
-            // Lyric lines change on the beat; crossfades plan and start on a 0.25 s tick (Swift).
-            // Karaoke fills words within a word's length: redraw more often.
-            let every = match (self.showing_lyrics(), self.lyrics_extras.karaoke) {
-                (true, true) => 50,
-                (true, false) => 150,
-                _ => 250,
-            };
-            subscriptions
-                .push(iced::time::every(Duration::from_millis(every)).map(|_| Message::Tick));
-        }
-        if self.queue_drag.is_some() {
-            // The drop lands wherever the button comes up, even outside the panel.
-            subscriptions.push(iced::event::listen_with(|event, _, _| match event {
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::QueueDrop),
-                _ => None,
-            }));
-        }
-        if self.playlist_edit.dragging() {
-            subscriptions.push(iced::event::listen_with(|event, _, _| match event {
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::PlaylistEdit(playlist_edit::Msg::Drop)),
-                _ => None,
-            }));
-        }
-        if self.board.holding() {
-            // Wherever the pointer goes and the button comes up.
-            subscriptions.push(iced::event::listen_with(|event, _, _| {
-                let msg = match event {
-                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                        board::Msg::Moved(position)
-                    }
-                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                        iced::mouse::Button::Left,
-                    )) => board::Msg::Released,
-                    _ => return None,
-                };
-                Some(Message::Board(msg))
-            }));
-        }
-        if self.board.editing() && !self.now_playing && !self.popup_open() {
-            subscriptions.push(keyboard::listen().filter_map(board_key));
-        }
-        if self.panels.open == Some(Panel::Search) {
-            // The search field takes Escape for itself: that closes Search too.
-            subscriptions.push(iced::event::listen_with(|event, status, _| {
-                match (event, status) {
-                    (
-                        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                            key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                            repeat: false,
-                            ..
-                        }),
-                        iced::event::Status::Captured,
-                    ) => Some(Message::Dismiss),
-                    _ => None,
-                }
-            }));
-        }
-        if self.downloads.running() {
-            subscriptions.push(
-                iced::time::every(Duration::from_millis(100))
-                    .map(|_| Message::Download(downloads::Msg::Tick)),
-            );
-        }
-        subscriptions.push(self.lyrics_extras.subscription(self.showing_lyrics()));
-        subscriptions.push(self.profile.subscription());
-        subscriptions.push(self.skip.subscription());
-        // Frames while anything here moves.
-        if theme::page_scrollbar() > 0.0
-            || self.home.moving()
-            || self.downloads.dropping()
-            || self.shelves.moving()
-            || self.releases_moving()
-            || self.panels.moving()
-            || self.popovers.moving()
-            || self.menu.as_ref().is_some_and(song_menu::Menu::moving)
-            || self.view.moving()
-            || self.tabs.moving()
-            || self.platter_moving()
-            || self.heard_moving()
-            || self.feeds.ringing()
-            || self.profile.moving()
-            || self.board.moving()
-            || self.crate_dig.moving()
-            || self.offline_title.moving()
-            || self.colors.moving()
-            || self.wash.moving()
-            // The pup is never still.
-            || self.welcome.is_some()
-            || self.speed_dial.is_some_and(|dial| dial.moving())
-        {
-            subscriptions.push(window::frames().map(Message::LooksFrame));
-        }
-        subscriptions.push(self.looks.subscription(self.sleep_left(Instant::now())));
-        if let Some(studio) = &self.studio {
-            subscriptions.push(studio.subscription());
-        }
-        subscriptions.push(self.together.subscription());
-        subscriptions.push(self.sync.subscription());
-        subscriptions.push(self.devices_subscription());
-        subscriptions.push(self.home_subscription());
-        subscriptions.push(self.crate_dig_subscription());
-        Subscription::batch(subscriptions)
-    }
-
     fn profile_cx(&self) -> profile::Cx {
         profile::Cx {
             services: self.services.clone(),
@@ -2567,141 +2003,6 @@ impl App {
                 video: self.video(1.0),
             },
         ))
-    }
-
-    fn view(&self) -> Element<'_, Message> {
-        // How much of the window the player fills. It covers the page once
-        // it's all of it.
-        let grown = if self.player.song().is_some() {
-            self.view.grown()
-        } else {
-            0.0
-        };
-        let covered = self.player_covers();
-        // Bottom to top: the page, its bar, the panels, the player, the
-        // dock, the window's buttons.
-        let mut layers = stack![Space::new().width(Length::Fill).height(Length::Fill)];
-        if !covered {
-            layers = layers.push(fade::under(self.wash_look()));
-            layers = layers.push(self.page_or_slide());
-            // The page scrolls up under the bar: gone by the title's
-            // middle, back in just past the filters.
-            let scrolled = self.stack.last().is_some_and(|entry| entry.offset > 0.0);
-            layers = layers.push(frame::kept(scrolled.then(|| {
-                fade::layer(
-                    title_bar::HEIGHT + FADE_PAST,
-                    title_bar::HEIGHT / 2.0,
-                    self.wash_look(),
-                )
-            })));
-            layers = layers.push(self.top_bar());
-        }
-        let dock = self.dock();
-        // One layer each, empty when unused: a layer coming or going below
-        // the dock would move it in the stack, and iced would forget the
-        // search field's focus.
-        let panels = (!self.player_alone()).then(|| self.panel_layers());
-        layers = layers.push(
-            iced::widget::Stack::with_children(panels.unwrap_or_default())
-                .width(Length::Fill)
-                .height(Length::Fill),
-        );
-        layers = layers.push(frame::kept(self.unfolded()));
-        let below = self.window.height - dock.bar.y;
-        if !covered {
-            layers = layers.push(self.dock_view(grown * below));
-        }
-        if let Some((_, notice)) = &self.notice {
-            layers = layers.push(notice_view(notice, below + NOTICE_GAP));
-        }
-        layers = layers.push(self.welcome_layer());
-        // Over the player the bar is dark, as the player is.
-        layers = layers.push(if grown > 0.5 {
-            theme::dark(|| self.window_bar())
-        } else {
-            self.window_bar()
-        });
-        if covered
-            && let Some(sky) = self.looks.overlay(
-                Instant::now(),
-                &looks::Scene {
-                    window: self.window,
-                    cover: self.window_face().cover,
-                    covers: &self.covers,
-                    sleep_left: self.sleep_left(Instant::now()),
-                },
-            )
-        {
-            layers = layers.push(sky);
-        }
-        if let Some(cover) = self.cover_layer() {
-            layers = layers.push(cover);
-        }
-        if let Some(menu) = &self.menu {
-            let playing = self
-                .player
-                .song()
-                .is_some_and(|song| song.video_id == menu.song.video_id);
-            let context = song_menu::Context {
-                liked: self.liked.contains(&menu.song.video_id),
-                downloaded: self.downloads.saved.contains(&menu.song.video_id),
-                downloading: self.downloads.downloading(&menu.song.video_id),
-                account: matches!(self.session, Session::SignedIn(_)),
-                playing,
-                covers: &self.covers,
-                video: self.video_choice(),
-                sleep: &self.sleep,
-                sleep_minutes: self.defaults.sleep_minutes,
-                together: &self.together,
-                prefs: &self.settings.prefs,
-                profile: self.account_info(),
-                lyrics: matches!(&self.lyrics, Some((id, Load::Loaded(_))) if *id == menu.song.video_id),
-                pinned: self
-                    .home
-                    .pins
-                    .iter()
-                    .any(|song| song.video_id == menu.song.video_id),
-                window: self.window,
-            };
-            layers = layers.push(song_menu::view(menu, context));
-        }
-        if let Some(card) = collections::overlay(&self.collections, self.window) {
-            layers = layers.push(card);
-        }
-        if let Some(composer) = self
-            .lyrics_extras
-            .overlay()
-            .filter(|_| self.studio.is_none())
-        {
-            layers = layers.push(composer);
-        }
-        layers = layers.extend(self.popover_layers());
-        if let Some(crop) = &self.playlist_edit.crop {
-            layers = layers.push(crop.view());
-        }
-        if let Some(profile) = self.profile.overlay(&self.covers, self.window) {
-            layers = layers.push(profile);
-        }
-        if let Some(studio) = &self.studio {
-            layers = layers.push(opaque(
-                container(opaque(studio.view()))
-                    .center(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color {
-                            a: 0.6,
-                            ..Color::BLACK
-                        })),
-                        ..container::Style::default()
-                    }),
-            ));
-        }
-        if !self.maximized {
-            layers = layers.push(title_bar::resize_edges().map(Message::TitleBar));
-            if cfg!(target_os = "linux") && backdrop::transparent() {
-                layers = layers.push(corners::layer());
-            }
-        }
-        kinetic::kinetic(song_menu::root(layers))
     }
 
     /// The title of the page Back returns to. Detail pages have none.
@@ -2770,107 +2071,6 @@ impl App {
             pages = pages.push(frame::frame(window, place, page));
         }
         pages.into()
-    }
-
-    fn page(&self) -> Element<'_, Message> {
-        let covers = &self.covers;
-        let playing = self.player.song().map(|song| song.video_id.as_str());
-        let account = matches!(self.session, Session::SignedIn(_));
-        let cx = |saved| collections::Ctx {
-            state: &self.collections,
-            saved,
-            account,
-            likes: self.likes(),
-        };
-        match self.route() {
-            Route::Home => home::view(self),
-            Route::Library => self.library_page(),
-            Route::SettingsTab(_) => self.settings.view(self),
-            Route::Equalizer => equalizer::view(&self.defaults),
-            Route::History => self.history_page(),
-            Route::Search => self.search_page(),
-            Route::Profile => ui::scroll_page(vec![
-                container(
-                    container(self.profile.view(
-                        covers,
-                        &self.session,
-                        self.settings.prefs.track_play_history,
-                        &self.profiles,
-                        self.changing_account(),
-                        &self.sync,
-                    ))
-                    .max_width(560),
-                )
-                .center_x(Length::Fill)
-                .into(),
-            ]),
-            Route::Explore => self.explore_page(),
-            route => match route.key().and_then(|key| self.details.get(&key)) {
-                Some(Load::Loaded(detail)) => match detail.as_ref() {
-                    Detail::Album { info, songs } => {
-                        pages::album(covers, info, songs, playing, cx(self.saved(route)))
-                    }
-                    Detail::Artist {
-                        info,
-                        songs,
-                        shelves,
-                    } => pages::artist(
-                        covers,
-                        info,
-                        songs,
-                        shelves,
-                        playing,
-                        cx(self.saved(route)),
-                        self.settings.prefs.hide_videos,
-                    ),
-                    Detail::Playlist { info, songs } => {
-                        let in_library = matches!(&self.library, Some(Load::Loaded(library))
-                            if library.playlists.iter().any(|(item, _)| item.id() == info.playlist_id));
-                        let owned = self.owns(info);
-                        pages::playlist(
-                            covers,
-                            info,
-                            songs,
-                            playing,
-                            &self.playlist_edit,
-                            (owned || in_library).then_some(owned),
-                            cx(None),
-                        )
-                    }
-                    Detail::Podcast { info, songs } => pages::podcast(
-                        covers,
-                        info,
-                        songs,
-                        playing,
-                        cx(self.saved(route)),
-                        &self.episodes,
-                        home::episode_card(self, info, songs),
-                    ),
-                    Detail::Mood(sections) => pages::explore(
-                        covers,
-                        sections,
-                        playing,
-                        self.likes(),
-                        None,
-                        match route {
-                            Route::Mood(mood) => pages::mood_path(mood),
-                            _ => None,
-                        },
-                        self.settings.prefs.hide_videos,
-                        None,
-                    ),
-                    Detail::Songs(songs) if *route == Route::Downloads => {
-                        downloads::page(covers, songs, &self.downloads, playing)
-                    }
-                    Detail::Songs(songs) => {
-                        let order = self.services.song_order();
-                        pages::songs(covers, route, songs, playing, order, cx(None))
-                    }
-                },
-                Some(Load::Failed(error)) => ui::status(Some(error), Message::Retry),
-                _ => ui::status(None, Message::Retry),
-            },
-        }
     }
 
     /// The page reported where it's scrolled. It also reports when only its
@@ -2972,50 +2172,6 @@ fn seek_style(_: &iced::Theme, status: slider::Status) -> slider::Style {
             border_color: Color::TRANSPARENT,
         },
     }
-}
-
-/// Watches the connection: a message each time it's lost or back.
-/// Dev aid: WOOF_OFFLINE=1 makes the app think it's offline.
-fn connection_changes() -> impl iced::futures::Stream<Item = Message> {
-    /// The checks stop while the computer sleeps. Nothing else holds one up
-    /// for this long.
-    const SLEPT: Duration = Duration::from_secs(10);
-    struct Before {
-        online: bool,
-        route: Addresses,
-        at: SystemTime,
-    }
-    type Addresses = [Option<std::net::IpAddr>; 2];
-
-    let before = Before {
-        online: true,
-        route: Connectivity::route(),
-        at: SystemTime::now(),
-    };
-    iced::futures::stream::unfold(before, |mut before| async move {
-        loop {
-            let route = match std::env::var("WOOF_OFFLINE") {
-                Ok(_) => Addresses::default(),
-                Err(_) => Connectivity::route(),
-            };
-            let online = route.iter().any(Option::is_some);
-            let changed = Connectivity::update(before.online, online);
-            let at = SystemTime::now();
-            let slept = at.duration_since(before.at).is_ok_and(|it| it >= SLEPT);
-            let returned = online && (!before.online || slept || route != before.route);
-            before = Before {
-                online,
-                route: if online { route } else { before.route },
-                at,
-            };
-            if changed {
-                return Some((Message::ConnectionChanged, before));
-            } else if returned {
-                return Some((Message::Devices(devices::Msg::Returned), before));
-            }
-            tokio::time::sleep(Connectivity::CHECK_EVERY).await;
-        }
-    })
 }
 
 fn load_home(services: &Arc<Services>) -> Task<Message> {
@@ -4075,64 +3231,123 @@ mod tests {
         assert_eq!(app.player.queue.index, 0);
     }
 
+    /// A phone on the same sync code, talking to the app's device "me".
+    struct Phone {
+        code: trop::settings::woof_cloud::SyncCode,
+        outbox: trop::devices::Outbox,
+        inbox: tokio::sync::mpsc::UnboundedReceiver<trop::devices::Message>,
+    }
+
+    type Sent = tokio::sync::mpsc::UnboundedReceiver<trop::devices::Message>;
+
+    impl Phone {
+        fn new(code: trop::settings::woof_cloud::SyncCode) -> Self {
+            let (outbox, inbox) = trop::devices::Outbox::new("phone");
+            Self {
+                code,
+                outbox,
+                inbox,
+            }
+        }
+
+        fn event(&self, event: trop::devices::Event) -> Message {
+            Message::Devices(devices::Msg::Event(self.code.clone(), event))
+        }
+
+        /// The app connects again; what it sends from now on.
+        fn connect(&self, app: &mut App) -> Sent {
+            let (outbox, sent) = trop::devices::Outbox::new("me");
+            let _ = app.update(self.event(trop::devices::Event::Connected(outbox)));
+            sent
+        }
+
+        /// The phone says this to the app; the message's id.
+        fn say(&mut self, app: &mut App, body: trop::devices::Body) -> String {
+            let id = self.outbox.send(Some("me"), body);
+            let message = self.inbox.try_recv().unwrap();
+            let _ = app.update(self.event(trop::devices::Event::Received(Box::new(message))));
+            id
+        }
+    }
+
+    /// Everything the app has sent since the last look.
+    fn said(sent: &mut Sent) -> Vec<trop::devices::Body> {
+        let mut said = Vec::new();
+        while let Ok(trop::devices::Message { body, .. }) = sent.try_recv() {
+            said.push(body);
+        }
+        said
+    }
+
+    /// The phone's queue: b of a, b, c, 42 s in, shuffled.
+    fn phone_queue(re: Option<&str>) -> trop::devices::Body {
+        use trop::devices::{Song, Songs};
+        let songs = ["a", "b", "c"].map(|id| Song::from(&song(id))).to_vec();
+        trop::devices::Body::Queue {
+            re: re.map(str::to_owned),
+            songs: Songs {
+                songs,
+                index: 1,
+                position: 42.0,
+                shuffle: true,
+                repeat: false,
+            },
+        }
+    }
+
+    fn failed(re: String) -> trop::devices::Body {
+        trop::devices::Body::Failed {
+            re,
+            reason: trop::devices::Reason::Start,
+        }
+    }
+
     /// The music moves here and away again: the device it leaves pauses only
     /// once the song has really started on the other one.
     #[tokio::test]
     async fn the_music_moves_between_devices() {
-        use trop::devices::{Body, Event, Outbox, Reason, Song, Songs};
+        use trop::devices::Body;
 
         let mut app = app();
         let code = trop::settings::woof_cloud::SyncCode::parse("7KQ2-M9XD-4FHT-0WCB").unwrap();
         let _ = app.update(Message::Sync(sync::Msg::CodeLoaded(Ok(Some(code.clone())))));
-        let event = |event| Message::Devices(devices::Msg::Event(code.clone(), event));
-        let (outbox, mut sent) = Outbox::new("me");
-        let _ = app.update(event(Event::Connected(outbox)));
-        let (phone, mut from_phone) = Outbox::new("phone");
-        let mut say = |app: &mut App, body| {
-            let id = phone.send(Some("me"), body);
-            let message = from_phone.try_recv().unwrap();
-            let _ = app.update(event(Event::Received(Box::new(message))));
-            id
-        };
+        let mut phone = Phone::new(code);
+        let mut sent = phone.connect(&mut app);
         assert!(matches!(sent.try_recv().unwrap().body, Body::Hello { .. }));
         let Body::State(state) = sent.try_recv().unwrap().body else {
             panic!("no state was sent");
         };
         assert!(state.song.is_none());
 
-        let songs = ["a", "b", "c"].map(|id| Song::from(&song(id))).to_vec();
-        let queue = Songs {
-            songs,
-            index: 1,
-            position: 42.0,
-            shuffle: true,
-            repeat: false,
-        };
-        let queue = |re: Option<&str>| Body::Queue {
-            re: re.map(str::to_owned),
-            songs: queue.clone(),
-        };
+        failed_moves_go_on_elsewhere(&mut app, &mut phone, &mut sent);
+        let mut sent = a_move_ends_while_away(&mut app, &mut phone);
+        let moved = the_music_moves_here(&mut app, &mut phone, &mut sent);
+        let mut sent = playing_is_said_until_the_phone_pauses(&mut app, &mut phone, moved);
+        let taken = the_phone_takes_it_back(&mut app, &mut phone, &mut sent);
+        pausing_waits_for_the_song(&mut app, &mut phone, &mut sent, &taken);
+
+        // Incognito stays here.
+        app.settings.prefs.is_incognito = true;
+        let re = phone.say(&mut app, Body::Take {});
+        let reason = trop::devices::Reason::Empty;
+        let said = said(&mut sent);
+        assert!(said.contains(&Body::Failed { re, reason }));
+        let is_empty = |body: &Body| matches!(body, Body::State(state) if state.song.is_none() && !state.playing);
+        assert!(said.iter().any(is_empty));
+    }
+
+    /// If a move fails, ends or takes too long, the other device goes on and
+    /// this one stays quiet. Both say so.
+    fn failed_moves_go_on_elsewhere(app: &mut App, phone: &mut Phone, sent: &mut Sent) {
+        use trop::devices::Body;
         // An answer that nobody waits for any more starts nothing.
-        say(&mut app, queue(Some("late")));
+        phone.say(app, phone_queue(Some("late")));
         assert!(app.player.song().is_none() && sent.try_recv().is_err());
-        // If it fails, ends or takes too long, the other device goes on and
-        // this one stays quiet. Both say so.
-        let said = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<_>| {
-            let mut said = Vec::new();
-            while let Ok(trop::devices::Message { body, .. }) = sent.try_recv() {
-                said.push(body);
-            }
-            said
-        };
-        let failed = |re| Body::Failed {
-            re,
-            reason: Reason::Start,
-        };
-        let moved = say(&mut app, queue(None));
+        let moved = phone.say(app, phone_queue(None));
         let got = Body::Got {
             queue: moved.clone(),
         };
-        assert!(said(&mut sent).contains(&got));
+        assert!(said(sent).contains(&got));
         app.player.error = Some("It can't play".into());
         let request = app.player.request;
         let _ = app.skip_failed(false);
@@ -4141,9 +3356,9 @@ mod tests {
         assert!(!app.devices.is_arriving() && !app.player.starting);
         assert!(app.player.request > request, "a late stream is dropped");
         assert!(app.notice.take().is_some());
-        assert!(said(&mut sent).contains(&failed(moved)));
+        assert!(said(sent).contains(&failed(moved)));
         app.player.error = None;
-        let moved = say(&mut app, queue(None));
+        let moved = phone.say(app, phone_queue(None));
         let _ = app.confirm(Instant::now() + Duration::from_secs(24));
         assert!(!app.player.starts_paused && app.notice.is_none());
         let _ = app.confirm(Instant::now() + Duration::from_secs(25));
@@ -4151,10 +3366,14 @@ mod tests {
         let _ = app.skip_failed(false);
         assert_eq!(app.player.song().unwrap().video_id, "b");
         let _ = app.update(Message::Noop);
-        assert!(said(&mut sent).contains(&failed(moved)));
-        // It ends while this device isn't connected.
-        say(&mut app, queue(None));
-        let _ = app.update(event(Event::Lost));
+        assert!(said(sent).contains(&failed(moved)));
+    }
+
+    /// The move ends while this device isn't connected; then it connects
+    /// again. What it sends from then on.
+    fn a_move_ends_while_away(app: &mut App, phone: &mut Phone) -> Sent {
+        phone.say(app, phone_queue(None));
+        let _ = app.update(phone.event(trop::devices::Event::Lost));
         (app.player.starting, app.player.state) = (false, PlayState::Playing);
         app.player.duration = 1.0;
         let _ = app.confirm(Instant::now());
@@ -4163,12 +3382,17 @@ mod tests {
         let _ = app.stop_move();
         assert_eq!(app.player.song().unwrap().video_id, "b");
         assert!(!app.devices.is_arriving() && app.notice.take().is_some());
-        let (outbox, mut sent) = Outbox::new("me");
-        let _ = app.update(event(Event::Connected(outbox)));
+        let sent = phone.connect(app);
         app.player.state = PlayState::Stopped;
+        sent
+    }
 
+    /// The phone's queue starts here, and the phone hears once it has
+    /// really started. The move's id.
+    fn the_music_moves_here(app: &mut App, phone: &mut Phone, sent: &mut Sent) -> String {
+        use trop::devices::Body;
         while sent.try_recv().is_ok() {}
-        let moved = say(&mut app, queue(None));
+        let moved = phone.say(app, phone_queue(None));
         assert!(matches!(sent.try_recv().unwrap().body, Body::Got { .. }));
         assert_eq!(app.player.song().unwrap().video_id, "b");
         assert_eq!(app.player.resume_at, Some(42.0));
@@ -4198,66 +3422,87 @@ mod tests {
         let playing = Body::Playing {
             queue: moved.clone(),
         };
-        assert!(answers.contains(&(Some("phone".into()), playing.clone())));
-        // It's said at once on a new connection, until the phone has paused.
-        let (outbox, mut sent) = Outbox::new("me");
-        let _ = app.update(event(Event::Connected(outbox)));
+        assert!(answers.contains(&(Some("phone".into()), playing)));
+        moved
+    }
+
+    /// It's said at once on a new connection, until the phone has paused.
+    /// What the app sends on its last connection.
+    fn playing_is_said_until_the_phone_pauses(
+        app: &mut App,
+        phone: &mut Phone,
+        moved: String,
+    ) -> Sent {
+        use trop::devices::Body;
+        let playing = Body::Playing {
+            queue: moved.clone(),
+        };
+        let mut sent = phone.connect(app);
         assert!(said(&mut sent).contains(&playing));
         let _ = app.update(Message::Noop);
         assert!(!said(&mut sent).contains(&playing), "not all the time");
-        say(&mut app, Body::Paused { queue: moved });
-        let (outbox, mut sent) = Outbox::new("me");
-        let _ = app.update(event(Event::Connected(outbox)));
+        phone.say(app, Body::Paused { queue: moved });
+        let mut sent = phone.connect(app);
         assert!(!said(&mut sent).contains(&playing));
+        sent
+    }
 
-        let take = say(&mut app, Body::Take {});
+    /// The phone takes the music back, and hears of a failure only from the
+    /// device that it sent it to. The queue the app sent.
+    fn the_phone_takes_it_back(
+        app: &mut App,
+        phone: &mut Phone,
+        sent: &mut Sent,
+    ) -> trop::devices::Message {
+        use trop::devices::Body;
+        let take = phone.say(app, Body::Take {});
         let taken = sent.try_recv().unwrap();
         let Body::Queue { re, songs } = &taken.body else {
             panic!("no queue was sent");
         };
         assert_eq!(re.as_ref(), Some(&take));
         assert_eq!((songs.index, songs.songs.len()), (1, 3));
-        // It hears of a failure only from the device that it sent it to.
-        say(&mut app, failed("another".to_owned()));
+        phone.say(app, failed("another".to_owned()));
         assert!(app.notice.is_none());
-        say(&mut app, failed(taken.id.clone()));
+        phone.say(app, failed(taken.id.clone()));
         assert!(app.notice.take().is_some());
-        // As the song loads again, pausing is remembered for when it's ready.
-        // It happens once: someone may have pressed play since.
+        taken
+    }
+
+    /// As the song loads again, pausing is remembered for when it's ready.
+    /// It happens once: someone may have pressed play since.
+    fn pausing_waits_for_the_song(
+        app: &mut App,
+        phone: &mut Phone,
+        sent: &mut Sent,
+        taken: &trop::devices::Message,
+    ) {
+        use trop::devices::Body;
         app.player.starting = true;
         let queue = "another".to_owned();
-        say(&mut app, Body::Playing { queue });
+        phone.say(app, Body::Playing { queue });
         assert!(!app.player.starts_paused);
         for pauses in [true, false] {
             while sent.try_recv().is_ok() {}
             app.player.starts_paused = false;
             let queue = taken.id.clone();
-            say(&mut app, Body::Playing { queue });
+            phone.say(app, Body::Playing { queue });
             assert_eq!(app.player.starts_paused, pauses);
             let queue = taken.id.clone();
-            assert!(said(&mut sent).contains(&Body::Paused { queue }));
+            assert!(said(sent).contains(&Body::Paused { queue }));
         }
         // The next song may have started by itself. Another one was picked.
         for (index, pauses) in [(2, true), (0, false)] {
             app.player.queue.index = 1;
             while sent.try_recv().is_ok() {}
-            say(&mut app, Body::Take {});
+            phone.say(app, Body::Take {});
             let queue = sent.try_recv().unwrap().id;
             app.player.queue.index = index;
             app.player.starts_paused = false;
-            say(&mut app, Body::Playing { queue });
+            phone.say(app, Body::Playing { queue });
             assert_eq!(app.player.starts_paused, pauses);
         }
         app.player.queue.index = 1;
-
-        // Incognito stays here.
-        app.settings.prefs.is_incognito = true;
-        let re = say(&mut app, Body::Take {});
-        let reason = Reason::Empty;
-        let said = said(&mut sent);
-        assert!(said.contains(&Body::Failed { re, reason }));
-        let is_empty = |body: &Body| matches!(body, Body::State(state) if state.song.is_none() && !state.playing);
-        assert!(said.iter().any(is_empty));
     }
 
     /// What plays here is saved once it has really played. Another device's
