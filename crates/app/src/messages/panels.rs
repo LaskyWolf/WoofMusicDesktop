@@ -93,6 +93,10 @@ impl App {
                 self.update(Message::Navigate(Route::Mood(mood)))
             }
             Message::ShowPanel(panel) => self.show_panel(panel),
+            Message::GlassPress(at) => {
+                self.dock_press(at);
+                Task::none()
+            }
             Message::ShowCard(card) => {
                 // The open one folds away again; the full player shows both cards.
                 let open = self.now_playing || self.view.card != card || !self.view.top_open();

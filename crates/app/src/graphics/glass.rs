@@ -5,11 +5,13 @@
 //! everything behind it is already in the window texture. The glass copies
 //! that area (the iced_wgpu patch in /vendor allows the copy) and refracts it.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::widget::shader::{self, Viewport};
-use iced::{Color, Element, Length, Rectangle, mouse, wgpu};
+use iced::{Color, Element, Length, Point, Rectangle, mouse, wgpu};
 
 /// Distance the shader may sample outside the glass (refraction + blur),
 /// in logical px. Matches `bend` + colour split + `blur` in glass.wgsl.
@@ -19,10 +21,37 @@ const MARGIN: f32 = 32.0;
 const WIDE: u32 = 512;
 const STEP: u32 = 256;
 
-/// A glass surface. `id` must be unique among the glass surfaces on screen.
+/// A glass panel, menu or popover: thick glass. `id` must be unique among the
+/// glass surfaces on screen.
 pub fn glass<'a, Message: 'a>(id: u64, radius: f32, tint: Color) -> Element<'a, Message> {
-    frosted(id, radius, tint, BLUR)
+    frosted(id, radius, tint, THICK_BLUR)
 }
+
+/// Thin glass, as iOS 26's bars and buttons: it keeps all the colour of
+/// what's under it. `blur` in logical px.
+pub fn clear<'a, Message: 'a>(
+    id: u64,
+    radius: f32,
+    tint: Color,
+    blur: f32,
+) -> Element<'a, Message> {
+    shade(Glass {
+        id,
+        radius,
+        tint,
+        blur,
+        rim: 1.0,
+        lens: 0.0,
+        glow: Glow::NONE,
+        mood: 1.0,
+        thin: true,
+        fade: 1.0,
+    })
+}
+
+/// How much of the colour under it thick glass (menus, panels) keeps: about
+/// half, so the text on it stays what stands out.
+const THICK: f32 = 0.5;
 
 /// Glass without the bright rim along its edge. `blur` in logical px.
 pub fn matte<'a, Message: 'a>(
@@ -31,17 +60,159 @@ pub fn matte<'a, Message: 'a>(
     tint: Color,
     blur: f32,
 ) -> Element<'a, Message> {
-    shade(id, radius, tint, blur, 0.0, 0.0)
+    shade(Glass {
+        id,
+        radius,
+        tint,
+        blur,
+        rim: 0.0,
+        lens: 0.0,
+        glow: Glow::NONE,
+        mood: THICK,
+        thin: false,
+        fade: 1.0,
+    })
 }
 
-/// Glass with a stronger blur, for text over a busy page. `blur` in logical px.
+/// Thick glass with a stronger blur, for text over a busy page. `blur` in
+/// logical px.
 pub fn frosted<'a, Message: 'a>(
     id: u64,
     radius: f32,
     tint: Color,
     blur: f32,
 ) -> Element<'a, Message> {
-    shade(id, radius, tint, blur, 1.0, 0.0)
+    shade(Glass {
+        id,
+        radius,
+        tint,
+        blur,
+        rim: 1.0,
+        lens: 0.0,
+        glow: Glow::NONE,
+        mood: THICK,
+        thin: false,
+        fade: 1.0,
+    })
+}
+
+thread_local! {
+    /// The press's light in the frame being built.
+    static GLOW: Cell<Glow> = const { Cell::new(Glow::NONE) };
+    /// Where each glass surface was drawn, and when.
+    /// The glass built in the view being built.
+    static BUILT: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    /// The pressed glass, once gone, as it fades: its id, last place,
+    /// corner radius, and when it went.
+    static LEFT: Cell<Option<(u64, Rectangle, f32, Instant)>> = const { Cell::new(None) };
+    /// Where each glass surface was drawn, its corner radius, and when.
+    static DRAWN: RefCell<HashMap<u64, (Rectangle, f32, Instant)>> = RefCell::new(HashMap::new());
+}
+
+/// Lights the glass built from now on with `glow`.
+pub fn set_glow(glow: Glow) {
+    GLOW.set(glow);
+    BUILT.with_borrow_mut(HashSet::clear);
+}
+
+/// How long a pressed menu's glass stays as it fades, once the menu's gone.
+const LINGER: Duration = Duration::from_millis(300);
+
+/// Glass smaller than this, logical px, goes at once: a button, not a menu.
+const LINGERS_FROM: f32 = 100.0;
+
+/// Where the glass lit by `glow` was, its corner radius, and how much of it
+/// still shows, when it's gone from the view being built: a menu closed by
+/// the press. Its light keeps spreading as it fades. Call it once the rest
+/// of the view is built.
+pub fn left_behind(glow: Glow) -> Option<(Rectangle, f32, f32)> {
+    let id = glow.on.filter(|_| glow.strength > 0.0);
+    let built = id.is_some_and(|id| BUILT.with_borrow(|built| built.contains(&id)));
+    let Some(id) = id.filter(|_| !built) else {
+        LEFT.set(None);
+        return None;
+    };
+    let (rect, radius, since) = match LEFT.get() {
+        Some((left, rect, radius, since)) if left == id => (rect, radius, since),
+        _ => {
+            let (rect, radius) = last_drawn(id)?;
+            if rect.width.min(rect.height) < LINGERS_FROM {
+                return None;
+            }
+            let now = Instant::now();
+            LEFT.set(Some((id, rect, radius, now)));
+            (rect, radius, now)
+        }
+    };
+    let fade = 1.0 - since.elapsed().as_secs_f32() / LINGER.as_secs_f32();
+    (fade > 0.0).then_some((rect, radius, fade))
+}
+
+/// Where glass `id` was last drawn, and its corner radius.
+fn last_drawn(id: u64) -> Option<(Rectangle, f32)> {
+    DRAWN.with_borrow(|drawn| drawn.get(&id).map(|(rect, radius, _)| (*rect, *radius)))
+}
+
+/// Whether `point` is on glass drawn in the latest frame.
+pub fn under(point: Point) -> bool {
+    hit(point).is_some()
+}
+
+/// The glass drawn in the latest frame at `point`: the smallest, when
+/// several overlap there.
+pub fn hit(point: Point) -> Option<u64> {
+    DRAWN.with_borrow(|drawn| {
+        let latest = drawn.values().map(|(.., at)| *at).max()?;
+        drawn
+            .iter()
+            .filter(|(_, (rect, _, at))| {
+                latest.duration_since(*at) < Duration::from_millis(50) && rect.contains(point)
+            })
+            .min_by(|(_, (a, ..)), (_, (b, ..))| (a.width * a.height).total_cmp(&(b.width * b.height)))
+            .map(|(id, _)| *id)
+    })
+}
+
+/// Thin glass, faded to `fade` (0 to 1): what's left of a menu as it goes.
+pub fn fading<'a, Message: 'a>(
+    id: u64,
+    radius: f32,
+    tint: Color,
+    blur: f32,
+    fade: f32,
+) -> Element<'a, Message> {
+    shade(Glass {
+        id,
+        radius,
+        tint,
+        blur,
+        rim: 1.0,
+        lens: 0.0,
+        glow: Glow::NONE,
+        mood: 1.0,
+        thin: true,
+        fade,
+    })
+}
+
+/// A press's light on the glass it's `on`: where, in the window's logical
+/// px, how strong, 0 to 1, and how far it has spread, from 0 at the press to
+/// 1 at the glass's farthest corner.
+#[derive(Debug, Clone, Copy)]
+pub struct Glow {
+    pub at: Point,
+    pub strength: f32,
+    pub spread: f32,
+    pub on: Option<u64>,
+}
+
+impl Glow {
+    pub const NONE: Self = Self {
+        at: Point::ORIGIN,
+        strength: 0.0,
+        spread: 0.0,
+        on: None,
+    };
 }
 
 /// A clear lens over what's under it. At a `lift` of 0 it would change
@@ -51,48 +222,70 @@ pub fn lens<'a, Message: 'a>(id: u64, radius: f32, lift: f32) -> Element<'a, Mes
         a: 0.05 * lift,
         ..Color::WHITE
     };
-    shade(id, radius, tint, 0.0, lift, lift.max(f32::MIN_POSITIVE))
-}
-
-/// `rim`: how bright the edge's highlight is, 0 to 1. `lens`: see `lens`.
-fn shade<'a, Message: 'a>(
-    id: u64,
-    radius: f32,
-    tint: Color,
-    blur: f32,
-    rim: f32,
-    lens: f32,
-) -> Element<'a, Message> {
-    iced::widget::shader(Glass {
+    shade(Glass {
         id,
         radius,
         tint,
-        blur,
-        rim,
-        lens,
+        blur: 0.0,
+        rim: lift,
+        lens: lift.max(f32::MIN_POSITIVE),
+        glow: Glow::NONE,
+        mood: 0.0,
+        thin: false,
+        fade: 1.0,
     })
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+}
+
+/// Glass keeps the colour of what's under it and is as see-through as the
+/// window there, as iOS 26's is; a press lights it. A lens does neither.
+fn shade<'a, Message: 'a>(glass: Glass) -> Element<'a, Message> {
+    let glow = GLOW.get();
+    BUILT.with_borrow_mut(|built| built.insert(glass.id));
+    iced::widget::shader(Glass {
+        glow: if glow.on == Some(glass.id) { glow } else { Glow::NONE },
+        ..glass
+    })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// The controls' blur, logical px.
 pub const BLUR: f32 = 7.0;
+
+/// Panels' and menus' blur, logical px: enough that the page's text under
+/// them no longer reads.
+const THICK_BLUR: f32 = 16.0;
 
 struct Glass {
     id: u64,
     radius: f32,
     tint: Color,
     blur: f32,
+    /// How bright the edge's highlight is, 0 to 1.
     rim: f32,
+    /// See `lens`.
     lens: f32,
+    glow: Glow,
+    /// How much of the colour under the glass the tint keeps, 0 to 1.
+    mood: f32,
+    /// As see-through as the window under it.
+    thin: bool,
+    /// How much of it shows, 0 to 1.
+    fade: f32,
 }
 
 impl<Message> shader::Program<Message> for Glass {
     type State = ();
     type Primitive = Primitive;
 
-    fn draw(&self, _: &(), _: mouse::Cursor, _: Rectangle) -> Primitive {
+    fn draw(&self, _: &(), _: mouse::Cursor, bounds: Rectangle) -> Primitive {
+        // A lens isn't pressed: the glass under it is.
+        if self.lens == 0.0 {
+            DRAWN.with_borrow_mut(|drawn| {
+                drawn.insert(self.id, (bounds, self.radius, Instant::now()))
+            });
+        }
         Primitive {
             id: self.id,
             radius: self.radius,
@@ -100,6 +293,10 @@ impl<Message> shader::Program<Message> for Glass {
             blur: self.blur,
             rim: self.rim,
             lens: self.lens,
+            glow: self.glow,
+            mood: self.mood,
+            thin: self.thin,
+            fade: self.fade,
         }
     }
 }
@@ -112,6 +309,12 @@ pub struct Primitive {
     blur: f32,
     rim: f32,
     lens: f32,
+    glow: Glow,
+    /// How much of the colour under the glass the tint keeps, 0 to 1.
+    mood: f32,
+    /// As see-through as the window under it.
+    thin: bool,
+    fade: f32,
 }
 
 #[repr(C)]
@@ -122,6 +325,8 @@ struct Uniforms {
     params: [f32; 4],
     tint: [f32; 4],
     flags: [f32; 4],
+    glow: [f32; 4],
+    mood: [f32; 4],
 }
 
 impl Uniforms {
@@ -148,6 +353,9 @@ struct Instance {
 
 pub struct Pipeline {
     pipeline: wgpu::RenderPipeline,
+    /// For glass as see-through as the window under it: it leaves the
+    /// window's alpha as it is. Blending over it would add the two up.
+    clear: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
@@ -199,31 +407,33 @@ impl shader::Pipeline for Pipeline {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("glass"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let pipeline = |write_mask| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("glass"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("glass"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -231,7 +441,8 @@ impl shader::Pipeline for Pipeline {
             ..Default::default()
         });
         Self {
-            pipeline,
+            pipeline: pipeline(wgpu::ColorWrites::ALL),
+            clear: pipeline(wgpu::ColorWrites::COLOR),
             layout,
             sampler,
             format,
@@ -299,6 +510,12 @@ impl shader::Primitive for Primitive {
         instance.region = region;
         instance.used = true;
 
+        // The light reaches the glass's farthest corner once fully spread.
+        let glow = Point::new(self.glow.at.x * scale, self.glow.at.y * scale);
+        let farthest = [rect.x, rect.x + rect.width]
+            .into_iter()
+            .flat_map(|x| [rect.y, rect.y + rect.height].map(|y| glow.distance(Point::new(x, y))))
+            .fold(0.0, f32::max);
         let uniforms = Uniforms {
             rect: [rect.x, rect.y, rect.width, rect.height],
             region: region.map(|v| v as f32),
@@ -315,6 +532,13 @@ impl shader::Primitive for Primitive {
                 self.rim,
                 self.lens,
             ],
+            glow: [
+                glow.x,
+                glow.y,
+                self.glow.strength,
+                farthest * self.glow.spread,
+            ],
+            mood: [self.mood, f32::from(u8::from(self.thin)), self.fade, 0.0],
         };
         queue.write_buffer(&instance.uniforms, 0, uniforms.bytes());
     }
@@ -371,7 +595,11 @@ impl shader::Primitive for Primitive {
             clip_bounds.width,
             clip_bounds.height,
         );
-        pass.set_pipeline(&pipeline.pipeline);
+        pass.set_pipeline(if self.thin {
+            &pipeline.clear
+        } else {
+            &pipeline.pipeline
+        });
         pass.set_bind_group(0, &instance.bind_group, &[]);
         pass.draw(0..6, 0..1);
     }

@@ -118,6 +118,7 @@ impl App {
             }
             Message::LooksFrame(now) => {
                 glide::start_frame(now);
+                self.touch.tick(now);
                 self.looks.settle(now);
                 let full = if self.looks.cover_landed(now) {
                     window::latest().and_then(|id| window::set_mode(id, window::Mode::Fullscreen))

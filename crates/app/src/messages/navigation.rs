@@ -38,6 +38,7 @@ impl App {
                 // Its pages go with it, unless another page covers the old one.
                 let from = dock::tab_index(&self.stack[0].route);
                 if let Some(to) = dock::tab_index(&route) {
+                    self.tab_pop = Some((to, Instant::now()));
                     if from.is_some() {
                         self.tabs.go(to as f32, dock::TAB_TIME);
                     } else {

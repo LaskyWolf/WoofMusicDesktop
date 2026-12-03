@@ -91,6 +91,8 @@ impl App {
             self.view.moving(),
             self.tabs.moving(),
             self.platter_moving(),
+            self.touch.moving(),
+            self.tab_popping(),
             self.heard_moving(),
             self.feeds.ringing(),
             self.profile.moving(),

@@ -423,7 +423,10 @@ pub(crate) fn frame<'a>(
         // The dock's own glass. A press between the rows stays in the menu.
         iced::widget::opaque(crate::dock::surface(glass, RADIUS)),
         list
-    ];
+    ]
+    // The glass fills what it's given: the panel's own size.
+    .width(width)
+    .height(height);
     (panel.into(), width, height)
 }
 

@@ -334,6 +334,8 @@ struct App {
     board: board::Board,
     /// Where the tabs' platter is (a tab's index).
     tabs: Glide,
+    /// The tab chosen last, and when: its icon pops.
+    tab_pop: Option<(usize, Instant)>,
     /// The tabs' pages slide along with it.
     pages_slide: bool,
     /// The newest song on the dock's shelf, and when one last joined it.
@@ -387,6 +389,8 @@ struct App {
     wash: wash::Wash,
     /// The dock's platter, and what it marks.
     platter: Option<(liquid::Blob, dock::Spot)>,
+    /// The last press on the dock's glass.
+    touch: dock::Touch,
     /// Counts how long each song plays, for My Top 100 and history.
     plays: PlaybackStateService,
     /// The current song's play as YouTube Music's history knows it, once it counts as listened.
@@ -636,6 +640,8 @@ pub enum Message {
     /// Opens or closes the full-screen cover.
     FullscreenCover(bool),
     LooksFrame(std::time::Instant),
+    /// Glass pressed or dragged at a point, or let go.
+    GlassPress(Option<Point>),
     /// Right-click on a lyric line.
     QueueScrolled(scrollable::Viewport),
     /// The grip of this queue song was pressed.
@@ -810,6 +816,7 @@ impl App {
             | Message::Measured { .. }) => self.handle_shuffle(message),
             message @ (Message::OpenMood(..)
             | Message::ShowPanel(..)
+            | Message::GlassPress(..)
             | Message::ShowCard(..)
             | Message::ShowQueue
             | Message::WholeQueue
@@ -2473,6 +2480,7 @@ mod tests {
             view: player::View::default(),
             board: board::Board::default(),
             tabs: Glide::at(0.0),
+            tab_pop: None,
             pages_slide: false,
             heard_first: None,
             heard_moved: None,
@@ -2515,6 +2523,7 @@ mod tests {
             colors: now_playing::Colors::default(),
             wash: wash::Wash::default(),
             platter: None,
+            touch: dock::Touch::REST,
             plays: PlaybackStateService::default(),
             transitions: None,
             sessions: 0,
@@ -2788,6 +2797,148 @@ mod tests {
         assert_eq!(*app.route(), tab());
         let _ = app.update(Message::Dismiss);
         assert_eq!(*app.route(), Route::Explore);
+    }
+
+    /// Pressed near its bottom edge and dragged left, Search grows up and out
+    /// from the press and leans left; let go, it springs back to its place.
+    #[test]
+    fn a_pressed_round_button_springs_from_the_press() {
+        let mut app = app();
+        let search = app.dock().search;
+        let at = Point::new(search.center_x(), search.y + search.height - 4.0);
+        let _ = app.update(Message::GlassPress(Some(at)));
+        let _ = app.update(Message::GlassPress(Some(at + iced::Vector::new(-30.0, 0.0))));
+        std::thread::sleep(Duration::from_millis(400));
+        let (held, blur) = app.bounced(search);
+        assert!(held.width > search.width * 1.1, "{held:?}");
+        assert!(
+            held.center_y() < search.center_y(),
+            "grows away from the press"
+        );
+        assert!(held.center_x() < search.center_x(), "leans after the drag");
+        assert!(blur > 0.0);
+        let _ = app.update(Message::GlassPress(None));
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(!app.touch.moving());
+        let (rest, _) = app.bounced(search);
+        assert!((rest.x - search.x).abs() < 0.01 && (rest.width - search.width).abs() < 0.01);
+    }
+
+    /// A quick tap on Search, through the whole window's widgets: it still
+    /// plays the whole press, then springs back to its place.
+    #[test]
+    fn a_tap_on_search_bounces_it() {
+        use iced::{Event, mouse};
+        use iced_test::simulator::Simulator;
+        // SAFETY: tests set it alike; only the test renderer reads it.
+        unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
+        let mut app = app();
+        let search = app.dock().search;
+        let at = Point::new(search.center_x(), search.y + search.height - 4.0);
+        let send = |app: &mut App, event: mouse::Event| {
+            let messages: Vec<Message> = {
+                let mut ui =
+                    Simulator::with_size(iced::Settings::default(), app.window, app.view());
+                // A frame first: a press counts on glass drawn in the last one.
+                let _ = ui.snapshot(&iced::Theme::Dark);
+                ui.point_at(at);
+                ui.simulate([Event::Mouse(event)]);
+                ui.into_messages().collect()
+            };
+            for message in messages {
+                let _ = app.update(message);
+            }
+        };
+        // Frames every 16 ms, as the window sends them while things move.
+        let frame_in = |app: &mut App, ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(16));
+                let _ = app.update(Message::LooksFrame(Instant::now()));
+            }
+        };
+        send(&mut app, mouse::Event::CursorMoved { position: at });
+        send(&mut app, mouse::Event::ButtonPressed(mouse::Button::Left));
+        frame_in(&mut app, 50);
+        // The light is on Search alone, spreading toward its borders.
+        let held = app.glow();
+        assert!(held.on.is_some(), "{held:?}");
+        assert!(held.spread > 0.0 && held.spread < 1.0, "{held:?}");
+        // Each simulator starts a fresh widget tree, which forgets the press:
+        // the release goes straight to the app.
+        let _ = app.update(Message::GlassPress(None));
+        frame_in(&mut app, 150);
+        // It fades once let go, and keeps spreading as it does.
+        let fading = app.glow();
+        assert!(fading.strength < held.strength, "{fading:?} vs {held:?}");
+        assert!(fading.spread > held.spread, "{fading:?} vs {held:?}");
+        let (tapped, _) = app.bounced(search);
+        assert!(
+            tapped.width > search.width * 1.1,
+            "{tapped:?} vs {search:?}"
+        );
+        assert!(
+            tapped.center_y() < search.center_y(),
+            "grows away from the press"
+        );
+        frame_in(&mut app, 900);
+        assert!(!app.touch.moving());
+        assert_eq!(app.glow().strength, 0.0);
+        let (rest, _) = app.bounced(search);
+        assert!((rest.width - search.width).abs() < 0.01, "{rest:?}");
+    }
+
+    /// A press on an open menu lights the menu's glass, not what's under it.
+    #[test]
+    fn a_press_on_a_menu_lights_the_menu() {
+        use iced::{Event, mouse};
+        use iced_test::simulator::Simulator;
+        // SAFETY: tests set it alike; only the test renderer reads it.
+        unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
+        let mut app = app();
+        app.menu = Some(song_menu::Menu::new(song("a"), Point::new(300.0, 120.0)));
+        std::thread::sleep(Duration::from_millis(300));
+        let at = Point::new(360.0, 200.0);
+        let messages: Vec<Message> = {
+            let mut ui = Simulator::with_size(iced::Settings::default(), app.window, app.view());
+            let _ = ui.snapshot(&iced::Theme::Dark);
+            ui.point_at(at);
+            ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+            ui.into_messages().collect()
+        };
+        assert!(
+            messages.iter().any(|m| matches!(m, Message::GlassPress(Some(_)))),
+            "{messages:?}"
+        );
+        for message in messages {
+            let _ = app.update(message);
+        }
+        assert_eq!(app.glow().on, Some(song_menu::GLASS));
+        // The click closes the menu: its glass stays, fading, while the
+        // light finishes spreading; then it's gone.
+        let _ = app.update(Message::CloseMenu);
+        let _ = app.update(Message::GlassPress(None));
+        glass::set_glow(app.glow());
+        let (rect, _, fade) = glass::left_behind(app.glow()).expect("left behind");
+        assert!(rect.contains(at) && fade > 0.9, "{rect:?} {fade}");
+        std::thread::sleep(Duration::from_millis(350));
+        glass::set_glow(app.glow());
+        assert!(glass::left_behind(app.glow()).is_none());
+    }
+
+    /// A tab's icon moves as it's chosen; the others stay.
+    #[test]
+    fn a_chosen_tab_moves_its_icon() {
+        let mut app = app();
+        let _ = app.update(Message::Tab(Route::Library));
+        std::thread::sleep(Duration::from_millis(100));
+        let [home, library, explore] = app.tab_moves();
+        assert_eq!((home, explore), (None, None));
+        assert!(library.is_some_and(|t| t > 0.05), "{library:?}");
+        assert!(app.tab_popping());
+        std::thread::sleep(Duration::from_secs_f32(crate::components::tab_glyphs::LONGEST));
+        assert_eq!(app.tab_moves()[1], None);
+        assert!(!app.tab_popping());
     }
 
     /// A menu, then the full player, the board's editing and its panel.

@@ -67,7 +67,19 @@ fn pick(dark: Color, light: Color) -> Color {
 
 /// iOS `systemGroupedBackground` in light mode.
 pub fn background() -> Color {
-    pick(Color::BLACK, rgb(0xF2, 0xF2, 0xF7))
+    // Dev aid: WOOF_BACKGROUND=r,g,b (0 to 255) paints the page that colour,
+    // to see the glass over colour.
+    static TEST: std::sync::OnceLock<Option<Color>> = std::sync::OnceLock::new();
+    let test = TEST.get_or_init(|| {
+        let value = std::env::var("WOOF_BACKGROUND").ok()?;
+        let parts: Vec<u8> = value
+            .split(',')
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        let [r, g, b] = parts[..] else { return None };
+        Some(rgb(r, g, b))
+    });
+    test.unwrap_or_else(|| pick(Color::BLACK, rgb(0xF2, 0xF2, 0xF7)))
 }
 pub fn text() -> Color {
     pick(Color::WHITE, Color::BLACK)

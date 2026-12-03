@@ -7,6 +7,8 @@ struct Uniforms {
     params: vec4<f32>, // window width, window height, corner radius (px), scale factor
     tint: vec4<f32>,   // tint colour, alpha = strength
     flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied; y: blur (logical px); z: rim brightness; w: 0 for glass, else how far a lens has lifted off, up to 1
+    glow: vec4<f32>,   // a press's light: x, y (physical px), strength 0 to 1, how far it has spread (px)
+    mood: vec4<f32>,   // x: how much of the colour under the glass the veil keeps, 0 to 1; y: 1 when thin, as see-through as the window under it; z: how much of it shows, 0 to 1
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -29,13 +31,15 @@ fn sd_round_rect(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-fn sample_at(px: vec2<f32>) -> vec3<f32> {
+// The window's colour there, its alpha multiplied in: where the window is
+// see-through (over the desktop's blur), its alpha is below 1.
+fn sample_at(px: vec2<f32>) -> vec4<f32> {
     let uv = clamp((px - u.region.xy) / u.region.zw, vec2(0.0), vec2(1.0));
-    return textureSampleLevel(backdrop, backdrop_sampler, uv, 0.0).rgb;
+    return textureSampleLevel(backdrop, backdrop_sampler, uv, 0.0);
 }
 
 // Disk blur: frosts the glass. Wider blurs take more taps so they stay smooth.
-fn frosted(px: vec2<f32>, radius: f32) -> vec3<f32> {
+fn frosted(px: vec2<f32>, radius: f32) -> vec4<f32> {
     var sum = sample_at(px);
     let taps = i32(clamp(radius / u.params.w * 1.7, 12.0, 48.0));
     for (var i = 0; i < taps; i++) {
@@ -76,6 +80,8 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
     var col: vec3<f32>;
     var alpha = 1.0;
+    // Where the glass shows its light from: bent as what's under it is.
+    var lit_from = px;
     if u.flags.x > 0.5 {
         // Refraction: convex glass bends light toward its middle. Measured off
         // iOS 26: the bend is 1.3 × bevel at the edge and eases as (1 − x)³,
@@ -90,24 +96,62 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let bend = curve * 1.3 * bevel * select(1.0, lens, is_lens);
         let base = px - n * bend - local * 0.14 * lens * depth;
         let blur = u.flags.y * scale;
+        let middle = frosted(base, blur);
         col = vec3(
             frosted(base + n * bend * 0.06, blur).r,
-            frosted(base, blur).g,
+            middle.g,
             frosted(base - n * bend * 0.06, blur).b,
         );
+        // How much of the window under the glass is drawn: the rest is the
+        // desktop, which the compositor shows through.
+        let drawn = middle.a;
         let luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
         col = mix(vec3(luma), col, select(1.25, 1.0, is_lens)); // slight saturation lift
-        col = mix(col, u.tint.rgb, u.tint.a);
+        lit_from = base;
         if is_lens {
+            col = mix(col, u.tint.rgb, u.tint.a);
             // It also reaches past the dock, over the see-through window.
-            let uv = clamp((base - u.region.xy) / u.region.zw, vec2(0.0), vec2(1.0));
-            alpha = textureSampleLevel(backdrop, backdrop_sampler, uv, 0.0).a;
+            alpha = sample_at(base).a;
+        } else if u.mood.x > 0.0 {
+            // As iOS 26's glass: the veil evens out the brightness of what's
+            // under it (half way to its grey, on the bar) and keeps its
+            // colour, so the glass over a green page is a lighter green, not
+            // grey. Thin glass is as see-through as the window under it: the
+            // desktop's colour shows through it as it does through the page.
+            // Thick glass is solid there, the veil over the desktop.
+            let straight = col / max(drawn, 1e-4);
+            let luma = dot(straight, vec3(0.2126, 0.7152, 0.0722));
+            let veil = dot(u.tint.rgb, vec3(0.2126, 0.7152, 0.0722));
+            let even = mix(luma, veil, u.tint.a);
+            let colour = (straight - vec3(luma)) * mix(1.0 - u.tint.a, 1.0, u.mood.x);
+            let seen = max(vec3(even) + colour, vec3(0.0)) * drawn;
+            if u.mood.y > 0.0 {
+                col = seen;
+                alpha = drawn;
+            } else {
+                col = seen + u.tint.rgb * u.tint.a * (1.0 - drawn);
+                alpha = drawn + u.tint.a * (1.0 - drawn);
+            }
+        } else {
+            // The veil lies over what's under it like tinted glass: where the
+            // window is see-through, the desktop still shows through both.
+            col = col * (1.0 - u.tint.a) + u.tint.rgb * u.tint.a;
+            alpha = drawn * (1.0 - u.tint.a) + u.tint.a;
         }
     } else {
         // No backdrop on this GPU: a translucent tint, still with the rim.
         col = u.tint.rgb;
         alpha = 0.82;
     }
+
+
+    // A press lights the glass from under the pointer, as on iOS 26: +0.19
+    // (a light button went from 189 to 237), spreading out from the press to
+    // the glass's borders, softer toward its edge. It sits under the glass,
+    // so the rim bends it as it bends the page.
+    let reach = max(u.glow.w, 1.0);
+    let near = 1.0 - smoothstep(0.2 * reach, reach, distance(lit_from, u.glow.xy));
+    col += vec3(0.19 * u.glow.z * near);
 
     // Rim light, measured off iOS 26: the top and bottom edges brighten
     // alike, +0.2 over the outer ~1.6 pt with a faint glow further in; the
@@ -117,9 +161,15 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     col += vec3(1.0) * (rim * 0.2 + curve * 0.035) * ny2 * ny2 * u.flags.z;
 
     let a = alpha * coverage;
-    if u.flags.w > 0.0 && u.flags.x > 0.5 {
-        // What it copied already has its alpha multiplied in.
-        return vec4(clamp(col, vec3(0.0), vec3(1.0)) * coverage, a);
+    if u.flags.x > 0.5 && u.mood.y > 0.0 {
+        // It takes the place of what it copied, and the window's alpha
+        // stays (glass.rs writes only the colour): the edge's coverage is
+        // what blends it in.
+        return vec4(clamp(col, vec3(0.0), vec3(1.0)) * coverage, coverage) * u.mood.z;
     }
-    return vec4(clamp(col, vec3(0.0), vec3(1.0)) * a, a);
+    if u.flags.x > 0.5 {
+        // What it copied already has its alpha multiplied in.
+        return vec4(clamp(col, vec3(0.0), vec3(1.0)) * coverage, a) * u.mood.z;
+    }
+    return vec4(clamp(col, vec3(0.0), vec3(1.0)) * a, a) * u.mood.z;
 }

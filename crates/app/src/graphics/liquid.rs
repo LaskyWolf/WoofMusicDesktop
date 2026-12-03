@@ -273,9 +273,88 @@ impl Blob {
     }
 }
 
+/// A dock button's press as iOS 26 springs it, measured off WWDC25 session
+/// 219 at 30 fps: let go, it dips 31% of the way past rest 0.12 s later and
+/// settles by about 0.4 s. That's a damping of 0.35 at 28 rad/s.
+const PRESS: Motion = Motion(TAU / 28.0, 0.65);
+/// Long enough for a press to settle.
+const PRESS_REST: Duration = Duration::from_millis(700);
+
+/// 0 at rest, 1 pressed, springing past both on the way.
+#[derive(Debug, Clone, Copy)]
+pub struct Bounce {
+    spring: Spring,
+    since: Option<Instant>,
+}
+
+impl Bounce {
+    pub const REST: Self = Self {
+        spring: Spring::at(0.0, PRESS),
+        since: None,
+    };
+
+    /// A chip's press, as Swift `ZoomPressStyle`: `.spring(duration: 0.2,
+    /// bounce: 0.3)`.
+    pub const ZOOM: Self = Self {
+        spring: Spring::at(0.0, Motion(0.2, 0.3)),
+        since: None,
+    };
+
+    /// At `now`, for what keeps its own clock.
+    pub fn value_at(&self, now: Instant) -> f32 {
+        if self.since.is_some_and(|at| now.saturating_duration_since(at) < PRESS_REST) {
+            self.spring.after(self.time(now)).0
+        } else {
+            self.spring.to
+        }
+    }
+
+    pub fn go(&mut self, to: f32) {
+        let now = Instant::now();
+        if self.spring.to != to {
+            self.spring = self.spring.sent(to, self.time(now));
+            self.since = Some(now);
+        }
+    }
+
+    /// In the frame being built.
+    pub fn value(&self) -> f32 {
+        if self.moving() {
+            self.spring.after(self.time(glide::frame())).0
+        } else {
+            self.spring.to
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.since.is_some_and(|at| at.elapsed() < PRESS_REST)
+    }
+
+    fn time(&self, now: Instant) -> f32 {
+        self.since
+            .map_or(PRESS_REST.as_secs_f32(), |at| {
+                now.saturating_duration_since(at).as_secs_f32()
+            })
+            .min(PRESS_REST.as_secs_f32())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Let go, a press dips about 31% past rest after 0.12 s, as on iOS.
+    #[test]
+    fn press_dips_past_rest() {
+        let spring = Spring::at(1.0, PRESS).sent(0.0, 0.0);
+        let dip = (1..60)
+            .map(|i| spring.after(i as f32 * 0.005))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .0;
+        assert!((-0.34..-0.28).contains(&dip), "{dip}");
+        assert!(spring.after(0.4).0.abs() < 0.03);
+    }
 
     /// `t` seconds into going `tabs` tabs of 100 px to the right.
     fn pose(tabs: f32, t: f32) -> Pose {

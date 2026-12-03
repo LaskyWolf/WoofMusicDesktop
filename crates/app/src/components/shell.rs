@@ -19,13 +19,15 @@ use crate::{
 
 /// Height of the top bar's filters, Back button and account badge.
 pub(crate) const CONTROL: f32 = 34.0;
+/// Height of the account badge: it stands out from the buttons beside it.
+const BADGE_HEIGHT: f32 = 44.0;
 /// The account's photo in the badge, and what's before it, between it and the
 /// name, and after that.
-pub(crate) const FACE: f32 = CONTROL - 8.0;
-const BADGE: [f32; 3] = [4.0, 8.0, 14.0];
+pub(crate) const FACE: f32 = BADGE_HEIGHT - 8.0;
+const BADGE: [f32; 3] = [4.0, 10.0, 18.0];
 /// Widest the account name in the badge gets, and its size.
 const NAME_WIDTH: f32 = 140.0;
-const NAME_SIZE: f32 = 13.0;
+const NAME_SIZE: f32 = 15.0;
 /// Between the badge and the window's buttons.
 const BAR_GAP: f32 = 14.0;
 /// The filters' glass ids, one per chip from here up.
@@ -292,10 +294,15 @@ impl App {
     /// The account's photo and name in a glass capsule, or a person glyph
     /// for a guest. Opens its card, with Settings.
     fn profile_badge(&self) -> Element<'_, Message> {
+        // White on the bar's glass in both themes, as the dock is.
+        theme::dark(|| self.badge_on_glass())
+    }
+
+    fn badge_on_glass(&self) -> Element<'_, Message> {
         let (photo, name) = self.who();
         let face: Element<'_, Message> = match photo {
             Some(url) => ui::cover(&self.covers, Some(url), FACE, FACE / 2.0),
-            None => container(ui::icon(icons::PERSON, 16.0))
+            None => container(ui::icon(icons::PERSON, 20.0))
                 .center(FACE)
                 .style(|_| container::Style {
                     background: Some(Background::Color(theme::pressed())),
@@ -322,16 +329,19 @@ impl App {
             left: BADGE[0],
             right: BADGE[2],
         })
-        .height(CONTROL)
+        .height(BADGE_HEIGHT)
         .on_press(self.popover_button(Popover::Account))
         .style(move |_, status| button::Style {
             background: (open || status == button::Status::Hovered)
                 .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(CONTROL / 2.0),
+            border: Border::default().rounded(BADGE_HEIGHT / 2.0),
             text_color: theme::text(),
             ..button::Style::default()
         });
-        ui::glass_hug(8, CONTROL / 2.0, badge)
+        // The dock bar's glass, and its shadow.
+        stack![badge]
+            .push_under(crate::dock::bar_surface(8, BADGE_HEIGHT / 2.0))
+            .into()
     }
 
     /// The middle of the photo in the badge.

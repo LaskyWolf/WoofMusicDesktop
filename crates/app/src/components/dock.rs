@@ -12,14 +12,15 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Point, Radians,
-    Rectangle, Size, Task,
+    Rectangle, Size, Task, Vector,
 };
 use trop::history::history_view_model::HistoryRow;
 use trop::networking::models::yt_item::SongItem;
 
 use crate::frame::{self, at, frame};
 use crate::glide::{self, Glide};
-use crate::liquid::{Blob, Pose};
+use crate::components::tab_glyphs;
+use crate::liquid::{Blob, Bounce, Pose};
 use crate::{App, Message, Route, glass, icons, search, theme, tiles, title_bar, ui};
 
 /// What opens above the dock, one at a time.
@@ -67,10 +68,8 @@ const SEARCH_GLASS: u64 = 13;
 const PANEL_GLASS: u64 = 18;
 const LENS_GLASS: u64 = 19;
 const PANEL_RADIUS: f32 = 34.0;
-/// The panel's, menus' and popovers' blur, logical px, and how solid their
-/// glass is: their text stays readable over any page.
+/// The risen panel's blur, logical px: its text stays readable over any page.
 const BLUR: f32 = 24.0;
-const SOLID: f32 = 0.78;
 /// The dock bar is clear glass, like iOS's bars: the page shows through it,
 /// barely softened.
 const BAR_BLUR: f32 = 0.3;
@@ -195,6 +194,59 @@ pub struct Layout {
     /// Between the clock and the covers.
     aside: f32,
     mini: Rectangle,
+}
+
+/// The last press on the dock's glass.
+#[derive(Debug, Clone, Copy)]
+pub struct Touch {
+    /// Where it began, and where the pointer is now.
+    anchor: Point,
+    at: Point,
+    held: bool,
+    /// When it began, and when it lets go: a tap plays the whole press.
+    since: Option<Instant>,
+    lets_go: Option<Instant>,
+    /// The glass pressed, and its light: how strong, and how far it spread.
+    on: Option<u64>,
+    glow: Glide,
+    spread: Glide,
+    bounce: Bounce,
+}
+
+impl Touch {
+    pub const REST: Self = Self {
+        anchor: Point::ORIGIN,
+        at: Point::ORIGIN,
+        held: false,
+        since: None,
+        lets_go: None,
+        on: None,
+        glow: Glide::at(0.0),
+        spread: Glide::at(0.0),
+        bounce: Bounce::REST,
+    };
+
+    /// How long the light takes to spread to the glass's farthest corner.
+    const SPREAD: Duration = Duration::from_millis(500);
+
+    /// On iOS a tap keeps the button big for about half a second (WWDC25
+    /// session 219); a press shows for this long at least.
+    const SHORTEST: Duration = Duration::from_millis(250);
+
+    pub fn moving(&self) -> bool {
+        self.lets_go.is_some()
+            || self.glow.moving()
+            || self.spread.moving()
+            || self.bounce.moving()
+    }
+
+    /// Each frame: springs back once a short tap has shown.
+    pub fn tick(&mut self, now: Instant) {
+        if self.lets_go.is_some_and(|at| at <= now) {
+            self.lets_go = None;
+            self.bounce.go(0.0);
+        }
+    }
 }
 
 /// Space beside the dock, under it, and between its three parts.
@@ -700,6 +752,156 @@ impl App {
         theme::dark(|| self.dock_layers(&dock, down, on_player, platter, lens))
     }
 
+    /// A press on glass lights it, as on iOS 26: the light spreads from the
+    /// press to the glass's borders while held, and fades once let go. A
+    /// piece of the dock also springs bigger, and a round button leans after
+    /// the pointer.
+    pub(crate) fn dock_press(&mut self, at: Option<Point>) {
+        let touch = &mut self.touch;
+        match at {
+            Some(at) if touch.held => touch.at = at,
+            Some(at) => {
+                *touch = Touch {
+                    anchor: at,
+                    at,
+                    held: true,
+                    since: Some(Instant::now()),
+                    lets_go: None,
+                    on: glass::hit(at),
+                    spread: Glide::at(0.0),
+                    ..*touch
+                };
+                touch.glow.go(1.0, Duration::from_millis(150));
+                touch.spread.go(1.0, Touch::SPREAD);
+                touch.bounce.go(1.0);
+            }
+            None => {
+                touch.held = false;
+                // The light stops with the press; it keeps spreading as it fades.
+                touch.glow.go(0.0, Duration::from_millis(300));
+                let shown = touch
+                    .since
+                    .map_or(Instant::now(), |at| at + Touch::SHORTEST);
+                touch.lets_go = Some(shown.max(Instant::now()));
+                touch.tick(Instant::now());
+            }
+        }
+    }
+
+    /// How long ago each tab was chosen, seconds, while its icon moves.
+    pub(crate) fn tab_moves(&self) -> [Option<f32>; TABS.len()] {
+        let mut moves = [None; TABS.len()];
+        if let Some((index, at)) = self.tab_pop
+            && let Some(moving) = moves.get_mut(index)
+        {
+            let t = glide::frame().saturating_duration_since(at).as_secs_f32();
+            *moving = (t < tab_glyphs::LONGEST).then_some(t);
+        }
+        moves
+    }
+
+    pub(crate) fn tab_popping(&self) -> bool {
+        self.tab_pop
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() < tab_glyphs::LONGEST)
+    }
+
+    /// The press in this frame: where it began, where the pointer is, its
+    /// glow and its bounce. Dev aid: WOOF_GLOW=x,y holds a full press there,
+    /// and WOOF_GLOW=x,y,dx,dy one dragged by dx, dy.
+    fn press_now(&self) -> (Point, Point, f32, f32) {
+        let held: Option<Vec<f32>> = std::env::var("WOOF_GLOW")
+            .ok()
+            .and_then(|v| v.split(',').map(|n| n.parse().ok()).collect());
+        if let Some([x, y, rest @ ..]) = held.as_deref() {
+            let anchor = Point::new(*x, *y);
+            let drag = match rest {
+                [dx, dy] => Vector::new(*dx, *dy),
+                _ => Vector::ZERO,
+            };
+            return (anchor, anchor + drag, 1.0, 1.0);
+        }
+        let touch = &self.touch;
+        (
+            touch.anchor,
+            touch.at,
+            touch.glow.value(),
+            touch.bounce.value(),
+        )
+    }
+
+    /// The press's light on the glass in this frame.
+    pub(crate) fn glow(&self) -> glass::Glow {
+        let (anchor, at, strength, _) = self.press_now();
+        if std::env::var_os("WOOF_GLOW").is_some() {
+            return glass::Glow {
+                at,
+                strength,
+                spread: 1.0,
+                on: glass::hit(anchor),
+            };
+        }
+        glass::Glow {
+            at,
+            strength,
+            spread: self.touch.spread.value(),
+            on: self.touch.on,
+        }
+    }
+
+    /// `rect`, a piece of the dock's glass in the window, as the press
+    /// springs it: bigger from the point pressed outward, which stays under
+    /// the pointer, and leaning after a drag when it's a round button. With
+    /// how much its icon blurs, in px.
+    pub(crate) fn bounced(&self, rect: Rectangle) -> (Rectangle, f32) {
+        // Measured off WWDC25 session 219 on a round button: about ×1.12
+        // held, ×1.16 at the spring's peak; it follows the finger up to 20%
+        // of its width. The bar grows by as many points as a button its
+        // height, and doesn't lean: a drag along it moves between tabs.
+        const GROW: f32 = 0.12;
+        const REACH: f32 = 0.2;
+        const STRETCH: f32 = 0.3;
+        const BLUR: f32 = 3.0;
+        let (anchor, at, glow, bounce) = self.press_now();
+        if !rect.contains(anchor) {
+            return (rect, 0.0);
+        }
+        let side = rect.width.min(rect.height);
+        let round = rect.width - rect.height < 1.0;
+        let reach = REACH * side;
+        let lean = |d: f32| reach * (d * 0.5 / reach).tanh() * bounce;
+        let lean = if round {
+            Vector::new(lean(at.x - anchor.x), lean(at.y - anchor.y))
+        } else {
+            Vector::ZERO
+        };
+        let grow = GROW * side * bounce;
+        let scale =
+            |length: f32, lean: f32| (1.0 + grow / length) * (1.0 + STRETCH * lean.abs() / side);
+        let (sx, sy) = (scale(rect.width, lean.x), scale(rect.height, lean.y));
+        let bounced = Rectangle {
+            x: anchor.x + (rect.x - anchor.x) * sx + lean.x,
+            y: anchor.y + (rect.y - anchor.y) * sy + lean.y,
+            width: rect.width * sx,
+            height: rect.height * sy,
+        };
+        (bounced, BLUR * glow)
+    }
+
+    /// A piece of the dock's glass, springing with its press: `place` in the
+    /// window, `rect` in the dock.
+    fn glass_back(
+        &self,
+        id: u64,
+        place: Rectangle,
+        rect: Rectangle,
+        radius: f32,
+    ) -> Element<'_, Message> {
+        let (bounced, _) = self.bounced(place);
+        let radius = radius * (bounced.width / place.width).max(bounced.height / place.height);
+        // Clicks on the glass stop there, not on the page under it.
+        at(bounced, opaque(self.dock_back(id, rect, radius)))
+    }
+
     fn dock_layers<'a>(
         &'a self,
         dock: &Layout,
@@ -714,15 +916,17 @@ impl App {
         };
         let open = self.panels.open;
         let radius = dock.radius();
-        let round = |rect, glyph, size, label: &str, message| {
-            let face = button(container(ui::icon(glyph, size)).center(Length::Fill))
+        let round = |rect: Rectangle, glyph, size: f32, label: &str, message| {
+            let (place, blur) = self.bounced(lower(rect));
+            let size = size * place.width / rect.width;
+            let face = button(container(soft_icon(glyph, size, blur)).center(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(0)
                 .on_press(message)
                 .style(|_, status| round_style(status));
             at(
-                lower(rect),
+                place,
                 opaque(crate::downloads::hint(face, label.to_owned())),
             )
         };
@@ -730,10 +934,7 @@ impl App {
         let toggle = |panel| Message::ShowPanel((open != Some(panel)).then_some(panel));
         let bar = || {
             stack![
-                at(
-                    lower(dock.bar),
-                    opaque(self.dock_back(BAR_GLASS, dock.bar, radius))
-                ),
+                self.glass_back(BAR_GLASS, lower(dock.bar), dock.bar, radius),
                 platter,
                 self.dock_left(dock, down, on_player),
                 at(lower(dock.mini), self.mini(dock)),
@@ -742,14 +943,8 @@ impl App {
             .into()
         };
         stack![
-            at(
-                lower(dock.board),
-                self.dock_back(BOARD_GLASS, dock.board, radius),
-            ),
-            at(
-                lower(dock.search),
-                self.dock_back(SEARCH_GLASS, dock.search, radius),
-            ),
+            self.glass_back(BOARD_GLASS, lower(dock.board), dock.board, radius),
+            self.glass_back(SEARCH_GLASS, lower(dock.search), dock.search, radius),
             theme::dark_if(on_player, bar),
             round(
                 dock.board,
@@ -801,9 +996,10 @@ impl App {
         let width = dock.tab_x(TABS.len());
         let place = Rectangle::new(Point::new(left, top), Size::new(width, dock.tab.height));
         for part in 0..3 {
-            layers = layers.push(crate::frame::kept(
-                lens.map(|pose| lens_tint(dock, pose, place, part, on_player)),
-            ));
+            layers =
+                layers.push(crate::frame::kept(lens.map(|pose| {
+                    lens_tint(dock, pose, place, part, on_player, self.tab_moves())
+                })));
         }
         let tabs =
             (field < 1.0).then(|| self.dock_tabs(dock, top, field, lens.is_some(), on_player));
@@ -837,6 +1033,7 @@ impl App {
             Size::new(end - left, dock.bar.height - 2.0 * PAD),
         );
         let mut tabs = row![].spacing(TAB_GAP);
+        let moves = self.tab_moves();
         for (index, (route, label, glyph)) in TABS.into_iter().enumerate() {
             // The selected tab is drawn by itself while it moves.
             let gone = field > 0.0 && here.is_some_and(|at| at.round() as usize == index);
@@ -847,7 +1044,13 @@ impl App {
                 let face = if lensed {
                     Space::new().into()
                 } else {
-                    tab_face(dock, glyph, label, tab_tint(selected, on_player))
+                    tab_face(
+                        dock,
+                        glyph,
+                        label,
+                        tab_tint(selected, on_player),
+                        moves[index],
+                    )
                 };
                 // Under the lens, a hover would be a second platter.
                 let hover = !selected && !lensed;
@@ -903,7 +1106,13 @@ impl App {
                 Rectangle::new(Point::new(x, top), dock.tab),
                 tab(
                     dock,
-                    tab_face(dock, glyph, label, tab_tint(true, on_player)),
+                    tab_face(
+                        dock,
+                        glyph,
+                        label,
+                        tab_tint(true, on_player),
+                        self.tab_moves()[index],
+                    ),
                     label,
                     false,
                     Message::ShowPanel(None),
@@ -1832,21 +2041,63 @@ fn minutes_left(songs: &[SongItem]) -> String {
     }
 }
 
-/// Frosted glass for menus and popovers.
+/// What's left of a pressed menu once it's gone: its glass, fading as the
+/// press's light finishes spreading over it.
+pub(crate) fn left_behind<'a>(glow: glass::Glow) -> Option<Element<'a, Message>> {
+    let id = glow.on?;
+    let (rect, radius, fade) = glass::left_behind(glow)?;
+    Some(at(rect, glass::fading(id, radius, BAR_TINT, BAR_BLUR, fade)))
+}
+
+/// Menus' and popovers' glass: the bar's.
 pub fn surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
-    glass::frosted(id, radius, tint(), BLUR)
+    glass::clear(id, radius, BAR_TINT, BAR_BLUR)
+}
+
+/// `glyph`, blurred by `blur` px: faint copies on two rings around it,
+/// fainter on the outer one, so its edges fade out.
+// ponytail: a 13-tap blur, as iced has no blur filter for an svg.
+fn soft_icon<'a>(glyph: &'static [u8], size: f32, blur: f32) -> Element<'a, Message> {
+    if blur < 0.1 {
+        return ui::icon(glyph, size).into();
+    }
+    let copy = |dx: f32, dy: f32, alpha: f32| {
+        // An svg's colour drops its alpha: the opacity fades it.
+        let faint = ui::icon(glyph, size).opacity(alpha);
+        container(faint).padding(Padding {
+            top: blur + dy,
+            bottom: blur - dy,
+            left: blur + dx,
+            right: blur - dx,
+        })
+    };
+    let mut layers = stack![copy(0.0, 0.0, 0.3)];
+    for (ring, alpha) in [(0.5, 0.2), (1.0, 0.12)] {
+        for i in 0..6 {
+            let turn = (i as f32 + ring) * std::f32::consts::FRAC_PI_3;
+            let (sin, cos) = turn.sin_cos();
+            layers = layers.push(copy(blur * ring * cos, blur * ring * sin, alpha));
+        }
+    }
+    layers.into()
 }
 
 /// The dock bar's clear glass.
-fn bar_surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
-    glass::frosted(id, radius, BAR_TINT, BAR_BLUR)
-}
-
-fn tint() -> Color {
-    Color {
-        a: SOLID,
-        ..theme::glass_tint()
-    }
+pub(crate) fn bar_surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
+    // The faint shadow iOS casts under its bars.
+    container(glass::clear(id, radius, BAR_TINT, BAR_BLUR))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            border: Border::default().rounded(radius),
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
+                offset: Vector::new(0.0, 3.0),
+                blur_radius: 18.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// A 50% grey veil, measured off Safari's bar on iOS 26 (dark mode), which
@@ -1914,6 +2165,7 @@ fn lens_tint<'a>(
     place: Rectangle,
     part: usize,
     on_player: bool,
+    moves: [Option<f32>; TABS.len()],
 ) -> Element<'a, Message> {
     let left = place.x;
     let tabs_end = left + place.width;
@@ -1928,9 +2180,9 @@ fn lens_tint<'a>(
         width: (to.min(tabs_end) - from).max(0.0),
         ..place
     };
-    let faces = TABS
-        .iter()
-        .map(|(_, label, glyph)| tab_face(dock, glyph, label, tab_tint(selected, on_player)));
+    let faces = TABS.iter().zip(moves).map(|((_, label, glyph), moving)| {
+        tab_face(dock, glyph, label, tab_tint(selected, on_player), moving)
+    });
     let faces = iced::widget::Row::with_children(faces).spacing(TAB_GAP);
     frame(shown, place, faces)
 }
@@ -2000,13 +2252,22 @@ fn tab_face<'a>(
     glyph: &'static [u8],
     label: &'static str,
     tint: Color,
+    moving: Option<f32>,
 ) -> Element<'a, Message> {
-    let mut face = column![
-        ui::icon(glyph, if dock.small { 26.0 } else { 30.0 })
-            .style(move |_, _| svg::Style { color: Some(tint) })
-    ]
-    .spacing(3)
-    .align_x(Alignment::Center);
+    let size = if dock.small { 26.0 } else { 30.0 };
+    // While it moves, its parts reach past the glyph's box: it's drawn
+    // bigger, in the same place, so the label doesn't move.
+    let (handle, side) = match moving.and_then(|t| tab_glyphs::frame(glyph, t)) {
+        Some(frame) => (svg::Handle::from_memory(frame), size * tab_glyphs::ROOM),
+        None => (svg::Handle::from_memory(glyph), size),
+    };
+    let icon = svg::Svg::new(handle)
+        .width(side)
+        .height(side)
+        .style(move |_, _| svg::Style { color: Some(tint) });
+    let mut face = column![container(icon).center(size)]
+        .spacing(3)
+        .align_x(Alignment::Center);
     if !dock.small {
         face = face.push(
             text(label)

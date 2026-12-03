@@ -6,6 +6,8 @@ use crate::*;
 
 impl App {
     pub(crate) fn view(&self) -> Element<'_, Message> {
+        // Every glass surface built below catches the press's light.
+        glass::set_glow(self.glow());
         // How much of the window the player fills. It covers the page once
         // it's all of it.
         let grown = if self.player.song().is_some() {
@@ -51,7 +53,12 @@ impl App {
         layers = layers.extend(self.cover_layer());
         layers = layers.extend(self.menu_layer());
         layers = self.overlay_layers(layers);
-        kinetic::kinetic(song_menu::root(self.edge_layers(layers)))
+        layers = layers.extend(dock::left_behind(self.glow()));
+        crate::components::press::press(
+            glass::under,
+            Message::GlassPress,
+            kinetic::kinetic(song_menu::root(self.edge_layers(layers))),
+        )
     }
 
     /// The page, its fade under the top bar, and the top bar.

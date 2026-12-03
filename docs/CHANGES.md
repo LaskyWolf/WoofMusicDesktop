@@ -61,6 +61,32 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-03 · Updates
+- At start, the AppImage and the Windows installer copy check GitHub Releases for a newer version and say so above the player bar.
+- Settings → Diagnostics → Updates shows the version, checks on demand, and installs the update. The download is kept only if it matches the release's `.sha256` file. The AppImage is replaced in place and the new version runs at the next start; on Windows the installer runs silently and reopens the app.
+- Copies that can't update themselves (a `cargo` build, a read-only folder, an all-users Windows install) say why and link the Releases page.
+- The "Check for Updates at Start" switch turns the check at start off.
+- Desktop: `crates/app/src/updater.rs`, `crates/app/src/settings.rs`, `.github/workflows/build.yml` (`.sha256` files), `packaging/windows/woofmusic.iss` (reopen after a silent install). Branch `feat/auto-update`.
+- iOS: `desktop only` (the App Store updates WoofMusic).
+
+### 2026-12-03 · Top bar
+- Filter chips (Home's moods, Library's Playlists, Albums, Artists) shrink to 0.94 while pressed on a spring, stay small 0.2 s after release, then spring back, as WoofMusic's `ZoomPressStyle` does.
+- The account badge is bigger (44 pt tall, 36 pt photo, 15 pt name) and sits on the dock bar's clear glass and shadow, with white text in both themes.
+- Desktop: `crates/app/src/components/zoom.rs`, `crates/app/src/components/ui.rs` (`chip`), `crates/app/src/components/shell.rs` (`profile_badge`), `crates/app/src/graphics/liquid.rs` (`Bounce::ZOOM`).
+- iOS: `desktop only` (the chips already use `ZoomPressStyle`; the badge is the desktop's title bar).
+
+### 2026-12-03 · Dock
+- Pressing any glass (the dock, menus, popovers, panels) lights it from under the pointer, as on iOS 26: +0.19 brightness, spreading from the press to the pressed glass's farthest corner over 0.5 s, softer toward its edge. It fades over 0.3 s once let go, still spreading as it fades. Only the pressed glass lights. The light follows the pointer while it's held and sits under the glass, so the rim bends it as it bends the page.
+- Board and Search spring when pressed, as on iOS 26: they grow from the point pressed outward (×1.12 held, ×1.16 at the spring's peak), lean after a drag by up to 20% of their width, and blur their icon while lit. Let go, they dip about 4% under their size and settle in about 0.4 s. A quick tap still shows the whole press for 0.25 s, as on iOS. The bar springs too, by as many points as a round button its height, without leaning: a drag along it moves between tabs. Measured off WWDC25 session 219 ("Meet Liquid Glass").
+- The dock's glass keeps the colour of what's under it, as iOS 26's bars do: its veil evens out only the brightness (half way to its grey), so over a dark green page the bar is a lighter green, not grey. Over the see-through window it's as see-through as the page, so the desktop's colour shows through it; it was an opaque grey there.
+- Panels use the same glass, thicker: they keep about half the colour under them, blur the page 16 pt or more so its text no longer reads, and stay solid over the desktop. They were an even dark grey.
+- Choosing a tab moves its icon. Home's roof jumps, hangs and lands with a bounce, and the house squashes as it lands (0.52 s). Library's album pops, then each record behind it, 0.09 s apart (0.5 s). Explore's flame flickers like fire for 1.2 s: a wave climbs it so the tip whips left, then right, it licks upward, and its core flickers on its own.
+- A click that closes a menu or popup leaves its glass behind for 0.3 s, fading, so the light finishes spreading to its edges as it does on the bar. Its rows go at once.
+- Menus and popovers use the bar's clear glass. The library's card menu fits its list; its glass filled the window to the right of and below it.
+- The dock bar has its shadow back: black at 8%, 3 pt down, 18 pt blur.
+- Desktop: `crates/app/src/components/press.rs`, `crates/app/src/components/tab_glyphs.rs`, `crates/app/src/components/song_menu.rs`, `crates/app/src/components/dock.rs`, `crates/app/src/components/theme.rs`, `crates/app/src/graphics/liquid.rs` (`Bounce`), `crates/app/src/graphics/glass.rs`, `crates/app/src/graphics/glass.wgsl`. `WOOF_GLOW=x,y` holds a full press there, and `WOOF_GLOW=x,y,dx,dy` one dragged by dx, dy, for snapshots. `WOOF_BACKGROUND=r,g,b` paints the page that colour, to see the glass over colour.
+- iOS: `desktop only` (the system `glassEffect` already lights and springs on press, and the system `TabView` draws and animates the tab icons).
+
 ### 2026-12-03 · Dock
 - The dock bar is clear glass, matched to Safari's bar on iOS 26 (dark mode) from a screen recording: a 50% grey veil (0.32) in both themes, a blur of 0.3 px, white icons and labels in both themes, and the accent on the current tab. It was frosted (24 px blur, 78% tint). Menus and popovers keep their frosted glass; the panel rising from the dock starts with the bar's glass and frosts as it rises.
 - Every glass surface bends light as iOS 26 does: toward its middle, by 1.3 × the rim width at the edge, easing as (1 − x)³, over a rim 0.54 × the corner radius. Lines crossing the glass stay straight in the middle and fold into a mirrored band that hugs the edge. Before, the rim showed content from up to 22 px outside, squeezed into a 2 px band.

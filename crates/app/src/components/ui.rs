@@ -1062,12 +1062,21 @@ pub fn pill_button<'a>(
         .into()
 }
 
-/// A filter chip (Swift `FilterChipBar`): white when selected.
+/// A filter chip (Swift `FilterChipBar`): white when selected. It shrinks
+/// while pressed (Swift `ZoomPressStyle`).
 pub fn chip<'a>(
     label: impl text::IntoFragment<'a>,
     selected: bool,
     message: Message,
 ) -> Element<'a, Message> {
+    crate::components::zoom::zoom(chip_button(label, selected, message))
+}
+
+fn chip_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    selected: bool,
+    message: Message,
+) -> iced::widget::Button<'a, Message> {
     button(text(label).size(14).font(theme::weight(Weight::Medium)))
         .padding([7, 16])
         .on_press(message)
@@ -1086,7 +1095,6 @@ pub fn chip<'a>(
             },
             ..button::Style::default()
         })
-        .into()
 }
 
 /// Teal button with dark text: white on teal is too faint to read.
