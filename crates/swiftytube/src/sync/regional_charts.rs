@@ -68,26 +68,29 @@ impl RegionalCharts {
             let unwrapped = inner.and_then(|i| i.first().copied()).unwrap_or(section);
             let items =
                 InnerTubeDecode::array(&["musicCarouselShelfRenderer", "contents"], unwrapped);
-            for item in items.unwrap_or_default() {
-                if let Some(two_row) = as_dict(item.get("musicTwoRowItemRenderer")) {
-                    if let (Some(id), Some(title)) = (
-                        Self::playlist_id(two_row),
-                        InnerTubeJSON::runs_text(as_dict(two_row.get("title"))),
-                    ) {
-                        out.push(ChartEntry { id, title });
-                    }
-                } else if let Some(responsive) =
-                    as_dict(item.get("musicResponsiveListItemRenderer"))
-                    && let (Some(id), Some(title)) = (
-                        Self::playlist_id(responsive),
-                        Self::first_flex_text(responsive),
-                    )
-                {
-                    out.push(ChartEntry { id, title });
-                }
-            }
+            out.extend(
+                items
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(Self::chart_entry),
+            );
         }
         out
+    }
+
+    /// The chart entry of one carousel item: a two-row card or a list row.
+    fn chart_entry(item: &JsonDict) -> Option<ChartEntry> {
+        if let Some(two_row) = as_dict(item.get("musicTwoRowItemRenderer")) {
+            return Some(ChartEntry {
+                id: Self::playlist_id(two_row)?,
+                title: InnerTubeJSON::runs_text(as_dict(two_row.get("title")))?,
+            });
+        }
+        let responsive = as_dict(item.get("musicResponsiveListItemRenderer"))?;
+        Some(ChartEntry {
+            id: Self::playlist_id(responsive)?,
+            title: Self::first_flex_text(responsive)?,
+        })
     }
 
     fn playlist_id(renderer: &JsonDict) -> Option<String> {

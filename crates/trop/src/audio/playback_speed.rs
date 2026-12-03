@@ -1,6 +1,8 @@
 //! `Trop/Audio/PlaybackSpeed.swift`: the speed of the playing item. A podcast
-//! episode starts at the speed last picked for podcasts; anything else at 1×.
+//! episode starts at the speed last picked for its show; anything else at 1×.
 //! Reloading the same item keeps its speed.
+
+use std::collections::HashMap;
 
 pub const LOWEST: f64 = 0.5;
 pub const HIGHEST: f64 = 3.0;
@@ -11,11 +13,10 @@ pub const PRESETS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 pub struct PlaybackSpeed {
     pub rate: f64,
     video_id: Option<String>,
-    is_episode: bool,
-    /// The speed last picked for an episode.
-    // ponytail: one speed for every podcast; Swift keeps one per show, which
-    // needs the episode's show id (stored with the episode on iOS).
-    pub podcast_rate: f64,
+    /// The episode's show.
+    show: Option<String>,
+    /// The speed last picked for each show.
+    pub show_rates: HashMap<String, f64>,
 }
 
 impl Default for PlaybackSpeed {
@@ -23,30 +24,29 @@ impl Default for PlaybackSpeed {
         Self {
             rate: 1.0,
             video_id: None,
-            is_episode: false,
-            podcast_rate: 1.0,
+            show: None,
+            show_rates: HashMap::new(),
         }
     }
 }
 
 impl PlaybackSpeed {
     /// Picks the speed for the item about to load and returns it.
-    pub fn select(&mut self, video_id: &str, is_episode: bool) -> f64 {
+    pub fn select(&mut self, video_id: &str, show: Option<String>) -> f64 {
         if self.video_id.as_deref() == Some(video_id) {
             return self.rate;
         }
         self.video_id = Some(video_id.to_owned());
-        self.is_episode = is_episode;
-        self.rate = if is_episode && self.podcast_rate.is_finite() {
-            self.podcast_rate.clamp(LOWEST, HIGHEST)
-        } else {
-            1.0
-        };
+        let rate = show.as_ref().and_then(|show| self.show_rates.get(show));
+        self.rate = rate
+            .filter(|rate| rate.is_finite())
+            .map_or(1.0, |rate| rate.clamp(LOWEST, HIGHEST));
+        self.show = show;
         self.rate
     }
 
     /// Sets the speed the user chose, snapped to `STEP`; an episode's speed
-    /// is remembered for the next episodes. `None` when nothing changed.
+    /// is remembered for its show. `None` when nothing changed.
     pub fn set(&mut self, value: f64) -> Option<f64> {
         if value.is_nan() {
             return None;
@@ -58,8 +58,8 @@ impl PlaybackSpeed {
             return None;
         }
         self.rate = snapped;
-        if self.is_episode {
-            self.podcast_rate = snapped;
+        if let Some(show) = self.show.clone() {
+            self.show_rates.insert(show, snapped);
         }
         Some(snapped)
     }

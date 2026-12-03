@@ -10,178 +10,197 @@ impl LyricsRomanizer {
     pub(crate) fn romanize_thai(text: &str) -> String {
         let chars: Vec<char> = text.chars().collect();
         let s: Vec<u32> = chars.iter().map(|&c| c as u32).collect();
-        let mut out = String::new();
-        // Text of the last consonant syllable, removed again by a following ์.
-        let mut last_consonant: Option<Range<usize>> = None;
+        let mut reader = ThaiReader {
+            out: String::new(),
+            last_consonant: None,
+            open_vowel_pending: false,
+        };
         let mut i = 0;
-        // The previous syllable ended on an open vowel, so a following vowel-less consonant closes it.
-        let mut open_vowel_pending = false;
-
         while i < s.len() {
-            let value = s[i];
-
-            // Tone marks and diacritics carry no sound.
-            if is_skippable(value) {
-                i += 1;
-                continue;
-            }
-            // ์ silences the preceding consonant.
-            if value == 0x0E4C {
-                if let Some(range) = last_consonant.take() {
-                    out.replace_range(range, "");
-                }
-                open_vowel_pending = false;
-                i += 1;
-                continue;
-            }
-            // ๏ is skipped.
-            if value == 0x0E4F {
-                i += 1;
-                continue;
-            }
-
-            // Standalone following vowel (after a finished syllable).
-            if let Some(v) = following_vowel(value) {
-                emit(&mut out, &mut last_consonant, v, false);
-                open_vowel_pending = true;
-                i += 1;
-                continue;
-            }
-
-            // Preposed vowels open their syllable: consonant first, then the vowel (ไทย → thai, เขา → khao).
-            if (0x0E40..=0x0E44).contains(&value) {
-                let (text, tracked, consumed, ends_open) =
-                    preposed_syllable(&s, i + 1, pre_vowel(value));
-                emit(&mut out, &mut last_consonant, &text, tracked);
-                open_vowel_pending = ends_open;
-                i = consumed;
-                continue;
-            }
-
-            let Some(initial) = initial_form(value) else {
-                out.push(chars[i]);
-                last_consonant = None;
-                open_vowel_pending = false;
-                i += 1;
-                continue;
-            };
-
-            // Collect this consonant's vowel signs, skipping tone marks.
-            let (vowel, j) = collect_vowels(&s, i + 1);
-
-            // Next significant token after the vowel.
-            let mut k = j;
-            while k < s.len() && is_skippable(s[k]) {
-                k += 1;
-            }
-            let has_next_consonant = k < s.len() && initial_form(s[k]).is_some();
-            let at_end = k >= s.len() || !is_letterish(s[k]);
-
-            // อ carries vowels silently: with its own vowel it is silent, alone it reads "o".
-            if value == 0x0E2D {
-                emit(
-                    &mut out,
-                    &mut last_consonant,
-                    if vowel.is_empty() { "o" } else { &vowel },
-                    true,
-                );
-                open_vowel_pending = true;
-                i = j;
-                continue;
-            }
-
-            if !vowel.is_empty() {
-                if has_next_consonant && !has_own_vowel(&s, k + 1) {
-                    // Explicit vowel + closing consonant (วัส → wat).
-                    let closing = final_form(s[k]).unwrap_or("");
-                    emit(
-                        &mut out,
-                        &mut last_consonant,
-                        &format!("{initial}{vowel}{closing}"),
-                        true,
-                    );
-                    open_vowel_pending = false;
-                    i = k + 1;
-                    continue;
-                }
-                // Word-final long "i" reads "ee" (ดี → dee).
-                let rendered = if at_end && vowel == "i" { "ee" } else { &vowel };
-                emit(
-                    &mut out,
-                    &mut last_consonant,
-                    &format!("{initial}{rendered}"),
-                    true,
-                );
-                open_vowel_pending = true;
-                i = j;
-                continue;
-            }
-
-            // No written vowel on this consonant.
-            if has_next_consonant {
-                if open_vowel_pending {
-                    // Closes the previous open syllable (ขอบ → khop).
-                    emit(
-                        &mut out,
-                        &mut last_consonant,
-                        final_form(value).unwrap_or(""),
-                        true,
-                    );
-                    open_vowel_pending = false;
-                    i += 1;
-                    continue;
-                }
-                if has_own_vowel(&s, k + 1) {
-                    if is_cluster_lead(value, s[k]) {
-                        // Cluster lead: ครับ → kh-…
-                        emit(&mut out, &mut last_consonant, initial, true);
-                        i = k;
-                        continue;
-                    }
-                    // Isolated leading syllable with implicit "a" (สวัสดี → sa-…).
-                    emit(&mut out, &mut last_consonant, &format!("{initial}a"), true);
-                    open_vowel_pending = false;
-                    i = k;
-                    continue;
-                }
-                // Consonant pair closing a word: implicit "o" between them (ผม → phom, คน → khon).
-                // A carrier-อ second letter keeps the syllable open so the next consonant closes it.
-                let second_is_carrier = s[k] == 0x0E2D;
-                let closing = if second_is_carrier {
-                    ""
-                } else {
-                    final_form(s[k]).unwrap_or("")
-                };
-                emit(
-                    &mut out,
-                    &mut last_consonant,
-                    &format!("{initial}o{closing}"),
-                    true,
-                );
-                open_vowel_pending = second_is_carrier;
-                i = k + 1;
-                continue;
-            }
-
-            // Trailing bare consonant takes its final form (ไทย → thai).
-            emit(
-                &mut out,
-                &mut last_consonant,
-                final_form(value).unwrap_or(initial),
-                true,
-            );
-            open_vowel_pending = false;
-            i = j;
+            i = reader.read(&s, &chars, i);
         }
-        out
+        reader.out
     }
 }
 
-/// Appends `text`; a tracked emit is the span a following ์ removes.
-fn emit(out: &mut String, last_consonant: &mut Option<Range<usize>>, text: &str, tracked: bool) {
-    let start = out.len();
-    out.push_str(text);
-    *last_consonant = tracked.then_some(start..out.len());
+/// Romanized text so far and what the next sign needs to know.
+struct ThaiReader {
+    out: String,
+    /// Text of the last consonant syllable, removed again by a following ์.
+    last_consonant: Option<Range<usize>>,
+    /// The previous syllable ended on an open vowel, so a following vowel-less consonant closes it.
+    open_vowel_pending: bool,
+}
+
+/// One consonant with what follows it.
+struct Syllable {
+    index: usize,
+    value: u32,
+    initial: &'static str,
+    /// Its written vowel signs.
+    vowel: String,
+    /// Index after its vowel signs.
+    after_vowel: usize,
+    /// Index of the next significant sign.
+    next: usize,
+    has_next_consonant: bool,
+    at_end: bool,
+}
+
+impl ThaiReader {
+    /// Reads the sign or syllable at `i` and returns where the next one starts.
+    fn read(&mut self, s: &[u32], chars: &[char], i: usize) -> usize {
+        let value = s[i];
+        // Tone marks and diacritics carry no sound; ๏ is skipped.
+        if is_skippable(value) || value == 0x0E4F {
+            return i + 1;
+        }
+        // ์ silences the preceding consonant.
+        if value == 0x0E4C {
+            if let Some(range) = self.last_consonant.take() {
+                self.out.replace_range(range, "");
+            }
+            self.open_vowel_pending = false;
+            return i + 1;
+        }
+        // Standalone following vowel (after a finished syllable).
+        if let Some(v) = following_vowel(value) {
+            self.emit(v, false);
+            self.open_vowel_pending = true;
+            return i + 1;
+        }
+        // Preposed vowels open their syllable: consonant first, then the vowel (ไทย → thai, เขา → khao).
+        if (0x0E40..=0x0E44).contains(&value) {
+            let (text, tracked, consumed, ends_open) =
+                preposed_syllable(s, i + 1, pre_vowel(value));
+            self.emit(&text, tracked);
+            self.open_vowel_pending = ends_open;
+            return consumed;
+        }
+        let Some(initial) = initial_form(value) else {
+            self.out.push(chars[i]);
+            self.last_consonant = None;
+            self.open_vowel_pending = false;
+            return i + 1;
+        };
+        self.consonant(s, Syllable::at(s, i, initial))
+    }
+
+    /// A consonant syllable; returns the index after what it read.
+    fn consonant(&mut self, s: &[u32], syllable: Syllable) -> usize {
+        // อ carries vowels silently: with its own vowel it is silent, alone it reads "o".
+        if syllable.value == 0x0E2D {
+            let text = if syllable.vowel.is_empty() {
+                "o"
+            } else {
+                &syllable.vowel
+            };
+            self.emit(text, true);
+            self.open_vowel_pending = true;
+            return syllable.after_vowel;
+        }
+        if !syllable.vowel.is_empty() {
+            return self.with_vowel(s, &syllable);
+        }
+        if syllable.has_next_consonant {
+            return self.before_consonant(s, &syllable);
+        }
+        // Trailing bare consonant takes its final form (ไทย → thai).
+        self.emit(final_form(syllable.value).unwrap_or(syllable.initial), true);
+        self.open_vowel_pending = false;
+        syllable.after_vowel
+    }
+
+    /// A consonant with a written vowel, closed by the next consonant when
+    /// that one has no vowel of its own.
+    fn with_vowel(&mut self, s: &[u32], syllable: &Syllable) -> usize {
+        let Syllable {
+            initial,
+            vowel,
+            next,
+            ..
+        } = syllable;
+        if syllable.has_next_consonant && !has_own_vowel(s, next + 1) {
+            // Explicit vowel + closing consonant (วัส → wat).
+            let closing = final_form(s[*next]).unwrap_or("");
+            self.emit(&format!("{initial}{vowel}{closing}"), true);
+            self.open_vowel_pending = false;
+            return next + 1;
+        }
+        // Word-final long "i" reads "ee" (ดี → dee).
+        let rendered = if syllable.at_end && vowel == "i" {
+            "ee"
+        } else {
+            vowel
+        };
+        self.emit(&format!("{initial}{rendered}"), true);
+        self.open_vowel_pending = true;
+        syllable.after_vowel
+    }
+
+    /// A consonant with no written vowel, followed by another consonant.
+    fn before_consonant(&mut self, s: &[u32], syllable: &Syllable) -> usize {
+        let (value, initial, next) = (syllable.value, syllable.initial, syllable.next);
+        if self.open_vowel_pending {
+            // Closes the previous open syllable (ขอบ → khop).
+            self.emit(final_form(value).unwrap_or(""), true);
+            self.open_vowel_pending = false;
+            return syllable.index + 1;
+        }
+        if has_own_vowel(s, next + 1) {
+            if is_cluster_lead(value, s[next]) {
+                // Cluster lead: ครับ → kh-…
+                self.emit(initial, true);
+                return next;
+            }
+            // Isolated leading syllable with implicit "a" (สวัสดี → sa-…).
+            self.emit(&format!("{initial}a"), true);
+            self.open_vowel_pending = false;
+            return next;
+        }
+        // Consonant pair closing a word: implicit "o" between them (ผม → phom, คน → khon).
+        // A carrier-อ second letter keeps the syllable open so the next consonant closes it.
+        let second_is_carrier = s[next] == 0x0E2D;
+        let closing = if second_is_carrier {
+            ""
+        } else {
+            final_form(s[next]).unwrap_or("")
+        };
+        self.emit(&format!("{initial}o{closing}"), true);
+        self.open_vowel_pending = second_is_carrier;
+        next + 1
+    }
+
+    /// Appends `text`; a tracked emit is the span a following ์ removes.
+    fn emit(&mut self, text: &str, tracked: bool) {
+        let start = self.out.len();
+        self.out.push_str(text);
+        self.last_consonant = tracked.then_some(start..self.out.len());
+    }
+}
+
+impl Syllable {
+    /// The consonant at `i`, read as `initial`, with its vowel signs and what comes next.
+    fn at(s: &[u32], i: usize, initial: &'static str) -> Self {
+        // Collect this consonant's vowel signs, skipping tone marks.
+        let (vowel, after_vowel) = collect_vowels(s, i + 1);
+        // Next significant token after the vowel.
+        let next = after_vowel
+            + s[after_vowel..]
+                .iter()
+                .take_while(|&&v| is_skippable(v))
+                .count();
+        Syllable {
+            index: i,
+            value: s[i],
+            initial,
+            vowel,
+            after_vowel,
+            next,
+            has_next_consonant: next < s.len() && initial_form(s[next]).is_some(),
+            at_end: next >= s.len() || !is_letterish(s[next]),
+        }
+    }
 }
 
 /// Following vowel signs from `start`, skipping tone marks, and the index after them.
@@ -211,27 +230,27 @@ fn preposed_syllable(s: &[u32], i: usize, base: &str) -> (String, bool, usize, b
     let Some(initial) = s.get(i).and_then(|&v| initial_form(v)) else {
         return (base.to_string(), false, i, true);
     };
-
     let (extra, j) = collect_vowels(s, i + 1);
-    let tail_is_sara_a = s.get(j) == Some(&0x0E30);
-    let tail_is_yod = s.get(j) == Some(&0x0E22);
+    match preposed_compound(base, &extra, s.get(j).copied()) {
+        Some(vowel) => (format!("{initial}{vowel}"), true, j + 1, false),
+        None => (format!("{initial}{base}{extra}"), true, j, true),
+    }
+}
 
-    if base == "e" && extra == "aa" {
-        return (format!("{initial}ao"), true, j + 1, false);
-    }
-    if base == "e" && tail_is_yod {
-        let vowel = if extra.contains('i') { "ia" } else { "oe" };
-        return (format!("{initial}{vowel}"), true, j + 1, false);
-    }
-    if base == "o" && tail_is_sara_a {
-        return (format!("{initial}o"), true, j + 1, false);
-    }
-    if base == "ai" && tail_is_yod {
+/// The vowel a preposed vowel `base` makes with the signs after its
+/// consonant (`extra`) and the letter after them (`tail`), when they fold
+/// into one: เ-า → ao, เ-ีย → ia, เ-C-ย → oe, โ-ะ → o, ไ/ใ-C-ย → ai.
+fn preposed_compound(base: &str, extra: &str, tail: Option<u32>) -> Option<&'static str> {
+    let tail_is_yod = tail == Some(0x0E22);
+    match base {
+        "e" if extra == "aa" => Some("ao"),
+        "e" if tail_is_yod && extra.contains('i') => Some("ia"),
+        "e" if tail_is_yod => Some("oe"),
+        "o" if tail == Some(0x0E30) => Some("o"),
         // ไ/ใ-C-ย: the yod is already inside the diphthong.
-        return (format!("{initial}ai"), true, j + 1, false);
+        "ai" if tail_is_yod => Some("ai"),
+        _ => None,
     }
-
-    (format!("{initial}{base}{extra}"), true, j, true)
 }
 
 fn is_cluster_lead(lead: u32, follow: u32) -> bool {

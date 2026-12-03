@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use iced::widget::image;
 use swiftytube::auth::account_info::AccountInfo;
@@ -15,7 +16,9 @@ use swiftytube::core::youtube_locale::YouTubeLocale;
 use swiftytube::networking::artwork_urls::ArtworkURLs;
 use swiftytube::networking::http_client::Session;
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
+use swiftytube::networking::inner_tube_error::InnerTubeError;
 use swiftytube::streaming::stream_cache::StreamCache;
+use swiftytube::streaming::stream_error::StreamError;
 use swiftytube::streaming::stream_fallback::{StreamFallback, StreamResolveRequest};
 use swiftytube::streaming::stream_resolver::{StreamResolveOptions, StreamResolveProviders};
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
@@ -25,44 +28,53 @@ use trop::audio::lyrics::lyrics_service::{LyricLine, LyricsService, LyricsSong};
 use trop::audio::lyrics::lyrics_view::{self, InstrumentalGap};
 use trop::audio::lyrics::providers::lyrics_provider::LyricsQuery;
 use trop::audio::lyrics::romanizer::lyrics_romanizer::LyricsRomanizer;
+use trop::audio::music_videos::VIDEO_FILTER;
 use trop::audio::player_controller::player_controller::PlayerController;
 use trop::audio::sponsor_block::{self, Segment};
-use trop::database::database_service::{ConflictResolution, DatabaseService};
-use trop::database::entities::episode_entity::EpisodeEntity;
+use trop::database::database_service::{DatabaseService, LibrarySongSort, TopPeriod};
 use trop::database::entities::format_entity::FormatEntity;
 use trop::database::entities::playlist_entity::PlaylistEntity;
-use trop::database::entities::song_entity::SongEntity;
 use trop::detail::album_detail_parser::AlbumDetailParser;
 use trop::detail::artist_detail_parser::ArtistDetailParser;
-use trop::detail::detail_models::PodcastDetailInfo;
 use trop::detail::playlist_detail_parser::PlaylistDetailParser;
 use trop::detail::podcast_detail_parser::PodcastDetailParser;
-use trop::explore::explore_view_model::ExploreViewModel;
+use trop::detail::saved_playlist;
+use trop::explore::explore_view_model::{ExploreViewModel, NewReleases};
 use trop::home::home_view_model::{HomeViewModel, SavedHome};
-use trop::home::mixes::Mix;
 use trop::networking::models::home_page::{ExploreSection, HomePageChip, HomeSection};
 use trop::networking::models::yt_item::{
-    AlbumItem, ArtistItem, PlaylistItem, PodcastItem, SongItem, YTArtist, YTItem,
+    AlbumItem, ArtistItem, PlaylistItem, PodcastItem, SongItem, YTItem,
 };
 use trop::playback::playback_state_service::{PlayRecord, save};
 use trop::playback::youtube_history_report::YouTubeHistoryReport;
 use trop::search::search_parser::{SearchParser, SearchSection};
-use trop::search::search_service::SearchService;
+use trop::search::search_service::{SearchService, Suggestions};
 use trop::search::search_view_model;
 
 use trop::services::artist_kind_service;
 use trop::services::comments_service::CommentsService;
+use trop::services::cover_cache::CoverCache;
+use trop::services::download_covers::LocalSong;
 use trop::services::download_manager::{DownloadManager, Resolved};
-use trop::services::downloaded_collections::DownloadedCollections;
+use trop::services::downloaded_collections::{DownloadedCollections, SavedPlaylist};
+pub(crate) use trop::services::personalization_service::song_item;
 use trop::services::personalization_service::{self, RadioOptions};
 use trop::services::playlist_song_edits::PlaylistSongEdits;
 use trop::services::sync_bridge::SyncBridge;
-use trop::settings::settings_store::SettingsStore;
+use trop::settings::settings_store::{LibrarySort, SettingsStore};
+use trop::utilities::connectivity::Connectivity;
 use trop::utilities::ui_image_color_extraction::{self as colors, Rgb};
 
-use crate::{Detail, Route};
+use crate::crate_dig::Record;
+use crate::wash::Picture;
+use crate::{Detail, Route, ui};
 use trop::odesli::odesli::Odesli;
 use trop::utilities::music_link::{self, MusicLink};
+
+/// How long a session that can't be renewed waits for the next try.
+const RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const NO_SESSION: &str =
+    "Sign-in did not finish. Try again, or paste a Cookie header that has SAPISID.";
 
 /// Swift `MusicLinkOpener.open(nil)`: what the app can open.
 pub const LINK_HELP: &str = "Woof Music opens YouTube and YouTube Music links to songs, playlists, albums, artists and podcasts, Shazam links to songs, and Spotify and Apple Music links through Odesli.";
@@ -95,14 +107,25 @@ pub struct Services {
     lyrics: Arc<LyricsService>,
     providers: StreamResolveProviders,
     http: reqwest::Client,
+    covers: CoverCache,
     /// A song's YouTube comments.
     pub comments: Arc<CommentsService>,
     /// The app's copy, for the requests that read a setting.
     settings: std::sync::RwLock<SettingsStore>,
+    song_order: std::sync::RwLock<SongOrder>,
     /// Home's pages and sections; one load, chip or next page at a time.
     home: tokio::sync::Mutex<HomeViewModel>,
     /// Counts the Home loads started; an answer from an older one is stale.
     home_loads: std::sync::atomic::AtomicU64,
+    /// When a report found the session signed out and renewed it.
+    renewed: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+/// How Liked Songs is sorted, and the plays My Top 100 counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SongOrder {
+    pub sort: LibrarySongSort,
+    pub period: TopPeriod,
 }
 
 fn home_model(client: &Arc<InnerTubeClient>) -> tokio::sync::Mutex<HomeViewModel> {
@@ -128,6 +151,11 @@ impl Lyrics {
     /// Lines with start times scroll along with the song; others are a plain text.
     pub fn synced(&self) -> bool {
         self.lines.iter().any(|line| line.start_time.is_some())
+    }
+
+    /// Word-timed lines, which karaoke fills word by word.
+    pub fn has_words(&self) -> bool {
+        self.lines.iter().any(|line| line.words.is_some())
     }
 }
 
@@ -169,12 +197,15 @@ impl Services {
             comments: Arc::new(CommentsService::new(client.clone())),
             home: home_model(&client),
             home_loads: Default::default(),
+            renewed: Default::default(),
             client,
             player,
             db,
             providers: StreamResolveProviders::live(),
-            http: reqwest::Client::new(),
+            http: Session::client(),
+            covers: CoverCache(dirs::cache_dir().map(|dir| dir.join("WoofMusic").join("Covers"))),
             settings: Default::default(),
+            song_order: Default::default(),
         })
     }
 
@@ -186,6 +217,11 @@ impl Services {
         *self.lyrics.manager.settings.lock().unwrap() = settings.lyrics_settings();
         self.sync.set_options(settings.sync_options());
         crate::theme::set_accent(&settings.accent_name);
+        crate::theme::set_mode(settings.theme_mode);
+        // The taskbar icon in the accent; not from tests, which would write
+        // to the real data folder.
+        #[cfg(all(target_os = "linux", not(test)))]
+        crate::desktop_entry::ensure(crate::theme::accent());
         if let Some(player) = &self.player {
             player.set_normalization(settings.audio_normalization);
             player.set_persistent_play_pause(settings.persistent_play_pause);
@@ -326,10 +362,13 @@ impl Services {
     }
 
     /// Daily Discover, community playlists and "Similar to", for an account.
-    pub async fn home_phase2(self: Arc<Self>) -> HomeFeed {
+    /// Those of an older `load` may be another account's.
+    pub async fn home_phase2(self: Arc<Self>, load: u64) -> HomeFeed {
         let sections = personalization_service::build_phase2_sections(&self.client, &self.db).await;
         let mut home = self.home.lock().await;
-        home.phase2_sections = sections;
+        if load == self.home_generation() {
+            home.phase2_sections = sections;
+        }
         HomeFeed::of(&home)
     }
 
@@ -345,28 +384,6 @@ impl Services {
         let mut home = self.home.lock().await;
         home.load_more_if_needed(0, 0).await;
         HomeFeed::of(&home)
-    }
-
-    /// Keeps which show each episode belongs to: Home's podcast tiles light
-    /// up for the playing episode and show the last one's progress.
-    fn save_episodes(&self, info: &PodcastDetailInfo) {
-        for episode in &info.episodes {
-            let entity = EpisodeEntity {
-                id: episode.video_id.clone(),
-                title: episode.title.clone(),
-                duration: episode.duration,
-                thumbnail_url: episode.thumbnail_url.clone(),
-                podcast_id: Some(info.browse_id.clone()),
-                podcast_name: Some(info.title.clone()),
-                is_played: false,
-            };
-            if let Err(error) = self
-                .db
-                .insert_on_conflict(&entity, ConflictResolution::Ignore)
-            {
-                log::warn!("Could not save the episode {}: {error}", episode.video_id);
-            }
-        }
     }
 
     /// Episode video id → its show's browse id.
@@ -400,18 +417,71 @@ impl Services {
         result.map_err(|error| error.to_string())
     }
 
-    /// Cover at about `px` physical pixels, from the YouTube image CDN.
+    /// Cover at about `px` physical pixels: a saved song's own, or from the
+    /// YouTube image CDN.
     pub async fn cover(self: Arc<Self>, url: String, px: i64) -> Option<image::Handle> {
-        let sized = ArtworkURLs::artwork(Some(&url), px).unwrap_or(url);
-        let bytes = self.http.get(sized).send().await.ok()?.bytes().await.ok()?;
-        Some(image::Handle::from_bytes(bytes))
+        if let Some(url) = url.strip_suffix(ui::WIDE) {
+            let picture = self.picture(url.to_owned(), px).await?;
+            return Some(image::Handle::from_bytes(picture));
+        }
+        if let Some(file) = self.downloads.covers.file_for(&url) {
+            let saved = blocking(move || {
+                let cover = ::image::open(file).ok()?.into_rgba8();
+                Some(small_cover(cover, px as u32))
+            });
+            if let Some(cover) = saved.await.flatten() {
+                return Some(cover);
+            }
+        }
+        // YouTube's video pictures are wide, and can have black bars.
+        let is_video =
+            reqwest::Url::parse(&url).is_ok_and(|url| url.host_str() == Some("i.ytimg.com"));
+        let picture = self.picture(url, px).await?;
+        if !is_video {
+            return Some(image::Handle::from_bytes(picture));
+        }
+        blocking(move || {
+            let square = square(&picture)?;
+            Some(small_cover(square, px as u32))
+        })
+        .await
+        .flatten()
     }
 
-    /// Explore's feed for the US region (the Swift default until R5 settings).
-    pub async fn load_explore(self: Arc<Self>) -> Result<Vec<ExploreSection>, String> {
-        let mut explore = ExploreViewModel::new(self.client.clone(), "US");
+    /// A picture from the web, or saved from it. A song from the user's files
+    /// has none there.
+    async fn picture(&self, url: String, px: i64) -> Option<Vec<u8>> {
+        if LocalSong::is_local(&url) {
+            return None;
+        }
+        let sized = ArtworkURLs::artwork(Some(&url), px).unwrap_or(url);
+        let (covers, key) = (self.covers.clone(), sized.clone());
+        if let Some(picture) = blocking(move || covers.get(&key)).await.flatten() {
+            return Some(picture);
+        }
+        if Connectivity::is_offline() {
+            return None;
+        }
+        let response = self.http.get(&sized).send().await.ok()?;
+        let response = response.error_for_status().ok()?;
+        let picture: Vec<u8> = response.bytes().await.ok()?.into();
+        let (covers, saved) = (self.covers.clone(), picture.clone());
+        blocking(move || covers.put(&sized, &saved)).await;
+        Some(picture)
+    }
+
+    /// Swift: the image cache's size limit. Runs once, at the start.
+    pub async fn trim_covers(self: Arc<Self>) {
+        let covers = self.covers.clone();
+        blocking(move || covers.trim()).await;
+    }
+
+    /// Explore's feed for the country in Content.
+    pub async fn load_explore(self: Arc<Self>) -> Result<Explore, String> {
+        let country = self.settings().content_country;
+        let mut explore = ExploreViewModel::new(self.client.clone(), &country);
         explore.load().await.map_err(|error| error.to_string())?;
-        Ok(explore.sections)
+        Ok((explore.sections, explore.new_releases))
     }
 
     /// YouTube Music's results with the artist hero lifted out, and the
@@ -422,7 +492,7 @@ impl Services {
         // Starts at once, so the library is read while YouTube answers.
         let library =
             tokio::task::spawn_blocking(move || SearchService::local_search(&db, &local_query));
-        let mut sections = self.web_search(&query).await?;
+        let mut sections = self.web_search(&query, None).await?;
         let hero = search_view_model::extract_hero(&mut sections, &query);
         Ok(crate::search::Results {
             sections,
@@ -432,16 +502,30 @@ impl Services {
     }
 
     /// YouTube Music's results for `query`, as the parser reads them.
-    async fn web_search(&self, query: &str) -> Result<Vec<SearchSection>, String> {
+    async fn web_search(
+        &self,
+        query: &str,
+        filter: Option<&str>,
+    ) -> Result<Vec<SearchSection>, String> {
+        let filter = filter.map(str::to_owned);
         let json = SearchService::new(self.client.clone())
-            .search(query, None, YouTubeClient::WEB_REMIX)
+            .search(query, filter, YouTubeClient::WEB_REMIX)
             .await
             .map_err(|error| error.to_string())?;
         Ok(SearchParser::parse_search_results(&json))
     }
 
+    /// What YouTube's Videos filter finds. The results show without it too.
+    pub async fn search_videos(self: Arc<Self>, query: String) -> Vec<SearchSection> {
+        let found = self.web_search(&query, Some(VIDEO_FILTER)).await;
+        found.unwrap_or_else(|error| {
+            log::warn!("The video search failed: {error}");
+            Vec::new()
+        })
+    }
+
     /// YouTube Music's completions for `query` in the content country.
-    pub async fn suggestions(self: Arc<Self>, query: String) -> Vec<String> {
+    pub async fn suggestions(self: Arc<Self>, query: String) -> Suggestions {
         let country = self.settings().content_country;
         SearchService::new(self.client.clone())
             .suggestions(&query, &country)
@@ -459,6 +543,14 @@ impl Services {
             .unwrap_or_default()
     }
 
+    pub fn song_order(&self) -> SongOrder {
+        *self.song_order.read().unwrap()
+    }
+
+    pub fn set_song_order(&self, order: SongOrder) {
+        *self.song_order.write().unwrap() = order;
+    }
+
     /// The data of an album, artist, playlist or mood page.
     pub async fn load_detail(self: Arc<Self>, route: Route) -> Result<Detail, String> {
         let client = &self.client;
@@ -471,18 +563,10 @@ impl Services {
                 .await
                 .map(Detail::artist)
                 .map_err(|error| error.to_string()),
-            Route::Playlist(id) => {
-                PlaylistDetailParser::load(&PlaylistDetailService::new(client), &id)
-                    .await
-                    .map(Detail::playlist)
-                    .map_err(|error| error.to_string())
-            }
+            Route::Playlist(id) => self.load_playlist(id).await,
             Route::Podcast(id) => PodcastDetailParser::load(client, &id)
                 .await
-                .map(|info| {
-                    self.save_episodes(&info);
-                    Detail::podcast(info)
-                })
+                .map(Detail::podcast)
                 .map_err(|error| error.to_string()),
             Route::Mood(mood) => {
                 let sections = ExploreViewModel::load_mood_detail(client, &mood).await;
@@ -492,23 +576,7 @@ impl Services {
                     Ok(Detail::Mood(ExploreViewModel::mood_order(sections)))
                 }
             }
-            Route::LikedSongs | Route::TopSongs => {
-                let db = self.db.clone();
-                let liked = matches!(route, Route::LikedSongs);
-                let songs = blocking(move || {
-                    if liked {
-                        db.fetch_all_liked_songs(None)
-                    } else {
-                        db.fetch_top_songs(100)
-                    }
-                })
-                .await
-                .ok_or("The library could not be read.")?
-                .map_err(|error| error.to_string())?;
-                Ok(Detail::Songs(Arc::new(
-                    songs.iter().map(song_item).collect(),
-                )))
-            }
+            Route::LikedSongs | Route::TopSongs => self.load_library_songs(route).await,
             Route::Similar(id) => {
                 let options = RadioOptions::default();
                 let (songs, _) = personalization_service::fetch_radio(client, &id, options).await?;
@@ -532,31 +600,81 @@ impl Services {
             Route::Home
             | Route::Explore
             | Route::Library
-            | Route::Search
-            | Route::Settings
+            | Route::SettingsTab(_)
             | Route::Equalizer
+            | Route::Profile
             | Route::History
-            | Route::Activity
-            | Route::Profile => Err("Not a detail page.".to_owned()),
+            | Route::Search => Err("Not a detail page.".to_owned()),
         }
     }
 
+    /// A playlist from YouTube, saved for offline; the saved copy when YouTube fails.
+    async fn load_playlist(self: Arc<Self>, id: String) -> Result<Detail, String> {
+        let client = &self.client;
+        let db = self.db.clone();
+        match PlaylistDetailParser::load(&PlaylistDetailService::new(client), &id).await {
+            Ok(info) => {
+                // Not waited for: a long playlist takes a while to save.
+                let copy = info.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = saved_playlist::save(&db, &copy) {
+                        log::warn!("Could not save a playlist: {error}");
+                    }
+                });
+                Ok(Detail::playlist(info))
+            }
+            // The copy from the last visit, offline or when YouTube fails.
+            Err(error) => blocking(move || saved_playlist::load(&db, &id))
+                .await
+                .and_then(Result::ok)
+                .flatten()
+                .map(Detail::playlist)
+                .ok_or_else(|| error.to_string()),
+        }
+    }
+
+    /// Liked songs, or the most played ones over the chosen period.
+    async fn load_library_songs(self: Arc<Self>, route: Route) -> Result<Detail, String> {
+        let db = self.db.clone();
+        let liked = matches!(route, Route::LikedSongs);
+        let order = self.song_order();
+        if !liked && !Connectivity::is_offline() {
+            self.sync.mutations.repair_orphan_songs().await;
+        }
+        let songs = blocking(move || match order.period.from() {
+            _ if liked => db.fetch_all_liked_songs(Some(order.sort)),
+            None => db.fetch_top_songs(100),
+            Some(from) => db.fetch_top_songs_between(100, from, std::time::SystemTime::now()),
+        })
+        .await
+        .ok_or("The library could not be read.")?
+        .map_err(|error| error.to_string())?;
+        Ok(Detail::Songs(Arc::new(
+            songs.iter().map(song_item).collect(),
+        )))
+    }
+
     /// The Now Playing cover, black borders cropped, and its two background colours.
+    /// The web's is sharper than a saved one, which stands in for it.
     pub async fn artwork(self: Arc<Self>, url: String) -> Option<Artwork> {
         const PX: i64 = 1000;
-        let sized = ArtworkURLs::artwork(Some(&url), PX).unwrap_or(url);
-        let bytes = self.http.get(sized).send().await.ok()?.bytes().await.ok()?;
+        let saved = self.downloads.covers.file_for(&url);
+        let picture = self.picture(url, PX).await;
         // Decoding a 1000 px JPEG takes a few ms: off the async workers.
-        tokio::task::spawn_blocking(move || Artwork::decode(&bytes))
-            .await
-            .ok()
-            .flatten()
+        blocking(move || {
+            picture
+                .and_then(|bytes| Artwork::decode(&bytes))
+                .or_else(|| Artwork::decode(&std::fs::read(saved?).ok()?))
+        })
+        .await
+        .flatten()
     }
 
     /// Swift `LibraryView.loadContent`: what the library tab shows, from the database.
     pub async fn load_library(self: Arc<Self>) -> Result<Library, String> {
         let db = self.db.clone();
-        blocking(move || Library::read(&db))
+        let sort = self.settings().library_sort;
+        blocking(move || Library::read(&db, sort))
             .await
             .ok_or("The library could not be read.")?
             .map_err(|error| error.to_string())
@@ -564,8 +682,13 @@ impl Services {
 
     /// Syncs the library unless it synced in the last 30 minutes. A sync
     /// already running is shared, not started twice.
-    pub async fn sync_library(self: Arc<Self>) {
-        self.sync.check_and_sync_if_stale().await;
+    /// `forced`, it doesn't wait for the last one to be old.
+    pub async fn sync_library(self: Arc<Self>, forced: bool) {
+        if forced {
+            self.sync.force_full_sync().await;
+        } else {
+            self.sync.check_and_sync_if_stale().await;
+        }
     }
 
     pub async fn save_plays(self: Arc<Self>, song: Option<SongItem>, records: Vec<PlayRecord>) {
@@ -586,7 +709,21 @@ impl Services {
             Some(provider) => provider().await,
             None => None,
         };
-        report.start(&self.client, timestamp, seconds).await;
+        if report.start(&self.client, timestamp, seconds).await {
+            return;
+        }
+        // Google's session tokens change over time; `account` renews them.
+        let is_due = {
+            let mut renewed = self.renewed.lock().unwrap_or_else(|e| e.into_inner());
+            let is_due = renewed.is_none_or(|at| at.elapsed() >= RENEW_EVERY);
+            if is_due {
+                *renewed = Some(std::time::Instant::now());
+            }
+            is_due
+        };
+        if is_due && self.clone().account().await.is_ok() {
+            report.start(&self.client, timestamp, seconds).await;
+        }
     }
 
     pub async fn send_report(self: Arc<Self>, url: String) {
@@ -606,34 +743,31 @@ impl Services {
         }
     }
 
-    /// Google sign-in in the login window; false when it closed without a session.
-    pub async fn sign_in(self: Arc<Self>) -> bool {
+    /// Google sign-in in the login window, then `open_session`.
+    pub async fn sign_in(self: Arc<Self>) -> Result<bool, String> {
         match blocking(|| webview("--login", None)).await.flatten() {
-            Some(auth) => {
-                self.adopt(auth).await;
-                true
-            }
-            None => false,
+            Some(auth) => self.open_session(auth).await,
+            None => Err(NO_SESSION.to_owned()),
         }
     }
 
     /// The cookie-paste fallback: a `Cookie` header copied from a signed-in browser.
-    pub async fn import_cookies(self: Arc<Self>, header: String) -> bool {
+    pub async fn import_cookies(self: Arc<Self>, header: String) -> Result<bool, String> {
         match SessionImporter::import_session(header.trim(), None) {
-            Ok(auth) if auth.sapisid.is_some() => {
-                self.adopt(auth).await;
-                true
-            }
-            _ => false,
+            Ok(auth) if auth.sapisid.is_some() => self.open_session(auth).await,
+            _ => Err(NO_SESSION.to_owned()),
         }
     }
 
     pub async fn sign_out(self: Arc<Self>) {
         self.client.update_auth(AuthState::guest());
-        // The account's Home must not show at the next launch.
-        if let Some(path) = &self.home.lock().await.saved_home {
+        // The account's Home must not show now, or at the next launch.
+        let mut home = self.home.lock().await;
+        home.phase2_sections.clear();
+        if let Some(path) = &home.saved_home {
             SavedHome::clear(path);
         }
+        drop(home);
         if let Some(Err(error)) = blocking(|| keyring().clear()).await {
             eprintln!("Could not remove the saved session: {error}");
         }
@@ -642,8 +776,6 @@ impl Services {
     /// Uses `auth` now and saves it for the next launch.
     async fn adopt(&self, auth: AuthState) {
         self.client.update_auth(auth.clone());
-        // ponytail: Windows Credential Manager caps a secret at 2560 bytes and
-        // a cookie set can be longer; split the secret if saving fails there.
         if let Some(Err(error)) = blocking(move || keyring().save(&auth)).await {
             eprintln!("Could not save the session; sign in again next time: {error}");
         }
@@ -652,11 +784,12 @@ impl Services {
     // MARK: - Profiles (Swift `AccountState`)
 
     /// Swift `rememberCurrentProfile`: saves the signed-in session under its
-    /// account, so it can be switched back to.
-    pub async fn remember_profile(self: Arc<Self>, info: AccountInfo) {
+    /// account, so it can be switched back to. `true`: the account has its
+    /// own data, so the app must restart on it.
+    pub async fn remember_profile(self: Arc<Self>, info: AccountInfo) -> bool {
         let auth = self.client.current_auth();
         if auth.sapisid.is_none() {
-            return;
+            return false;
         }
         blocking(move || {
             let _lock = registry_lock();
@@ -664,17 +797,19 @@ impl Services {
             let id = match registry.current.clone() {
                 Some(id) => id,
                 None => {
-                    // A session signed in before profiles existed: it owns the app's current data.
+                    // A session from before profiles existed owns the app's
+                    // current data, unless another account does.
                     let id = auth
                         .data_sync_id
                         .clone()
                         .or_else(|| info.email.clone())
                         .unwrap_or_else(|| info.name.clone());
-                    registry.claim(&id);
+                    registry.active = registry.claim(&id);
                     registry.current = Some(id.clone());
                     id
                 }
             };
+            let moves = registry.active != profile_storage::active();
             save_profile_session(&id, &auth);
             let profile = SavedProfile {
                 id: id.clone(),
@@ -685,26 +820,36 @@ impl Services {
                 Some(saved) => *saved = profile,
                 None => registry.profiles.push(profile),
             }
-            if let Err(error) = registry.save() {
-                log::error!("Could not save the profiles: {error}");
+            match registry.save() {
+                Ok(()) => moves,
+                Err(error) => {
+                    log::error!("Could not save the profiles: {error}");
+                    false
+                }
             }
         })
-        .await;
+        .await
+        .unwrap_or(false)
     }
 
-    /// Swift `beginAddingAccount` and `openProfileOfNewSession`: signs in to
-    /// another account. `Ok(true)`: the account has its own data, so the app
-    /// must restart on it.
+    /// Swift `beginAddingAccount`: signs in to another account, then
+    /// `open_session`.
     pub async fn add_account(self: Arc<Self>) -> Result<bool, String> {
         let current = self.client.current_auth();
         blocking(move || save_current_session(&current)).await;
-        let auth = blocking(|| webview("--login", None))
-            .await
-            .flatten()
-            .ok_or("Sign-in did not finish.")?;
-        self.adopt(auth.clone()).await;
+        self.sign_in().await
+    }
+
+    /// Swift `openProfileOfNewSession`: uses the new session `auth`.
+    /// `Ok(true)`: its account has its own data, so the app must restart on
+    /// it. After an error the session from before is back.
+    async fn open_session(self: Arc<Self>, auth: AuthState) -> Result<bool, String> {
+        let before = self.client.current_auth();
+        self.adopt(auth).await;
         let info = self.clone().account().await.ok();
-        blocking(move || {
+        // `account` may have renewed it.
+        let auth = self.client.current_auth();
+        let opened = blocking(move || {
             let _lock = registry_lock();
             let mut registry = Registry::load();
             let email = info.as_ref().and_then(|info| info.email.clone());
@@ -715,13 +860,18 @@ impl Services {
             let seen = registry
                 .claimed(auth.data_sync_id.iter().chain(&email).map(String::as_str))
                 .map(str::to_owned);
-            // ponytail: without a sync id or a menu this login gets a new
-            // profile; it can't be matched to an old one.
             let id = seen
                 .or_else(|| auth.data_sync_id.clone())
                 .or(email)
-                .or_else(|| name.clone())
-                .unwrap_or_else(|| format!("{:x}", std::process::id()));
+                .or_else(|| name.clone());
+            let id = match id {
+                Some(id) => id,
+                // Nobody's data yet: `remember_profile` claims it later.
+                None if registry.is_free() => return Ok(false),
+                // ponytail: without a sync id or a menu this login gets a new
+                // profile; it can't be matched to an old one.
+                None => format!("{:x}", std::process::id()),
+            };
             let storage = registry.claim(&id);
             registry.current = Some(id.clone());
             save_profile_session(&id, &auth);
@@ -738,7 +888,15 @@ impl Services {
             Ok(moves)
         })
         .await
-        .unwrap_or_else(|| Err("Could not save the account.".into()))
+        .unwrap_or_else(|| Err("Could not save the account.".into()));
+        if opened.is_err() {
+            if before.sapisid.is_some() {
+                self.adopt(before).await;
+            } else {
+                self.sign_out().await;
+            }
+        }
+        opened
     }
 
     /// Swift `switchTo`: the next launch opens `id` with its session and data.
@@ -797,6 +955,14 @@ impl Services {
         switched
     }
 
+    /// The name YouTube Music gives the account, asked once and as it is.
+    pub async fn account_name(self: Arc<Self>) -> Result<String, String> {
+        match self.client.account_info(None, None).await {
+            Ok(info) => Ok(info.name),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     /// The signed-in account. A guest-shaped answer means stale rotating
     /// tokens (Swift `AccountState.fetchAccountInfo`): ask three times, then
     /// renew the session once through Google and ask again.
@@ -839,11 +1005,20 @@ impl Services {
     pub async fn resolve(
         self: Arc<Self>,
         video_id: String,
-    ) -> Result<(String, Option<f64>), String> {
+    ) -> Result<(String, Option<f64>), PlayError> {
         let this = self.clone();
         let id = video_id.clone();
         if let Some(Some(path)) = blocking(move || this.downloads.local_path(&id)).await {
             return Ok((path.to_string_lossy().into_owned(), None));
+        }
+        if LocalSong::is_local(&video_id) {
+            return Err(PlayError::song("This song's file is missing."));
+        }
+        if Connectivity::is_offline() {
+            return Err(PlayError {
+                message: "You're offline, and this song isn't downloaded.".to_owned(),
+                is_network: true,
+            });
         }
         let options = StreamResolveOptions {
             audio_quality: self.settings().audio_quality,
@@ -858,7 +1033,10 @@ impl Services {
         )
         .await
         .map(|result| (result.stream_url, result.loudness_db))
-        .map_err(|error| error.to_string())
+        .map_err(|error| PlayError {
+            is_network: matches!(error, StreamError::InnerTube(InnerTubeError::Transport(_))),
+            message: error.to_string(),
+        })
     }
 
     /// Saves `song` for offline play: `Ok(true)` once saved, `Ok(false)` if cancelled.
@@ -896,14 +1074,26 @@ impl Services {
     }
 
     /// Likes or un-likes `song` on the account (Swift `LikeStore.toggle`).
+    /// A song from the user's files is liked only here.
     pub async fn set_liked(self: Arc<Self>, song: SongItem, liked: bool) -> Result<(), String> {
         let mutations = &self.sync.mutations;
-        let result = if liked {
-            mutations.like_song(&song.video_id).await
+        if LocalSong::is_local(&song.video_id) {
+            let (db, id) = (self.db.clone(), song.video_id.clone());
+            blocking(move || db.set_liked(&id, liked))
+                .await
+                .ok_or("The library could not be changed.")?
+                .map_err(|error| error.to_string())?;
+        } else if liked {
+            mutations
+                .like_song(&song.video_id)
+                .await
+                .map_err(|error| error.to_string())?;
         } else {
-            mutations.unlike_song(&song.video_id).await
-        };
-        result.map_err(|error| error.to_string())?;
+            mutations
+                .unlike_song(&song.video_id)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         crate::integrations::love(&song, liked);
         Ok(())
     }
@@ -911,6 +1101,9 @@ impl Services {
     /// Song Details' extras: the duration when the row lacks it, the stream
     /// in use, the saved format and the view count.
     pub async fn song_details(self: Arc<Self>, video_id: String, duration: i64) -> SongDetails {
+        if LocalSong::is_local(&video_id) {
+            return SongDetails::default();
+        }
         let client = self.client.clone();
         let resolved = if duration > 0 {
             None
@@ -1055,7 +1248,7 @@ impl Services {
             .and_then(|html| music_link::shazam_track(&html))
             .ok_or(unreadable)?;
         let sections = self
-            .web_search(&format!("{} {}", track.title, track.artist))
+            .web_search(&format!("{} {}", track.title, track.artist), None)
             .await
             .map_err(|_| {
                 format!(
@@ -1088,11 +1281,21 @@ impl Services {
         sponsor_block::fetch_segments(&self.http, &video_id).await
     }
 
-    pub async fn playlists(self: Arc<Self>) -> Vec<PlaylistEntity> {
-        blocking(move || self.db.fetch_playlists(Some(100)))
-            .await
-            .and_then(Result::ok)
-            .unwrap_or_default()
+    /// Playlists to add songs to, with how many songs each has.
+    pub async fn playlists(self: Arc<Self>) -> Vec<(PlaylistEntity, i64)> {
+        blocking(move || -> rusqlite::Result<_> {
+            let counts = song_counts(&self.db)?;
+            let playlists = self.db.fetch_playlists(Some(100))?.into_iter();
+            let counted = playlists.map(|playlist| {
+                let saved = counts.get(&playlist.id).copied();
+                let count = saved.or(playlist.remote_song_count).unwrap_or(0);
+                (playlist, count)
+            });
+            Ok(counted.collect())
+        })
+        .await
+        .and_then(Result::ok)
+        .unwrap_or_default()
     }
 
     pub async fn add_to_playlist(
@@ -1100,6 +1303,9 @@ impl Services {
         playlist_id: String,
         video_id: String,
     ) -> Result<(), String> {
+        if LocalSong::is_local(&video_id) {
+            return Err(LocalSong::NOT_ON_YOUTUBE.to_owned());
+        }
         self.sync
             .mutations
             .add_to_playlist(&playlist_id, &video_id, None)
@@ -1107,28 +1313,89 @@ impl Services {
             .map_err(|error| error.to_string())
     }
 
-    /// Swift `AddSongToPlaylistSheet.createAndAdd`.
+    /// Swift `AddSongToPlaylistSheet.createAndAdd`. Once the playlist is made,
+    /// returns whether the songs were added.
     pub async fn create_playlist_with(
         self: Arc<Self>,
         title: String,
-        video_id: String,
-    ) -> Result<(), String> {
+        songs: Vec<String>,
+    ) -> Result<(String, Result<(), String>), String> {
+        // Checked before the playlist is made, so no empty one is left.
+        if songs.iter().any(|id| LocalSong::is_local(id)) {
+            return Err(LocalSong::NOT_ON_YOUTUBE.to_owned());
+        }
         let id = self
             .sync
             .mutations
             .create_playlist(&title, None)
             .await
             .map_err(|error| error.to_string())?;
-        self.add_to_playlist(id, video_id).await
+        for song in songs {
+            if let Err(error) = self.clone().add_to_playlist(id.clone(), song).await {
+                return Ok((id, Err(error)));
+            }
+        }
+        Ok((id, Ok(())))
     }
 
-    /// The ids of the saved songs.
-    pub async fn downloaded_ids(self: Arc<Self>) -> Vec<String> {
-        blocking(move || self.downloads.tracks())
+    /// What plays offline; `None` when it can't be read.
+    pub async fn saved(self: Arc<Self>) -> Option<Saved> {
+        blocking(move || {
+            let tracks = self.downloads.tracks()?;
+            let playlists = SavedPlaylist::read(&self.db)?;
+            rusqlite::Result::Ok(Saved {
+                songs: Arc::new(tracks.iter().map(crate::downloads::song).collect()),
+                playlists: playlists
+                    .into_iter()
+                    .map(|playlist| {
+                        let count = format!("{} saved", playlist.song_count);
+                        let item = YTItem::Playlist(PlaylistItem {
+                            id: playlist.id,
+                            title: playlist.name,
+                            author: None,
+                            thumbnail_url: playlist.cover_url,
+                            song_count: None,
+                        });
+                        (item, count)
+                    })
+                    .collect(),
+            })
+        })
+        .await?
+        .inspect_err(|error: &rusqlite::Error| {
+            log::error!("Could not read the downloads: {error}");
+        })
+        .ok()
+    }
+
+    /// Crate Dig's records: the covers saved with `songs`, then drawn ones.
+    pub async fn crate_records(self: Arc<Self>, songs: Arc<Vec<SongItem>>) -> Vec<Record> {
+        blocking(move || Record::deal(&songs, |url| self.downloads.covers.file_for(url)))
             .await
-            .and_then(Result::ok)
-            .map(|tracks| tracks.into_iter().map(|track| track.id).collect())
             .unwrap_or_default()
+    }
+
+    /// Saves the covers that downloads don't have yet.
+    pub async fn fill_covers(self: Arc<Self>) {
+        self.downloads.fill_covers().await;
+    }
+
+    /// Copies these music files into Downloads. Returns the names of the
+    /// files that couldn't be added.
+    pub async fn add_files(self: Arc<Self>, files: Vec<std::path::PathBuf>) -> Vec<String> {
+        let mut failed = Vec::new();
+        for file in files {
+            let this = self.clone();
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            let name = name.to_string_lossy().into_owned();
+            match blocking(move || this.downloads.add(&file)).await {
+                Some(Ok(())) => continue,
+                Some(Err(error)) => log::warn!("Could not add {name}: {error}"),
+                None => log::error!("Adding {name} stopped unexpectedly"),
+            }
+            failed.push(name);
+        }
+        failed
     }
 
     /// Which albums and playlists have their songs saved.
@@ -1189,6 +1456,34 @@ impl Services {
     }
 }
 
+/// The saved songs, in the Downloads page's order, and the library playlists
+/// with some of them, each with the subtitle its tile shows.
+#[derive(Debug, Clone, Default)]
+pub struct Saved {
+    pub songs: Arc<Vec<SongItem>>,
+    pub playlists: Vec<(YTItem, String)>,
+}
+
+/// Explore's sections, and which one is the new releases.
+pub type Explore = (Vec<ExploreSection>, Option<NewReleases>);
+
+/// Why a song didn't start.
+#[derive(Debug, Clone)]
+pub struct PlayError {
+    pub message: String,
+    /// The connection failed, so other songs that aren't saved would fail too.
+    pub is_network: bool,
+}
+
+impl PlayError {
+    pub fn song(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            is_network: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Artwork {
     pub image: image::Handle,
@@ -1198,13 +1493,10 @@ pub struct Artwork {
 
 impl Artwork {
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let cover = ::image::load_from_memory(bytes).ok()?.into_rgba8();
-        let (x, y, side, _) = colors::center_cropped_square(cover.width(), cover.height(), &cover);
-        let square = ::image::imageops::crop_imm(&cover, x, y, side, side).to_image();
-        let tiny =
-            ::image::imageops::resize(&square, 8, 8, ::image::imageops::FilterType::Triangle);
+        let square = square(bytes)?;
+        let side = square.width();
         Some(Self {
-            colors: colors::extract_dominant_colors(&tiny),
+            colors: colors_of(&square),
             image: image::Handle::from_rgba(side, side, square.into_raw()),
         })
     }
@@ -1230,8 +1522,6 @@ fn profile_key(id: &str) -> String {
 
 fn save_profile_session(id: &str, auth: &AuthState) {
     let json = serde_json::to_vec(auth).expect("AuthState always serializes");
-    // ponytail: Windows Credential Manager caps a secret at 2560 bytes, like
-    // the main session; split it if saving fails there.
     if let Err(error) = SecureStore::new(crate::APP_ID).save(&json, &profile_key(id)) {
         log::error!("Could not save the account's session: {error}");
     }
@@ -1265,6 +1555,68 @@ fn lyrics_song(song: &SongItem) -> LyricsSong {
     }
 }
 
+/// The middle of a picture, without its black bars.
+fn square(bytes: &[u8]) -> Option<::image::RgbaImage> {
+    let picture = ::image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = picture.dimensions();
+    let (x, y, side, _) = colors::center_cropped_square(width, height, &picture);
+    Some(::image::imageops::crop_imm(&picture, x, y, side, side).to_image())
+}
+
+/// Primary and secondary colours of a cover.
+fn colors_of(cover: &::image::RgbaImage) -> [Rgb; 2] {
+    let tiny = ::image::imageops::resize(cover, 8, 8, ::image::imageops::FilterType::Triangle);
+    colors::extract_dominant_colors(&tiny)
+}
+
+/// The colours of a cover that's on a list.
+pub async fn cover_colors(cover: image::Handle) -> Option<[Rgb; 2]> {
+    let found = blocking(move || Some(colors_of(&square_of(cover)?)));
+    found.await.flatten()
+}
+
+fn square_of(cover: image::Handle) -> Option<::image::RgbaImage> {
+    match cover {
+        image::Handle::Bytes(_, bytes) => square(&bytes),
+        image::Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } => ::image::RgbaImage::from_raw(width, height, pixels.into()),
+        image::Handle::Path(..) => None,
+    }
+}
+
+/// `cover` blurred, for behind its page.
+pub async fn wash_picture(cover: image::Handle) -> Option<Arc<Picture>> {
+    let found = blocking(move || {
+        use ::image::imageops;
+        let cover = square_of(cover)?;
+        let small = imageops::resize(
+            &cover,
+            Picture::SIDE,
+            Picture::SIDE,
+            imageops::FilterType::Triangle,
+        );
+        Some(Arc::new(Picture {
+            pixels: imageops::blur(&small, Picture::BLUR).into_raw(),
+            colors: colors_of(&cover)
+                .map(|[r, g, b]| iced::Color::from_rgb(r as f32, g as f32, b as f32)),
+        }))
+    });
+    found.await.flatten()
+}
+
+/// A list shows covers smaller than they come.
+fn small_cover(cover: ::image::RgbaImage, px: u32) -> image::Handle {
+    let cover = ::image::DynamicImage::from(cover)
+        .thumbnail(px, px)
+        .into_rgba8();
+    let (width, height) = cover.dimensions();
+    image::Handle::from_rgba(width, height, cover.into_raw())
+}
+
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(work).await.ok()
 }
@@ -1293,17 +1645,18 @@ fn webview(mode: &str, input: Option<&AuthState>) -> Option<AuthState> {
     serde_json::from_slice(&output.stdout).ok()
 }
 
-/// Swift `QuickPicksSize.count`: how many songs Quick Picks holds.
+/// How many songs Quick Picks holds: three full rows on a 2500 px wide page.
+/// Swift `QuickPicksSize.count`.
 pub const QUICK_PICKS_COUNT: usize = 18;
 
-/// What Home shows: the sections in order, the mood chips and the mixes.
+/// What Home shows: the sections in order and the mood chips.
 #[derive(Debug, Clone, Default)]
 pub struct HomeFeed {
     pub sections: Vec<HomeSection>,
+    pub mixes: Vec<trop::home::mixes::Mix>,
     pub chips: Vec<HomePageChip>,
     /// The open mood chip's title.
     pub chip: Option<String>,
-    pub mixes: Vec<Mix>,
     /// A YouTube page (fetched or saved) is in, not only the library's sections.
     pub has_page: bool,
     /// YouTube has another page of shelves.
@@ -1318,9 +1671,9 @@ impl HomeFeed {
         let page = home.home_page.as_ref();
         Self {
             sections: home.home_sections(),
+            mixes: home.mixes.clone(),
             chips: page.map(|p| p.chips.clone()).unwrap_or_default(),
             chip: home.selected_chip.as_ref().map(|c| c.title.clone()),
-            mixes: home.mixes.clone(),
             has_page: page.is_some(),
             has_more: page.is_some_and(|p| p.continuation.is_some()),
             chip_loading: false,
@@ -1333,16 +1686,45 @@ impl HomeFeed {
 #[derive(Debug, Default, Clone)]
 pub struct Library {
     pub liked_count: i64,
-    /// First covers of Liked Songs and My Top 100, in the order their pages open with.
+    /// First covers of Liked Songs, all different, and of My Top 100, in the
+    /// order their pages open with.
     pub liked_covers: Vec<String>,
     pub top_covers: Vec<String>,
     pub downloaded_count: i64,
     pub downloaded_covers: Vec<String>,
     /// Each item with the subtitle its tile shows.
     pub playlists: Vec<(YTItem, String)>,
+    /// The playlists that are yours to delete.
+    pub own_playlists: HashSet<String>,
     pub albums: Vec<(YTItem, String)>,
     pub artists: Vec<(YTItem, String)>,
     pub podcasts: Vec<(YTItem, String)>,
+}
+
+/// `items`, which are in the order of their names, in the one Library shows.
+fn sorted<T>(
+    mut items: Vec<T>,
+    sort: LibrarySort,
+    saved: impl Fn(&T) -> Option<SystemTime>,
+) -> Vec<T> {
+    match sort {
+        // Those saved together stay in the order of their names.
+        LibrarySort::Saved => items.sort_by_key(|item| std::cmp::Reverse(saved(item))),
+        LibrarySort::Name => {}
+    }
+    items
+}
+
+/// How many songs each playlist has here.
+fn song_counts(db: &DatabaseService) -> rusqlite::Result<HashMap<String, i64>> {
+    db.read(|conn| {
+        conn.prepare(
+            "SELECT playlist_id, COUNT(*) FROM playlist_song_map \
+             WHERE EXISTS (SELECT 1 FROM song WHERE id = song_id) GROUP BY playlist_id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+    })
 }
 
 impl Library {
@@ -1360,46 +1742,93 @@ impl Library {
             .collect()
     }
 
-    fn read(db: &DatabaseService) -> rusqlite::Result<Self> {
-        let hidden = |id: &str| PlaylistEntity::HIDDEN_IDS.contains(&id);
-        let strings = |sql: &str| {
-            db.read(|conn| {
-                conn.prepare(sql)?
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-        };
-        let counts: std::collections::HashMap<String, i64> = db.read(|conn| {
-            conn.prepare(
-                "SELECT playlist_id, COUNT(*) FROM playlist_song_map \
-                 WHERE EXISTS (SELECT 1 FROM song WHERE id = song_id) GROUP BY playlist_id",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect()
-        })?;
-        let playlists = db
-            .fetch_all_sql::<PlaylistEntity>(
-                "SELECT * FROM playlist WHERE bookmarked_at IS NOT NULL ORDER BY name",
-                [],
-            )?
-            .into_iter()
-            .filter(|playlist| !hidden(&playlist.id))
-            .map(|playlist| {
-                let subtitle = counts
-                    .get(&playlist.id)
-                    .map_or_else(String::new, |n| songs_label(*n));
-                let item = YTItem::Playlist(PlaylistItem {
-                    id: playlist.id,
-                    title: playlist.name,
-                    author: None,
-                    thumbnail_url: playlist.thumbnail_url,
-                    song_count: None,
-                });
-                (item, subtitle)
-            })
-            .collect();
-        let albums = db
-            .fetch_all_albums()?
+    fn read(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Self> {
+        let (playlists, own_playlists) = library_playlists(db, sort)?;
+        Ok(Self {
+            liked_count: db.fetch_all_liked_song_count()?,
+            liked_covers: strings(
+                db,
+                "SELECT thumbnail_url FROM song WHERE liked = 1 AND thumbnail_url <> '' \
+                 GROUP BY thumbnail_url ORDER BY MAX(create_date) DESC LIMIT 4",
+            )?,
+            top_covers: strings(
+                db,
+                "SELECT thumbnail_url FROM song WHERE total_play_time > 0 AND thumbnail_url <> '' \
+                 ORDER BY total_play_time DESC LIMIT 2",
+            )?,
+            downloaded_count: db.read(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM downloaded_track", [], |row| {
+                    row.get(0)
+                })
+            })?,
+            downloaded_covers: strings(
+                db,
+                "SELECT thumbnail_url FROM downloaded_track WHERE thumbnail_url <> '' \
+                 ORDER BY downloaded_at DESC LIMIT 2",
+            )?,
+            playlists,
+            own_playlists,
+            albums: library_albums(db, sort)?,
+            artists: library_artists(db, sort)?,
+            podcasts: library_podcasts(db, sort)?,
+        })
+    }
+}
+
+/// The first column of every row `sql` returns.
+fn strings(db: &DatabaseService, sql: &str) -> rusqlite::Result<Vec<String>> {
+    db.read(|conn| {
+        conn.prepare(sql)?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+}
+
+fn hidden(id: &str) -> bool {
+    PlaylistEntity::HIDDEN_IDS.contains(&id)
+}
+
+/// Library items, each with the subtitle its tile shows.
+type Tiles = Vec<(YTItem, String)>;
+
+/// The saved playlists with their song counts, and which of them are yours.
+fn library_playlists(
+    db: &DatabaseService,
+    sort: LibrarySort,
+) -> rusqlite::Result<(Tiles, HashSet<String>)> {
+    let counts = song_counts(db)?;
+    let mut own_playlists = HashSet::new();
+    let playlists = db.fetch_all_sql::<PlaylistEntity>(
+        "SELECT * FROM playlist WHERE bookmarked_at IS NOT NULL ORDER BY name",
+        [],
+    )?;
+    let playlists = sorted(playlists, sort, |playlist| playlist.bookmarked_at)
+        .into_iter()
+        .filter(|playlist| !hidden(&playlist.id))
+        .map(|playlist| {
+            let subtitle = counts
+                .get(&playlist.id)
+                .map_or_else(String::new, |n| songs_label(*n));
+            if playlist.is_editable {
+                own_playlists.insert(playlist.id.clone());
+            }
+            let item = YTItem::Playlist(PlaylistItem {
+                id: playlist.id,
+                title: playlist.name,
+                author: None,
+                thumbnail_url: playlist.thumbnail_url,
+                song_count: None,
+            });
+            (item, subtitle)
+        })
+        .collect();
+    Ok((playlists, own_playlists))
+}
+
+/// The saved albums with their song counts.
+fn library_albums(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Tiles> {
+    Ok(
+        sorted(db.fetch_all_albums()?, sort, |album| album.bookmarked_at)
             .into_iter()
             .map(|album| {
                 let subtitle = songs_label(album.song_count);
@@ -1414,30 +1843,39 @@ impl Library {
                 });
                 (item, subtitle)
             })
-            .collect();
-        let artists = db
-            .fetch_all_sql::<trop::database::entities::artist_entity::ArtistEntity>(
-                "SELECT * FROM artist WHERE bookmarked_at IS NOT NULL ORDER BY name",
-                [],
-            )?
-            .into_iter()
-            .map(|artist| {
-                let subtitle = if artist.is_podcast_channel {
-                    "Podcast Channel"
-                } else {
-                    "Artist"
-                };
-                let item = YTItem::Artist(ArtistItem {
-                    browse_id: artist.id,
-                    name: artist.name,
-                    thumbnail_url: artist.thumbnail_url,
-                    is_subscribed: true,
-                });
-                (item, subtitle.to_owned())
-            })
-            .collect();
-        let podcasts = db
-            .fetch_all_podcasts()?
+            .collect(),
+    )
+}
+
+/// The followed artists and podcast channels.
+fn library_artists(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Tiles> {
+    let artists = db.fetch_all_sql::<trop::database::entities::artist_entity::ArtistEntity>(
+        "SELECT * FROM artist WHERE bookmarked_at IS NOT NULL ORDER BY name",
+        [],
+    )?;
+    Ok(sorted(artists, sort, |artist| artist.bookmarked_at)
+        .into_iter()
+        .map(|artist| {
+            let subtitle = if artist.is_podcast_channel {
+                "Podcast Channel"
+            } else {
+                "Artist"
+            };
+            let item = YTItem::Artist(ArtistItem {
+                browse_id: artist.id,
+                name: artist.name,
+                thumbnail_url: artist.thumbnail_url,
+                is_subscribed: true,
+            });
+            (item, subtitle.to_owned())
+        })
+        .collect())
+}
+
+/// The subscribed podcasts.
+fn library_podcasts(db: &DatabaseService, sort: LibrarySort) -> rusqlite::Result<Tiles> {
+    Ok(
+        sorted(db.fetch_all_podcasts()?, sort, |show| show.subscribed_at)
             .into_iter()
             .filter(|podcast| !hidden(&podcast.id))
             .map(|podcast| {
@@ -1450,35 +1888,11 @@ impl Library {
                 // The library stores no author.
                 (item, "Podcast".to_owned())
             })
-            .collect();
-        Ok(Self {
-            liked_count: db.fetch_all_liked_song_count()?,
-            liked_covers: strings(
-                "SELECT thumbnail_url FROM song WHERE liked = 1 AND thumbnail_url <> '' \
-                 ORDER BY create_date DESC LIMIT 2",
-            )?,
-            top_covers: strings(
-                "SELECT thumbnail_url FROM song WHERE total_play_time > 0 AND thumbnail_url <> '' \
-                 ORDER BY total_play_time DESC LIMIT 2",
-            )?,
-            downloaded_count: db.read(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM downloaded_track", [], |row| {
-                    row.get(0)
-                })
-            })?,
-            downloaded_covers: strings(
-                "SELECT thumbnail_url FROM downloaded_track WHERE thumbnail_url <> '' \
-                 ORDER BY downloaded_at DESC LIMIT 2",
-            )?,
-            playlists,
-            albums,
-            artists,
-            podcasts,
-        })
-    }
+            .collect(),
+    )
 }
 
-fn songs_label(count: i64) -> String {
+pub fn songs_label(count: i64) -> String {
     match count {
         0 => String::new(),
         1 => "1 song".to_owned(),
@@ -1486,31 +1900,12 @@ fn songs_label(count: i64) -> String {
     }
 }
 
-/// A library song as a queue entry. The database keeps names, not ids.
-pub(crate) fn song_item(song: &SongEntity) -> SongItem {
-    SongItem {
-        video_id: song.id.clone(),
-        title: song.title.clone(),
-        artists: song
-            .artist_name
-            .iter()
-            .map(|name| YTArtist {
-                name: name.clone(),
-                id: None,
-            })
-            .collect(),
-        album: song.album_name.clone(),
-        duration: song.duration,
-        thumbnail_url: song.thumbnail_url.clone(),
-        ..SongItem::default()
-    }
-}
-
 #[cfg(test)]
 impl Services {
     /// No libmpv and an in-memory database; nothing reaches the network until a task runs.
     pub fn for_test() -> Arc<Self> {
-        let dir = std::env::temp_dir().join("woofmusic-test");
+        let dir = std::env::temp_dir().join(format!("woofmusic-test-{}", std::process::id()));
+        swiftytube::auth::profile_storage::use_test_dir(dir.join("data"));
         let client = Arc::new(InnerTubeClient::new(
             SwiftyTubeConfig::music(),
             AuthState::guest(),
@@ -1526,12 +1921,34 @@ impl Services {
             comments: Arc::new(CommentsService::new(client.clone())),
             home: tokio::sync::Mutex::new(HomeViewModel::new(client.clone())),
             home_loads: Default::default(),
+            renewed: Default::default(),
             client,
             player: None,
             db,
             providers: StreamResolveProviders::none(),
-            http: reqwest::Client::new(),
+            http: Session::client(),
+            covers: CoverCache(None),
             settings: Default::default(),
+            song_order: Default::default(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn library_puts_the_last_saved_first() {
+        let at = |seconds| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+        let items = vec![("a", at(1)), ("b", at(2)), ("c", at(2)), ("d", None)];
+        let names = |sort| {
+            sorted(items.clone(), sort, |item| item.1)
+                .into_iter()
+                .map(|item| item.0)
+        };
+        assert_eq!(names(LibrarySort::Saved).collect::<String>(), "bcad");
+        assert_eq!(names(LibrarySort::Name).collect::<String>(), "abcd");
     }
 }

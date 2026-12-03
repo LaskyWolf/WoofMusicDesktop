@@ -93,6 +93,9 @@ impl LyricSearchResult {
     }
 }
 
+/// A provider's position in the order, its name and what it answered.
+type ProviderAnswer = (usize, &'static str, Result<Vec<LyricLine>, LyricsError>);
+
 struct ProviderHit {
     order: usize,
     lines: Vec<LyricLine>,
@@ -202,18 +205,14 @@ impl LyricsManager {
         Some((best.lines, best.provider_name))
     }
 
-    /// Asks the enabled providers concurrently and returns the highest-priority
-    /// hit; with `word_timed_only`, results without word timing do not count.
-    /// Fails with a network error when no provider answered at all.
-    async fn race(
+    /// Starts every candidate's fetch, each cut off after `PROVIDER_TIMEOUT`.
+    fn spawn_fetches(
         &self,
+        candidates: &[(usize, Arc<dyn LyricsProvider>)],
         query: &LyricsQuery,
-        excluding: Option<&str>,
-        word_timed_only: bool,
-    ) -> Result<Option<ProviderHit>, LyricsError> {
-        let candidates = self.candidates(excluding);
+    ) -> JoinSet<ProviderAnswer> {
         let mut set = JoinSet::new();
-        for (index, provider) in &candidates {
+        for (index, provider) in candidates {
             let (index, provider) = (*index, provider.clone());
             let (query, session) = (query.clone(), self.session.clone());
             set.spawn(async move {
@@ -224,6 +223,43 @@ impl LyricsManager {
                 (index, provider.name(), result)
             });
         }
+        set
+    }
+
+    /// Provider `index`'s answer as a hit, when it has lines that count.
+    fn hit(
+        index: usize,
+        name: &str,
+        fetched: Vec<LyricLine>,
+        word_timed_only: bool,
+    ) -> Option<ProviderHit> {
+        let lines = LyricsParsing::dropping_placeholder(LyricsParsing::dropping_credits(fetched));
+        let counts =
+            !lines.is_empty() && (!word_timed_only || lines.iter().any(|l| l.words.is_some()));
+        counts.then(|| ProviderHit {
+            order: index,
+            lines,
+            provider_name: name.to_string(),
+        })
+    }
+
+    /// Whether no pending provider can beat `winner`: a pending provider's
+    /// best possible rank is its order.
+    fn is_decided(winner: Option<&ProviderHit>, pending: &[usize]) -> bool {
+        winner.is_some_and(|found| !pending.iter().any(|&i| i < found.rank()))
+    }
+
+    /// Asks the enabled providers concurrently and returns the highest-priority
+    /// hit; with `word_timed_only`, results without word timing do not count.
+    /// Fails with a network error when no provider answered at all.
+    async fn race(
+        &self,
+        query: &LyricsQuery,
+        excluding: Option<&str>,
+        word_timed_only: bool,
+    ) -> Result<Option<ProviderHit>, LyricsError> {
+        let candidates = self.candidates(excluding);
+        let mut set = self.spawn_fetches(&candidates, query);
 
         // Returns as soon as no higher-priority provider is still pending,
         // instead of waiting for every provider (each up to 10 s).
@@ -239,17 +275,8 @@ impl LyricsManager {
             match result {
                 Ok(fetched) => {
                     any_answered = true;
-                    let lines = LyricsParsing::dropping_placeholder(
-                        LyricsParsing::dropping_credits(fetched),
-                    );
-                    let counts = !lines.is_empty()
-                        && (!word_timed_only || lines.iter().any(|l| l.words.is_some()));
-                    let hit = ProviderHit {
-                        order: index,
-                        lines,
-                        provider_name: name.to_string(),
-                    };
-                    if counts && hit.rank() < winner.as_ref().map_or(usize::MAX, ProviderHit::rank)
+                    if let Some(hit) = Self::hit(index, name, fetched, word_timed_only)
+                        && hit.rank() < winner.as_ref().map_or(usize::MAX, ProviderHit::rank)
                     {
                         winner = Some(hit);
                     }
@@ -258,10 +285,7 @@ impl LyricsManager {
                 Err(error) if error.is_answer() => any_answered = true,
                 Err(error) => last_error = Some(error),
             }
-            // A pending provider's best possible rank is its order.
-            if let Some(found) = &winner
-                && !pending.iter().any(|&i| i < found.rank())
-            {
+            if Self::is_decided(winner.as_ref(), &pending) {
                 break;
             }
         }

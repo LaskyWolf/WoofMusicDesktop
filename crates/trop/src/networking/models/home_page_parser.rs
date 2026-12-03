@@ -226,11 +226,6 @@ impl HomePageParser {
             ));
         }
 
-        // Video shelf: videos aren't supported.
-        if header_browse_id == Some("FEmusic_new_releases_videos") {
-            return None;
-        }
-
         let items = Self::parse_items(&raw_items);
         if items.is_empty() {
             if let Some(first) = raw_items.first() {
@@ -242,16 +237,22 @@ impl HomePageParser {
             return None;
         }
 
-        // Chart shelves have machine-readable header browseIds;
-        // anything song-only renders as rows, mixed content as cards.
+        let kind = Self::explore_kind(header_browse_id, &items);
+        Some(ExploreSection::new(title, kind, items, Vec::new()))
+    }
+
+    /// Chart shelves have machine-readable header browseIds;
+    /// anything song-only renders as rows, music videos and mixed content as cards.
+    fn explore_kind(header_browse_id: Option<&str>, items: &[YTItem]) -> ExploreSectionKind {
         let is_chart =
             header_browse_id.is_some_and(|id| id.starts_with("VLPL") || id.starts_with("VLOLA"));
-        let kind = if is_chart || items.iter().all(|i| matches!(i, YTItem::Song(_))) {
+        let only_songs =
+            !YTItem::are_all_videos(items) && items.iter().all(|i| matches!(i, YTItem::Song(_)));
+        if is_chart || only_songs {
             ExploreSectionKind::Rows
         } else {
             ExploreSectionKind::Cards
-        };
-        Some(ExploreSection::new(title, kind, items, Vec::new()))
+        }
     }
 
     /// Header identity per ytmusic-rs: the title runs' navigation endpoint,

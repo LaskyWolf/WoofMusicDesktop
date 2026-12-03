@@ -123,32 +123,8 @@ pub fn analyze(samples: &[f32], sample_rate: usize) -> Option<TrackAnalysis> {
         return None;
     }
     let frame_seconds = HOP as f64 / sample_rate as f64;
-
-    // Loudness per frame (RMS), for the whole signal and for the bass only.
-    // A one-pole low-pass at ~150 Hz keeps the kick drum, which usually marks
-    // beat 1 of the bar. The 200 Hz–4 kHz band (voice) is the difference of
-    // two more one-poles, for the vocal estimate.
-    let pole = |hz: f64| (2.0 * std::f64::consts::PI * hz / sample_rate as f64) as f32;
-    let (low_pass, voice_low, voice_high) = (pole(150.0), pole(200.0), pole(4000.0));
-    let (mut low, mut under, mut upto) = (0f32, 0f32, 0f32);
-    let mut rms = vec![0f32; frame_count];
-    let mut low_rms = vec![0f32; frame_count];
-    let mut voice_rms = vec![0f32; frame_count];
-    for frame in 0..frame_count {
-        let (mut sum, mut low_sum, mut voice_sum) = (0f32, 0f32, 0f32);
-        for &x in &samples[frame * HOP..(frame + 1) * HOP] {
-            sum += x * x;
-            low += low_pass * (x - low);
-            low_sum += low * low;
-            under += voice_low * (x - under);
-            upto += voice_high * (x - upto);
-            let voice = upto - under;
-            voice_sum += voice * voice;
-        }
-        rms[frame] = rms_of(sum, HOP);
-        low_rms[frame] = rms_of(low_sum, HOP);
-        voice_rms[frame] = rms_of(voice_sum, HOP);
-    }
+    let levels = frame_levels(samples, sample_rate, frame_count);
+    let rms = &levels.full;
 
     // "Quiet" = 26 dB below the loudest frame.
     let threshold = rms.iter().copied().fold(0f32, f32::max) * 0.05;
@@ -158,7 +134,7 @@ pub fn analyze(samples: &[f32], sample_rate: usize) -> Option<TrackAnalysis> {
     let first = rms.iter().position(|&r| r > threshold)?;
     let last = rms.iter().rposition(|&r| r > threshold)?;
 
-    let onset = onsets(&rms);
+    let onset = onsets(rms);
     let mut result = TrackAnalysis {
         sound_start: first as f64 * frame_seconds,
         sound_end: (last + 1) as f64 * frame_seconds,
@@ -166,7 +142,7 @@ pub fn analyze(samples: &[f32], sample_rate: usize) -> Option<TrackAnalysis> {
     };
     // The kick (the low band) marks the beat more cleanly in some songs, the
     // full mix in others: keep the tempo whose peak stands out more.
-    let low_onset = onsets(&low_rms);
+    let low_onset = onsets(&levels.low);
     let Some(grid) = [
         beat_grid(&onset, frame_seconds),
         beat_grid(&low_onset, frame_seconds),
@@ -180,31 +156,12 @@ pub fn analyze(samples: &[f32], sample_rate: usize) -> Option<TrackAnalysis> {
     result.bpm = Some(60.0 / (period * frame_seconds));
     result.first_beat = phase * frame_seconds;
 
-    // Downbeat: the beat of the bar where the bass hits hardest.
-    let mut accents = [0f32; BEATS_PER_BAR];
-    let mut position = phase;
-    let mut beat = 0;
-    while (position as usize) < low_onset.len() {
-        accents[beat % BEATS_PER_BAR] += low_onset[position as usize];
-        position += period;
-        beat += 1;
-    }
-    let strongest = first_max_index(&accents).unwrap_or(0);
-    result.downbeat = (phase + strongest as f64 * period) * frame_seconds;
+    let strongest = strongest_beat(&low_onset, period, phase);
+    let downbeat = phase + strongest as f64 * period;
+    result.downbeat = downbeat * frame_seconds;
 
-    // Per bar: loudness and vocal presence, on the bar grid.
-    let bar_frames = period * BEATS_PER_BAR as f64;
-    let mut bar_start = phase + strongest as f64 * period;
-    let mut energy = Vec::new();
-    while (bar_start + bar_frames) as usize <= frame_count {
-        let frames = bar_start as usize..(bar_start + bar_frames) as usize;
-        let mean = rms[frames.clone()].iter().map(|r| r * r).sum::<f32>() / frames.len() as f32;
-        energy.push(mean.sqrt());
-        result
-            .bar_vocal
-            .push(vocal_presence(&voice_rms[frames.clone()], &rms[frames]));
-        bar_start += bar_frames;
-    }
+    let (energy, bar_vocal) = bar_levels(&levels, period, downbeat);
+    result.bar_vocal = bar_vocal;
     let loudest = energy.iter().copied().fold(0f32, f32::max);
     result.bar_energy = if loudest > 0.0 {
         energy.iter().map(|e| e / loudest).collect()
@@ -213,6 +170,77 @@ pub fn analyze(samples: &[f32], sample_rate: usize) -> Option<TrackAnalysis> {
     };
     result.key = key(&chroma(samples, sample_rate));
     Some(result)
+}
+
+/// Loudness (RMS) per frame of the whole signal, its bass and its voice band.
+struct FrameLevels {
+    full: Vec<f32>,
+    low: Vec<f32>,
+    voice: Vec<f32>,
+}
+
+/// Loudness per frame (RMS), for the whole signal and for the bass only.
+/// A one-pole low-pass at ~150 Hz keeps the kick drum, which usually marks
+/// beat 1 of the bar. The 200 Hz–4 kHz band (voice) is the difference of
+/// two more one-poles, for the vocal estimate.
+fn frame_levels(samples: &[f32], sample_rate: usize, frame_count: usize) -> FrameLevels {
+    // The exact one-pole coefficient: between 0 and 1 at any frequency. The
+    // short form 2π·f/rate passes 2 above ~3.5 kHz here, and the filter then
+    // grows without end.
+    let pole =
+        |hz: f64| (1.0 - (-2.0 * std::f64::consts::PI * hz / sample_rate as f64).exp()) as f32;
+    let (low_pass, voice_low, voice_high) = (pole(150.0), pole(200.0), pole(4000.0));
+    let (mut low, mut under, mut upto) = (0f32, 0f32, 0f32);
+    let mut levels = FrameLevels {
+        full: vec![0f32; frame_count],
+        low: vec![0f32; frame_count],
+        voice: vec![0f32; frame_count],
+    };
+    for frame in 0..frame_count {
+        let (mut sum, mut low_sum, mut voice_sum) = (0f32, 0f32, 0f32);
+        for &x in &samples[frame * HOP..(frame + 1) * HOP] {
+            sum += x * x;
+            low += low_pass * (x - low);
+            low_sum += low * low;
+            under += voice_low * (x - under);
+            upto += voice_high * (x - upto);
+            let voice = upto - under;
+            voice_sum += voice * voice;
+        }
+        levels.full[frame] = rms_of(sum, HOP);
+        levels.low[frame] = rms_of(low_sum, HOP);
+        levels.voice[frame] = rms_of(voice_sum, HOP);
+    }
+    levels
+}
+
+/// Downbeat: the beat of the bar where the bass hits hardest.
+fn strongest_beat(low_onset: &[f32], period: f64, phase: f64) -> usize {
+    let mut accents = [0f32; BEATS_PER_BAR];
+    let mut position = phase;
+    let mut beat = 0;
+    while (position as usize) < low_onset.len() {
+        accents[beat % BEATS_PER_BAR] += low_onset[position as usize];
+        position += period;
+        beat += 1;
+    }
+    first_max_index(&accents).unwrap_or(0)
+}
+
+/// Per bar from the downbeat on: loudness (not yet scaled) and vocal presence.
+fn bar_levels(levels: &FrameLevels, period: f64, downbeat: f64) -> (Vec<f32>, Vec<f32>) {
+    let (rms, frame_count) = (&levels.full, levels.full.len());
+    let bar_frames = period * BEATS_PER_BAR as f64;
+    let mut bar_start = downbeat;
+    let (mut energy, mut vocal) = (Vec::new(), Vec::new());
+    while (bar_start + bar_frames) as usize <= frame_count {
+        let frames = bar_start as usize..(bar_start + bar_frames) as usize;
+        let mean = rms[frames.clone()].iter().map(|r| r * r).sum::<f32>() / frames.len() as f32;
+        energy.push(mean.sqrt());
+        vocal.push(vocal_presence(&levels.voice[frames.clone()], &rms[frames]));
+        bar_start += bar_frames;
+    }
+    (energy, vocal)
 }
 
 fn mean4(energy: &[f32], range: Range<usize>) -> f32 {
@@ -228,21 +256,14 @@ pub fn phrase_boundaries(energy: &[f32]) -> Vec<usize> {
     }
     let mut boundaries: Vec<usize> = Vec::new();
     for bar in SPAN..=(energy.len() - SPAN) {
-        let before = mean4(energy, bar - SPAN..bar);
-        let after = mean4(energy, bar..bar + SPAN);
-        if before <= 0.0 || after <= 0.0 {
+        let Some(change) = step_change(energy, bar) else {
             continue;
-        }
-        let change = after / before;
-        if !(change > 1.4 || change < 0.7) {
-            continue;
-        }
+        };
         // One boundary per change: keep the bar with the sharpest step.
         if let Some(&last) = boundaries.last()
             && bar - last < SPAN
         {
-            let last_change = mean4(energy, last..last + SPAN) / mean4(energy, last - SPAN..last);
-            if change.ln().abs() <= last_change.ln().abs() {
+            if is_weaker_step(energy, change, last) {
                 continue;
             }
             boundaries.pop();
@@ -250,6 +271,27 @@ pub fn phrase_boundaries(energy: &[f32]) -> Vec<usize> {
         boundaries.push(bar);
     }
     boundaries
+}
+
+/// The loudness ratio of the 4 bars from `bar` to the 4 before, when both
+/// sound and it is a clear step up (over 1.4) or down (under 0.7).
+fn step_change(energy: &[f32], bar: usize) -> Option<f32> {
+    let before = mean4(energy, bar - 4..bar);
+    let after = mean4(energy, bar..bar + 4);
+    if before <= 0.0 || after <= 0.0 {
+        return None;
+    }
+    let change = after / before;
+    if !(change > 1.4 || change < 0.7) {
+        return None;
+    }
+    Some(change)
+}
+
+/// Whether `change` is no sharper a step than the one at boundary `last`.
+fn is_weaker_step(energy: &[f32], change: f32, last: usize) -> bool {
+    let last_change = mean4(energy, last..last + 4) / mean4(energy, last - 4..last);
+    change.ln().abs() <= last_change.ln().abs()
 }
 
 /// The bar where the song's energy falls and stays low: the start of its
@@ -404,7 +446,15 @@ fn beat_grid(onset: &[f32], frame_seconds: f64) -> Option<(f64, f64, f32)> {
     }
     let prominence = scores[peak] / mean;
 
-    // Refine the lag between frames with a parabola through the peak.
+    let lag = refined_lag(&scores, peak, min_lag);
+    let bpm = dj_tempo(60.0 / (lag * frame_seconds));
+    let (period, phase) = best_grid(onset, 60.0 / bpm / frame_seconds);
+    Some((period, phase, prominence))
+}
+
+/// The lag of the score peak, refined between frames with a parabola
+/// through the peak and its neighbours.
+fn refined_lag(scores: &[f32], peak: usize, min_lag: usize) -> f64 {
     let mut lag = (peak + min_lag) as f64;
     if peak > 0 && peak < scores.len() - 1 {
         let (a, b, c) = (
@@ -417,35 +467,135 @@ fn beat_grid(onset: &[f32], frame_seconds: f64) -> Option<(f64, f64, f32)> {
             lag += 0.5 * (a - c) / denom;
         }
     }
-    let mut bpm = 60.0 / (lag * frame_seconds);
-    // Fold into the range DJs count in, so 70 and 140 compare as equal.
+    lag
+}
+
+/// The tempo folded into the range DJs count in, so 70 and 140 compare as equal.
+fn dj_tempo(mut bpm: f64) -> f64 {
     while bpm < 85.0 {
         bpm *= 2.0;
     }
     while bpm > 170.0 {
         bpm /= 2.0;
     }
+    bpm
+}
 
-    // Beat grid: the period and offset whose beats land on the most onsets.
-    // Fine-tuning the period too matters: a tempo off by 0.5 BPM drifts 70 ms
-    // over 40 beats.
-    let base_period = 60.0 / bpm / frame_seconds;
+/// Beat grid: the period and offset whose beats land on the most onsets.
+/// Fine-tuning the period too matters: a tempo off by 0.5 BPM drifts 70 ms
+/// over 40 beats.
+fn best_grid(onset: &[f32], base_period: f64) -> (f64, f64) {
     let (mut best_score, mut best_period, mut best_phase) = (-1f32, base_period, 0.0);
     for step in -20..=20 {
         let period = base_period * (1.0 + step as f64 * 0.001);
         let mut phase = 0.0;
         while phase < period {
-            let mut sum = 0f32;
-            let mut position = phase;
-            while (position as usize) < onset.len() {
-                sum += onset[position as usize];
-                position += period;
-            }
+            let sum = grid_hits(onset, period, phase);
             if sum > best_score {
                 (best_score, best_period, best_phase) = (sum, period, phase);
             }
             phase += 0.5;
         }
     }
-    Some((best_period, best_phase, prominence))
+    (best_period, best_phase)
+}
+
+/// The onset strength summed over the beats of one grid.
+fn grid_hits(onset: &[f32], period: f64, phase: f64) -> f32 {
+    let mut sum = 0f32;
+    let mut position = phase;
+    while (position as usize) < onset.len() {
+        sum += onset[position as usize];
+        position += period;
+    }
+    sum
+}
+
+/// How many seconds into `video` the song in `song` starts: a music video's
+/// intro makes it positive. Both are mono at `sample_rate`. Their loudness,
+/// 50 ms at a time, is slid over each other and the closest fit wins.
+/// `None` when nothing fits well: another mix, or too little audio.
+pub fn version_offset(song: &[f32], video: &[f32], sample_rate: usize) -> Option<f64> {
+    const STEP: f64 = 0.05;
+    /// How much of the song is compared, and how far either way it may sit.
+    const COMPARED: f64 = 40.0;
+    const EARLIER: f64 = 10.0;
+    const LATER: f64 = 75.0;
+    /// The fit needed to trust it (1 is identical).
+    const FIT: f64 = 0.6;
+    let hop = (sample_rate as f64 * STEP) as usize;
+    let loudness = |samples: &[f32]| -> Vec<f64> {
+        samples
+            .chunks_exact(hop)
+            .map(|chunk| {
+                let sum: f32 = chunk.iter().map(|s| s * s).sum();
+                (f64::from(rms_of(sum, chunk.len())) + 1e-4).ln()
+            })
+            .collect()
+    };
+    let (song, video) = (loudness(song), loudness(video));
+    let length = ((COMPARED / STEP) as usize).min(song.len());
+    if length < (10.0 / STEP) as usize {
+        return None;
+    }
+    let part = &song[..length];
+    let fit = |lag: isize| -> Option<f64> {
+        // `lag` frames: song frame i lines up with video frame i + lag.
+        let pairs: Vec<(f64, f64)> = (0..length)
+            .filter_map(|i| {
+                let j = i as isize + lag;
+                (j >= 0).then(|| video.get(j as usize).map(|v| (part[i], *v)))?
+            })
+            .collect();
+        if pairs.len() < length * 3 / 4 {
+            return None;
+        }
+        let n = pairs.len() as f64;
+        let (ma, mb) = pairs
+            .iter()
+            .fold((0.0, 0.0), |(a, b), (x, y)| (a + x / n, b + y / n));
+        let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+        for (x, y) in &pairs {
+            ab += (x - ma) * (y - mb);
+            aa += (x - ma) * (x - ma);
+            bb += (y - mb) * (y - mb);
+        }
+        (aa > 0.0 && bb > 0.0).then(|| ab / (aa * bb).sqrt())
+    };
+    let lags = -((EARLIER / STEP) as isize)..=(LATER / STEP) as isize;
+    // ponytail: every lag checked, ~2.7k × 800 steps; an FFT if this shows up in a profile.
+    let (lag, best) = lags
+        .filter_map(|lag| fit(lag).map(|f| (lag, f)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (best >= FIT).then_some(lag as f64 * STEP)
+}
+
+#[cfg(test)]
+mod version_offset_tests {
+    use super::*;
+
+    /// Bursts of noise of varied loudness, like a song's sections.
+    fn song(seconds: usize) -> Vec<f32> {
+        let mut seed = 7u32;
+        (0..seconds * SAMPLE_RATE)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                let beat = ((i / (SAMPLE_RATE / 3)) * 2_654_435_761 % 97) as f32 / 97.0;
+                noise * (0.1 + beat)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finds_a_videos_intro() {
+        let song = song(60);
+        let intro = vec![0.001f32; SAMPLE_RATE * 7 + SAMPLE_RATE / 2];
+        let video: Vec<f32> = intro.iter().chain(&song).copied().collect();
+        let offset = version_offset(&song, &video, SAMPLE_RATE).unwrap();
+        assert!((offset - 7.5).abs() < 0.06, "{offset}");
+        assert_eq!(version_offset(&song, &song, SAMPLE_RATE), Some(0.0));
+        let other: Vec<f32> = song.iter().rev().copied().collect();
+        assert_eq!(version_offset(&song, &other, SAMPLE_RATE), None);
+    }
 }

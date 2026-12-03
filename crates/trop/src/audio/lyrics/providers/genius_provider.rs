@@ -129,6 +129,8 @@ impl GeniusProvider {
     // HTML extraction.
 
     /// The inner HTML of each `data-lyrics-container="true"` element, matching nested `<div>`s.
+    /// Without the page's header in the first one (contributors, title and
+    /// description), which can't be selected. Swift keeps it.
     fn extract_lyrics_containers(html: &str) -> Vec<String> {
         const MARKER: &str = "data-lyrics-container=\"true\"";
         let mut results = Vec::new();
@@ -139,27 +141,9 @@ impl GeniusProvider {
             let Some(tag_close) = html[after_marker..].find('>') else {
                 break;
             };
-            let inner_start = after_marker + tag_close + 1;
-            let mut pos = inner_start;
-            let mut depth = 1;
-            while pos < html.len() && depth > 0 {
-                let rest = &html[pos..];
-                if rest.starts_with("<div") {
-                    depth += 1;
-                    let Some(gt) = rest.find('>') else { break };
-                    pos += gt + 1;
-                } else if rest.starts_with("</div>") {
-                    depth -= 1;
-                    // Swift's slice also keeps "</div" of the closing tag.
-                    if depth == 0 {
-                        results.push(html[inner_start..pos].to_string());
-                    }
-                    pos += "</div>".len();
-                } else {
-                    pos += rest.chars().next().map_or(1, char::len_utf8);
-                }
-            }
-            scan = pos;
+            let (text, end) = ContainerReader::read(html, after_marker + tag_close + 1);
+            results.extend(text);
+            scan = end;
         }
         results
     }
@@ -168,6 +152,73 @@ impl GeniusProvider {
     fn html_to_text(html: &str) -> String {
         let s = BR.replace_all(html, "\n").replace("</p>", "\n");
         TAG.replace_all(&s, "").decoding_html_entities()
+    }
+}
+
+/// Reads one lyrics container, matching nested `<div>`s, without the header.
+struct ContainerReader<'a> {
+    html: &'a str,
+    depth: usize,
+    text: String,
+    /// Where the text to keep starts, and how deep the header is.
+    start: usize,
+    header: Option<usize>,
+}
+
+impl<'a> ContainerReader<'a> {
+    const HEADER: &'static str = "data-exclude-from-selection=\"true\"";
+
+    /// The container's text from `inner_start` (`None` when it never closes),
+    /// and where reading stopped.
+    fn read(html: &'a str, inner_start: usize) -> (Option<String>, usize) {
+        let mut reader = Self {
+            html,
+            depth: 1,
+            text: String::new(),
+            start: inner_start,
+            header: None,
+        };
+        let mut pos = inner_start;
+        while pos < html.len() && reader.depth > 0 {
+            let rest = &html[pos..];
+            pos = if rest.starts_with("<div") {
+                let Some(next) = reader.open_div(pos) else {
+                    break;
+                };
+                next
+            } else if rest.starts_with("</div>") {
+                reader.close_div(pos)
+            } else {
+                pos + rest.chars().next().map_or(1, char::len_utf8)
+            };
+        }
+        ((reader.depth == 0).then_some(reader.text), pos)
+    }
+
+    /// The `<div` at `pos`; returns where its tag ends.
+    fn open_div(&mut self, pos: usize) -> Option<usize> {
+        self.depth += 1;
+        let rest = &self.html[pos..];
+        let gt = rest.find('>')?;
+        if self.header.is_none() && rest[..gt].contains(Self::HEADER) {
+            self.header = Some(self.depth);
+            self.text.push_str(&self.html[self.start..pos]);
+        }
+        Some(pos + gt + 1)
+    }
+
+    /// The `</div>` at `pos`; returns where it ends.
+    fn close_div(&mut self, pos: usize) -> usize {
+        if self.header == Some(self.depth) {
+            self.header = None;
+            self.start = pos + "</div>".len();
+        }
+        self.depth -= 1;
+        // Swift's slice also keeps "</div" of the closing tag.
+        if self.depth == 0 {
+            self.text.push_str(&self.html[self.start..pos]);
+        }
+        pos + "</div>".len()
     }
 }
 
@@ -182,5 +233,23 @@ impl LyricsProvider for GeniusProvider {
 
     fn fetch<'a>(&'a self, query: &'a LyricsQuery, session: &'a Session) -> LyricsFuture<'a> {
         Box::pin(Self::fetch_lines(query, session))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pages_header_is_not_lyrics() {
+        let page = r#"<div data-lyrics-container="true" class="a"><div data-exclude-from-selection="true" class="b"><div>3 Contributors</div><h2>Good Dog Lyrics</h2></div>[Verse]<br/>Who is a <div class="c">good</div> dog</div><div>Ad</div><div data-lyrics-container="true">You are</div>"#;
+        let found = GeniusProvider::extract_lyrics_containers(page);
+        assert_eq!(
+            found,
+            [
+                r#"[Verse]<br/>Who is a <div class="c">good</div> dog"#,
+                "You are"
+            ]
+        );
     }
 }

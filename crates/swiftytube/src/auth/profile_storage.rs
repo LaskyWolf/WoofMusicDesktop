@@ -40,9 +40,20 @@ pub struct SavedProfile {
     pub thumbnail_url: Option<String>,
 }
 
+/// Set once by tests, so they never read or write the user's real data.
+static TEST_BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Points every data file of this process at `dir`. Only for tests.
+pub fn use_test_dir(dir: PathBuf) {
+    let _ = TEST_BASE.set(dir);
+}
+
 /// `$XDG_DATA_HOME` (or `~/.local/share`) on Linux, `%APPDATA%` on Windows,
 /// then `WoofMusic`.
 pub fn base_dir() -> Option<PathBuf> {
+    if let Some(dir) = TEST_BASE.get() {
+        return Some(dir.clone());
+    }
     let env = |name| {
         std::env::var_os(name)
             .filter(|v: &std::ffi::OsString| !v.is_empty())
@@ -111,6 +122,17 @@ impl Registry {
         let storage = storage_for(account_id, &self.owners, &self.active, new_storage_id());
         self.owners.insert(account_id.to_owned(), storage.clone());
         storage
+    }
+
+    /// No account owns the active storage.
+    pub fn is_free(&self) -> bool {
+        !self.owners.values().any(|storage| *storage == self.active)
+    }
+
+    /// Whether this run uses the data of the account that's signed in.
+    pub fn is_open(&self) -> bool {
+        let storage = self.current.as_ref().and_then(|id| self.owners.get(id));
+        storage.is_some_and(|storage| storage == active())
     }
 
     /// The account seen before under any of `ids` (Google doesn't always send

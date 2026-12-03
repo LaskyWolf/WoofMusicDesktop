@@ -122,21 +122,26 @@ impl MusixmatchProvider {
             return Err(LyricsError::NotFound);
         }
 
-        // Word-synced.
-        let richsync = dict(macro_calls, "track.richsync.get")
+        Self::richsync_lines(macro_calls)
+            .or_else(|| Self::subtitle_lines(macro_calls))
+            .or_else(|| Self::plain_lines(lyrics))
+            .ok_or(LyricsError::NotFound)
+    }
+
+    /// Word-synced.
+    fn richsync_lines(macro_calls: &JsonDict) -> Option<Vec<LyricLine>> {
+        let body = dict(macro_calls, "track.richsync.get")
             .and_then(ok_message)
             .and_then(|m| dict(m, "body"))
             .and_then(|b| dict(b, "richsync"))
             .and_then(|r| r.get("richsync_body"))
-            .and_then(Value::as_str);
-        if let Some(body) = richsync {
-            let lines = LyricsParsing::parse_richsync(body);
-            if !lines.is_empty() {
-                return Ok(lines);
-            }
-        }
+            .and_then(Value::as_str)?;
+        let lines = LyricsParsing::parse_richsync(body);
+        (!lines.is_empty()).then_some(lines)
+    }
 
-        // Synced.
+    /// Synced, without blank lines.
+    fn subtitle_lines(macro_calls: &JsonDict) -> Option<Vec<LyricLine>> {
         let subtitle = dict(macro_calls, "track.subtitles.get")
             .and_then(|c| dict(c, "message"))
             .and_then(|m| dict(m, "body"))
@@ -147,38 +152,32 @@ impl MusixmatchProvider {
             .and_then(|s| s.get("subtitle_body"))
             .and_then(Value::as_str)
             .and_then(|body| serde_json::from_str::<Value>(body).ok());
-        if let Some(Value::Array(items)) = subtitle {
-            let lines: Vec<LyricLine> = items
-                .iter()
-                .filter_map(|item| {
-                    let text = item.get("text")?.as_str()?;
-                    if text.trim().is_empty() {
-                        return None;
-                    }
-                    let time = item
-                        .get("time")
-                        .and_then(|t| t.get("total"))
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    Some(LyricLine::new(text, (time > 0.0).then_some(time)))
-                })
-                .collect();
-            if !lines.is_empty() {
-                return Ok(lines);
-            }
-        }
+        let Some(Value::Array(items)) = subtitle else {
+            return None;
+        };
+        let lines: Vec<LyricLine> = items
+            .iter()
+            .filter_map(|item| {
+                let text = item.get("text")?.as_str()?;
+                if text.trim().is_empty() {
+                    return None;
+                }
+                let time = item
+                    .get("time")
+                    .and_then(|t| t.get("total"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                Some(LyricLine::new(text, (time > 0.0).then_some(time)))
+            })
+            .collect();
+        (!lines.is_empty()).then_some(lines)
+    }
 
-        // Unsynced.
-        if let Some(body) = lyrics
-            .and_then(|l| l.get("lyrics_body"))
-            .and_then(Value::as_str)
-        {
-            let lines = LyricsText::plain_lines(body);
-            if !lines.is_empty() {
-                return Ok(lines);
-            }
-        }
-        Err(LyricsError::NotFound)
+    /// Unsynced.
+    fn plain_lines(lyrics: Option<&JsonDict>) -> Option<Vec<LyricLine>> {
+        let body = lyrics?.get("lyrics_body").and_then(Value::as_str)?;
+        let lines = LyricsText::plain_lines(body);
+        (!lines.is_empty()).then_some(lines)
     }
 }
 

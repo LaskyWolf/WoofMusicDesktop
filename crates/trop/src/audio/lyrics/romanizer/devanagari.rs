@@ -10,67 +10,89 @@ impl LyricsRomanizer {
         let mut out = String::new();
         let mut i = 0;
 
-        let is_letterish = |v: u32| {
-            is_consonant(v) || independent_vowel(v).is_some() || (0x0900..=0x094D).contains(&v)
-        };
-
         while i < s.len() {
             let value = s[i];
-
             if is_consonant(value) {
-                let mut j = i + 1;
-                let mut has_nukta = false;
-                let mut has_virama = false;
-                let mut matra = None;
-
-                while j < s.len() && is_sign(s[j]) {
-                    let point = s[j];
-                    if point == 0x093C {
-                        has_nukta = true;
-                    } else if point == 0x094D {
-                        has_virama = true;
-                        j += 1;
-                        break;
-                    } else if matra.is_none() && matra_vowel(point).is_some() {
-                        matra = matra_vowel(point);
-                    } else if matches!(point, 0x0900..=0x0902) {
-                        break;
-                    }
-                    j += 1;
-                }
-
-                out.push_str(consonant(value, has_nukta));
-
-                // A virama makes a conjunct: no vowel at all.
-                if !has_virama {
-                    if let Some(matra) = matra {
-                        out.push_str(matra);
-                    } else if j < s.len() && is_letterish(s[j]) {
-                        // Inherent "a", dropped word-finally.
-                        out.push('a');
-                    }
-                }
-
-                // Trailing anusvara/visarga after the vowel.
-                while j < s.len() && (0x0900..=0x0903).contains(&s[j]) {
-                    out.push(if s[j] == 0x0903 { 'h' } else { 'n' });
-                    j += 1;
-                }
-                i = j;
-                continue;
-            }
-
-            if let Some(vowel) = independent_vowel(value) {
+                i = consonant_syllable(&mut out, &s, i);
+            } else if let Some(vowel) = independent_vowel(value) {
                 out.push_str(vowel);
                 i += 1;
-                continue;
+            } else {
+                out.push(chars[i]);
+                i += 1;
             }
-
-            out.push(chars[i]);
-            i += 1;
         }
         out
     }
+}
+
+/// Writes the consonant at `i` with its vowel and trailing anusvara or
+/// visarga; returns the index after them.
+fn consonant_syllable(out: &mut String, s: &[u32], i: usize) -> usize {
+    let signs = Signs::after(s, i);
+    let mut j = signs.end;
+    out.push_str(consonant(s[i], signs.has_nukta));
+
+    // A virama makes a conjunct: no vowel at all.
+    if !signs.has_virama {
+        if let Some(matra) = signs.matra {
+            out.push_str(matra);
+        } else if s.get(j).is_some_and(|&v| is_letterish(v)) {
+            // Inherent "a", dropped word-finally.
+            out.push('a');
+        }
+    }
+
+    // Trailing anusvara/visarga after the vowel.
+    while j < s.len() && (0x0900..=0x0903).contains(&s[j]) {
+        out.push(if s[j] == 0x0903 { 'h' } else { 'n' });
+        j += 1;
+    }
+    j
+}
+
+/// The signs on one consonant, up to a virama or an anusvara.
+struct Signs {
+    /// Index just past the signs read.
+    end: usize,
+    has_nukta: bool,
+    has_virama: bool,
+    /// The first matra's vowel.
+    matra: Option<&'static str>,
+}
+
+impl Signs {
+    /// The signs after the consonant at `i`.
+    fn after(s: &[u32], i: usize) -> Self {
+        let mut signs = Signs {
+            end: i + 1,
+            has_nukta: false,
+            has_virama: false,
+            matra: None,
+        };
+        while signs.end < s.len() && is_sign(s[signs.end]) {
+            let point = s[signs.end];
+            match point {
+                0x093C => signs.has_nukta = true,
+                0x094D => {
+                    signs.has_virama = true;
+                    signs.end += 1;
+                    break;
+                }
+                // Anusvara and the like follow the vowel.
+                0x0900..=0x0902 => break,
+                // Only the first matra counts.
+                _ => signs.matra = signs.matra.or(matra_vowel(point)),
+            }
+            signs.end += 1;
+        }
+        signs
+    }
+}
+
+/// A letter, vowel or sign: an inherent "a" before it is pronounced.
+fn is_letterish(v: u32) -> bool {
+    is_consonant(v) || independent_vowel(v).is_some() || (0x0900..=0x094D).contains(&v)
 }
 
 fn is_consonant(v: u32) -> bool {

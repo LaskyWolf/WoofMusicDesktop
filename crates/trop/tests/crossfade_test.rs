@@ -117,6 +117,47 @@ fn click_tracks_give_tempo_beats_downbeats_and_silence_edges() {
 }
 
 #[test]
+fn a_voice_raises_only_the_bars_it_sings_in() {
+    // 120 BPM: a bar is 2 s. A voice-like tone at 600 Hz, in syllables of
+    // 0.25 s, sings from 10 s to 16 s over the same clicks.
+    let clicks = click_track(120.0, 2.0, 20.0, 3.0);
+    let mut sung = clicks.clone();
+    let sr = SAMPLE_RATE as f64;
+    for (i, sample) in sung.iter_mut().enumerate() {
+        let t = i as f64 / sr;
+        if (10.0..16.0).contains(&t) {
+            let syllable = (std::f64::consts::PI * t / 0.25).sin().abs();
+            *sample += (0.4 * syllable * (std::f64::consts::TAU * 600.0 * t).sin()) as f32;
+        }
+    }
+    let alone = track_analyzer::analyze(&clicks, SAMPLE_RATE).expect("clicks");
+    let with = track_analyzer::analyze(&sung, SAMPLE_RATE).expect("voice");
+    assert!(
+        with.bar_vocal.iter().all(|v| v.is_finite()),
+        "{:?}",
+        with.bar_vocal
+    );
+    // The voice can move the bar grid, so bars are matched by their start.
+    let at = |result: &track_analyzer::TrackAnalysis, start: f64| {
+        let bar = (0..result.bar_vocal.len())
+            .find(|&bar| (result.bar_time(bar) - start).abs() < 0.1)
+            .unwrap_or_else(|| panic!("no bar at {start}"));
+        result.bar_vocal[bar]
+    };
+    for start in [10.0, 12.0, 14.0] {
+        let (before, after) = (at(&alone, start), at(&with, start));
+        assert!(after - before > 0.2, "bar at {start}: {before} -> {after}");
+    }
+    for start in [4.0, 6.0, 18.0] {
+        let (before, after) = (at(&alone, start), at(&with, start));
+        assert!(
+            (after - before).abs() < 0.05,
+            "bar at {start}: {before} -> {after}"
+        );
+    }
+}
+
+#[test]
 fn tone_has_no_beat_and_silence_no_result() {
     let tone: Vec<f32> = (0..10 * SAMPLE_RATE)
         .map(|i| (i as f64 * 0.2).sin() as f32 * 0.5)
@@ -317,20 +358,28 @@ fn styles_rotate_and_follow_the_music() {
     let plain = mix_planner::smart(200.0, 8.0, None, 140.0, None);
     let flat = Cues::default();
     let styles = |mix: &Mix, echo: Option<f64>, room: f64, cues: Cues| {
-        let mut all: Vec<Style> = (0..12)
-            .map(|v| mix_planner::style(mix, echo, room, cues, v))
+        let mut all: Vec<Style> = (0..40)
+            .map(|v| mix_planner::style(mix, echo, room, cues, v, &[]))
             .collect();
         all.sort_by_key(|s| s.as_str());
         all.dedup();
         all
     };
     assert_eq!(
-        mix_planner::style(&plain, None, 10.0, flat, 0),
+        mix_planner::style(&plain, None, 10.0, flat, 0, &[]),
         Style::Blend
     );
     assert_eq!(
         styles(&mix, Some(PERIOD), 10.0, flat),
-        [Style::Echo, Style::Loop, Style::Sweep, Style::Wash]
+        [
+            Style::Echo,
+            Style::Loop,
+            Style::Riser,
+            Style::Swap,
+            Style::Sweep,
+            Style::TapeStop,
+            Style::Wash
+        ]
     );
     assert!(
         !styles(&mix, Some(PERIOD * 1.05), 10.0, flat).contains(&Style::Echo),
@@ -338,7 +387,7 @@ fn styles_rotate_and_follow_the_music() {
     );
     assert_eq!(
         styles(&mix, Some(PERIOD), 0.5, flat),
-        [Style::Loop, Style::Sweep],
+        [Style::Loop, Style::Swap, Style::Sweep, Style::TapeStop],
         "tails without room"
     );
     let stretched = Mix {
@@ -346,7 +395,7 @@ fn styles_rotate_and_follow_the_music() {
         ..mix.clone()
     };
     assert_eq!(
-        mix_planner::style(&stretched, None, 10.0, flat, 0),
+        mix_planner::style(&stretched, None, 10.0, flat, 0, &[]),
         Style::Wash
     );
 
@@ -355,15 +404,15 @@ fn styles_rotate_and_follow_the_music() {
         ..flat
     };
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 0),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 0, &[]),
         Style::Echo
     );
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 1),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, falling, 2, &[]),
         Style::Wash
     );
     assert_eq!(
-        mix_planner::style(&mix, None, 0.5, falling, 0),
+        mix_planner::style(&mix, None, 0.5, falling, 0, &[]),
         Style::Sweep
     );
     let peak = Cues {
@@ -372,7 +421,7 @@ fn styles_rotate_and_follow_the_music() {
         ..flat
     };
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, peak, 3),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, peak, 0, &[]),
         Style::Sweep
     );
     let outro = Cues {
@@ -380,7 +429,7 @@ fn styles_rotate_and_follow_the_music() {
         ..flat
     };
     assert_eq!(
-        mix_planner::style(&mix, Some(PERIOD), 10.0, outro, 3),
+        mix_planner::style(&mix, Some(PERIOD), 10.0, outro, 0, &[]),
         Style::Loop
     );
     let clash = Mix {
@@ -388,9 +437,40 @@ fn styles_rotate_and_follow_the_music() {
         ..mix.clone()
     };
     assert_eq!(
-        mix_planner::style(&clash, Some(PERIOD), 10.0, peak, 0),
+        mix_planner::style(&clash, Some(PERIOD), 10.0, peak, 0, &[]),
         Style::Wash
     );
+}
+
+/// A style sits out the next 3 AutoMixes, even when the music keeps asking
+/// for it, both beat-matched and timed.
+#[test]
+fn a_style_waits_three_mixes_before_it_plays_again() {
+    let mix = auto(&tail(), &head()).unwrap();
+    let outro = Cues {
+        long_outro: true,
+        ..Cues::default()
+    };
+    let mut beat_matched = Vec::new();
+    let mut timed = Vec::new();
+    for v in 1..=30 {
+        let recent: Vec<Style> = beat_matched.iter().rev().take(3).copied().collect();
+        beat_matched.push(mix_planner::style(
+            &mix,
+            Some(PERIOD),
+            10.0,
+            outro,
+            v,
+            &recent,
+        ));
+        let recent: Vec<Style> = timed.iter().rev().take(3).copied().collect();
+        timed.push(mix_planner::timed_style(true, v, &recent));
+    }
+    for run in [&beat_matched, &timed] {
+        for window in run.windows(4) {
+            assert!(!window[1..].contains(&window[0]), "{run:?}");
+        }
+    }
 }
 
 #[test]
@@ -788,6 +868,35 @@ fn stale_and_failed_planning_runs() {
 }
 
 #[test]
+fn history_keeps_the_last_transitions_and_how_they_ended() {
+    let settings = crossfade_on();
+    let mut cf = Crossfade::new();
+    // A plan that never started isn't kept.
+    planned(&mut cf, &settings);
+    assert_eq!(cf.history().len(), 1);
+    assert_eq!(cf.history()[0].outcome, None);
+    cf.reset("stopped");
+    assert!(cf.history().is_empty());
+
+    for _ in 0..7 {
+        planned(&mut cf, &settings);
+        cf.tick(&playing(182.0), &settings);
+        cf.deck_loaded();
+        cf.tick(&playing(193.7), &settings);
+        cf.begin();
+        cf.promote();
+        cf.complete(None);
+    }
+    assert_eq!(cf.history().len(), 5);
+    assert!(cf.history().iter().all(|one| one.outcome.is_some()));
+    assert!(
+        cf.history()[0]
+            .plan
+            .starts_with("crossfade at 194.0s for 6.0s")
+    );
+}
+
+#[test]
 fn queue_changes_and_repeat_cancel_a_plan() {
     let settings = crossfade_on();
     let mut cf = Crossfade::new();
@@ -877,8 +986,8 @@ fn auto_mix_plans_and_falls_back() {
         .unwrap();
     assert_eq!(plan.mix.beats, Some(32));
     assert_eq!(plan.fallback, None);
-    // First mix, no echo built: sweep, loop, wash; variety 1 picks the loop.
-    assert_eq!(plan.style, Style::Loop);
+    // First mix, no echo built: variety 1 rotates through all that fit, from the first.
+    assert_eq!(plan.style, Style::Sweep);
     assert_eq!(plan.incoming_bass_gain(), Some(crossfade::BASS_CUT));
     assert!(close(plan.echo_delay.unwrap(), 60.0 / 124.0));
 
@@ -906,6 +1015,73 @@ fn auto_mix_plans_and_falls_back() {
     assert_eq!(plan.fallback.as_deref(), Some("tempo gap of 28%"));
     assert!(!plan.mix.is_beat_matched());
     assert_eq!(plan.mix.fade_length, 6.0);
+    // No common beat, still an effect: timed by the clock.
+    assert_eq!(plan.style, Style::Swap);
+    let mut run = BeatMix::new(&plan).expect("a timed AutoMix runs its style");
+    assert!(
+        close(run.step(3.0, Some((0.0, 0.0)), true, 1.0).t, 0.5),
+        "counted by the clock"
+    );
+}
+
+#[test]
+fn half_or_double_tempo_still_matches() {
+    assert_eq!(mix_planner::matching_bpm(140.0, 70.0), 140.0);
+    assert_eq!(mix_planner::matching_bpm(70.0, 138.0), 69.0);
+    assert_eq!(mix_planner::matching_bpm(128.0, 124.0), 124.0);
+}
+
+#[test]
+fn timed_styles_rotate_through_every_effect() {
+    let mut all: Vec<Style> = (0..12)
+        .map(|v| mix_planner::timed_style(true, v, &[]))
+        .collect();
+    all.sort_by_key(|s| s.as_str());
+    all.dedup();
+    assert_eq!(
+        all,
+        [
+            Style::Echo,
+            Style::Riser,
+            Style::Swap,
+            Style::Sweep,
+            Style::TapeStop,
+            Style::Wash
+        ]
+    );
+    assert!(!(0..12).any(|v| mix_planner::timed_style(false, v, &[]) == Style::Echo));
+}
+
+#[test]
+fn new_styles_shape_the_mix() {
+    let at = |style, t| crossfade::frame(style, t, 16, 1.0, 1.0);
+    // Riser and tape stop: the incoming song waits for the halfway bar.
+    for style in [Style::Riser, Style::TapeStop] {
+        assert_eq!(at(style, 0.4).incoming, 0.0);
+        assert!(close(at(style, 0.6).incoming, 1.0));
+    }
+    // The tape stop slows only in its last beats before halfway.
+    assert_eq!(at(Style::TapeStop, 0.2).outgoing_speed, Some(1.0));
+    assert!(close(
+        at(Style::TapeStop, 0.5).outgoing_speed.unwrap(),
+        crossfade::TAPE_STOP_SPEED
+    ));
+    assert!(close(at(Style::TapeStop, 0.5).outgoing, 0.0));
+    // The swap filters the incoming song first, then the outgoing one.
+    let first = at(Style::Swap, 0.25);
+    assert!(
+        first
+            .effects
+            .iter()
+            .all(|e| e.deck == crossfade::Deck::Incoming)
+    );
+    let second = at(Style::Swap, 0.75);
+    assert!(
+        second
+            .effects
+            .iter()
+            .any(|e| e.deck == crossfade::Deck::Outgoing)
+    );
 }
 
 fn beat_plan(style: Style) -> Plan {

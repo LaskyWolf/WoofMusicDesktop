@@ -6,8 +6,17 @@ use std::time::{Duration, Instant};
 /// Shown in turn when the timer ends.
 pub const MESSAGES: [&str; 3] = ["Good night", "Sleep well", "Sweet dreams"];
 
-/// The countdowns the desktop menu offers.
-pub const PRESETS: [u64; 6] = [5, 15, 30, 45, 60, 90];
+/// The countdowns the desktop menu offers beside a typed one.
+pub const PRESETS: [u64; 4] = [15, 30, 45, 60];
+
+/// The longest countdown, as Swift's hours and minutes wheels.
+pub const LONGEST: u64 = 23 * 60 + 59;
+
+/// What's typed as a countdown's minutes, at most as many digits as `LONGEST`.
+pub fn digits(text: &str) -> String {
+    let digits = text.chars().filter(char::is_ascii_digit);
+    digits.take(LONGEST.to_string().len()).collect()
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct SleepTimer {
@@ -61,6 +70,17 @@ impl SleepTimer {
         let message = MESSAGES[self.ended % MESSAGES.len()];
         self.ended += 1;
         message
+    }
+
+    /// "12:34" or "1:02:03" left of a running countdown.
+    pub fn clock(&self, now: Instant) -> Option<String> {
+        let left = self.left(now)?.as_secs();
+        let (hours, minutes, seconds) = (left / 3600, left / 60 % 60, left % 60);
+        Some(if hours > 0 {
+            format!("{hours}:{minutes:02}:{seconds:02}")
+        } else {
+            format!("{minutes}:{seconds:02}")
+        })
     }
 
     /// "12 min left", "end of song", for the menu label.

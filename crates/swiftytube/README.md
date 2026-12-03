@@ -23,7 +23,7 @@ Rust translation of [SwiftyTube](https://github.com/686udjie/SwiftyTube), the Yo
 | `os.Logger` | `log` crate, target `SwiftyTube.InnerTube`; `notice` maps to `warn` |
 | `CryptoKit` SHA1 | `sha1` crate |
 | `NSRegularExpression` | `regex` crate; the lookbehind `(?<=[sh]\d+)-c` in `ArtworkURLs` becomes a capture group |
-| `Auth/SecureStore.swift` (Keychain) | `keyring` (Secret Service on Linux, Credential Manager on Windows) through `keyring-core`'s default store |
+| `Auth/SecureStore.swift` (Keychain) | `keyring` (Secret Service on Linux, Credential Manager on Windows) through `keyring-core`'s default store. On Windows, an item over its 2560-byte limit is saved in parts |
 | `[String: String]` cookies | `BTreeMap`: the `Cookie` header is sorted by name (Swift order is random) |
 | `Int.random`, `UUID()` | `random_u64()` in `retry_policy.rs` (std `RandomState`, not cryptographic) |
 | `Task.sleep` | `tokio::time::sleep` |
@@ -62,6 +62,8 @@ Not yet, each in its own folder when its milestone starts:
 | `Auth/CookieHarvest`, `LoginWebviewHarvest`, `SessionTokenRefresher` (webview login) | R5 |
 | A working `PoTokenGenerator` (needs the R5 webview) | R5 |
 | `YouTube/` main-YouTube parsers, `CommentsParser+Report` | not planned |
+
+`LibraryBrowseParser::extract_continuation_token` differs from Swift on purpose: it also finds the token of a shelf outside an `itemSectionRenderer`, and one in a grid's last item. Without them the sync takes the first page for the whole library and removes the rest. Keep this when updating.
 
 From `YouTube/`, `CommentModels` and `CommentsParser` are translated. The Report flow (`reportParams`, `CommentsParser+Report`) is left out, as WoofMusic has no Report item.
 

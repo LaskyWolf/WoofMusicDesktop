@@ -12,6 +12,7 @@
 
 use serde_json::{Value, json};
 use swiftytube::auth::sapisid_auth::SAPISIDAuth;
+use swiftytube::networking::http_client::Session;
 use swiftytube::networking::inner_tube_decode::{InnerTubeDecode, JsonDict, as_string};
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
@@ -54,7 +55,7 @@ impl PlaylistCoverUploader {
             .map(|(key, value)| format!("{key}={value}"))
             .collect::<Vec<_>>()
             .join("; ");
-        let http = reqwest::Client::new();
+        let http = Session::client();
         let signed = |url: &str| {
             http.post(url)
                 .header("Cookie", &cookie)
@@ -71,7 +72,15 @@ impl PlaylistCoverUploader {
                     "application/x-www-form-urlencoded;charset=utf-8",
                 )
         };
+        let blob_id = Self::upload(&signed, jpeg).await?;
+        Self::attach(bridge, playlist_id, &blob_id).await
+    }
 
+    /// Uploads `jpeg` with `signed` requests; returns the image's blob id.
+    async fn upload(
+        signed: &impl Fn(&str) -> reqwest::RequestBuilder,
+        jpeg: Vec<u8>,
+    ) -> Result<String, UploadError> {
         // 1. Open an upload session.
         let start = signed(UPLOAD_URL)
             .header("X-Goog-Upload-Protocol", "resumable")
@@ -108,11 +117,19 @@ impl PlaylistCoverUploader {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or(UploadError::Rejected("image upload"))?;
-        let blob_id = reply
+        reply
             .get("encryptedBlobId")
             .and_then(Value::as_str)
-            .ok_or(UploadError::Rejected("image upload"))?;
+            .map(str::to_owned)
+            .ok_or(UploadError::Rejected("image upload"))
+    }
 
+    /// Attaches the uploaded image to the playlist and saves its new cover URL.
+    async fn attach(
+        bridge: &SyncBridge,
+        playlist_id: &str,
+        blob_id: &str,
+    ) -> Result<Option<String>, UploadError> {
         // 3. Attach the uploaded image to the playlist.
         let response = bridge
             .client

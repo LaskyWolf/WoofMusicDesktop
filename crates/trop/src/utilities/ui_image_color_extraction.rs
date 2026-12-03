@@ -119,22 +119,8 @@ fn trimmed_content_rect(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, u32,
     let row_is_border =
         |y: usize| (0..w).filter(|&x| is_black(x, y)).count() as f64 / w as f64 >= BLACK_RATIO;
 
-    let mut min_x = 0;
-    while min_x < w && column_is_border(min_x) {
-        min_x += 1;
-    }
-    let mut max_x = w - 1;
-    while max_x > min_x && column_is_border(max_x) {
-        max_x -= 1;
-    }
-    let mut min_y = 0;
-    while min_y < h && row_is_border(min_y) {
-        min_y += 1;
-    }
-    let mut max_y = h - 1;
-    while max_y > min_y && row_is_border(max_y) {
-        max_y -= 1;
-    }
+    let (min_x, max_x) = content_span(w, column_is_border);
+    let (min_y, max_y) = content_span(h, row_is_border);
     if max_x <= min_x || max_y <= min_y {
         return full;
     }
@@ -144,6 +130,19 @@ fn trimmed_content_rect(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, u32,
         (max_x - min_x + 1) as u32,
         (max_y - min_y + 1) as u32,
     )
+}
+
+/// The first and last of `len` lines that are not border.
+fn content_span(len: usize, is_border: impl Fn(usize) -> bool) -> (usize, usize) {
+    let mut min = 0;
+    while min < len && is_border(min) {
+        min += 1;
+    }
+    let mut max = len - 1;
+    while max > min && is_border(max) {
+        max -= 1;
+    }
+    (min, max)
 }
 
 #[cfg(test)]

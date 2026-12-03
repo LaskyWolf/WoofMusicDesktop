@@ -29,9 +29,14 @@ impl RequestBuilder {
             .expect("InnerTube base URL + endpoint is a valid URL");
         let mut request = Request::new(Method::POST, url);
         let headers = request.headers_mut();
-        Self::apply_client_headers(headers, config, client);
-        set(headers, "Accept-Language", &config.accept_language);
-        Self::apply_auth_headers(headers, config, client, auth);
+        set(headers, "Content-Type", "application/json");
+        set(headers, "X-Goog-Api-Format-Version", "1");
+        if client.login_supported {
+            // YouTube's web client expects the active Google account index on
+            // authenticated InnerTube requests. The default account is 0.
+            set(headers, "X-Goog-AuthUser", "0");
+        }
+        Self::apply_headers(headers, config, client, auth);
         *request.body_mut() = Some(
             serde_json::to_vec(body)
                 .expect("JSON body always serializes")
@@ -51,8 +56,14 @@ impl RequestBuilder {
         // Rust only: a URL that names its viewing (`cpn`) keeps it, so all
         // reports of one play share it (Trop `YouTubeHistoryReport`).
         let has_cpn = url.query_pairs().any(|(key, _)| key == "cpn");
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "c" && key != "ver")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
         {
             let mut query = url.query_pairs_mut();
+            query.clear().extend_pairs(kept);
             query.append_pair("c", client.client_name);
             if !has_cpn {
                 query.append_pair("cpn", &Self::random_cpn());
@@ -66,20 +77,17 @@ impl RequestBuilder {
         }
         let mut request = Request::new(Method::GET, url);
         *request.timeout_mut() = Some(Self::PLAYBACK_TRACKING_TIMEOUT);
-        let headers = request.headers_mut();
-        Self::apply_client_headers(headers, config, client);
-        Self::apply_auth_headers(headers, config, client, auth);
+        Self::apply_headers(request.headers_mut(), config, client, auth);
         Some(request)
     }
 
-    /// Shared head of both Swift builders.
-    fn apply_client_headers(
+    /// Swift `SignedInnerTube.sign`: what both kinds of request send.
+    fn apply_headers(
         headers: &mut HeaderMap,
         config: &SwiftyTubeConfig,
         client: &YouTubeClient,
+        auth: &AuthState,
     ) {
-        set(headers, "Content-Type", "application/json");
-        set(headers, "X-Goog-Api-Format-Version", "1");
         set(
             headers,
             "X-YouTube-Client-Name",
@@ -89,23 +97,12 @@ impl RequestBuilder {
         set(headers, "X-Origin", config.service.origin());
         set(headers, "Referer", &format!("{}/", config.service.origin()));
         set(headers, "User-Agent", client.user_agent);
-    }
-
-    /// Shared tail of both Swift builders (visitor id + login headers).
-    fn apply_auth_headers(
-        headers: &mut HeaderMap,
-        config: &SwiftyTubeConfig,
-        client: &YouTubeClient,
-        auth: &AuthState,
-    ) {
+        set(headers, "Accept-Language", &config.accept_language);
         if let Some(visitor_data) = &auth.visitor_data {
             set(headers, "X-Goog-Visitor-Id", visitor_data);
         }
 
         if client.login_supported {
-            // YouTube's web client expects the active Google account index on
-            // authenticated InnerTube requests. The default account is 0.
-            set(headers, "X-Goog-AuthUser", "0");
             if !auth.cookies.is_empty() {
                 let cookie_string = auth
                     .cookies

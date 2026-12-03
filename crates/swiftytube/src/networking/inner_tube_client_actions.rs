@@ -283,8 +283,7 @@ impl InnerTubeClient {
             SwiftyTubeLog::notice("accountInfo: guest-shaped menu — no active account header");
         } else {
             SwiftyTubeLog::notice(&format!(
-                "accountInfo: name={} photo={} email={}",
-                info.name,
+                "accountInfo: photo={} email={}",
                 if info.thumbnail_url.is_some() {
                     "yes"
                 } else {
@@ -667,7 +666,7 @@ impl InnerTubeClient {
             SwiftyTubeLog::error("Failed to build playback tracking request");
             return Err(InnerTubeError::InvalidResponse);
         };
-        let http = HttpClient::data(request, self.session()).await?;
+        let http = HttpClient::data(request, &self.session().without_redirects()).await?;
         if !(200..=299).contains(&http.status) {
             SwiftyTubeLog::error(&format!("Playback tracking HTTP {}", http.status));
             return Err(InnerTubeError::HttpError {

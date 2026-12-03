@@ -17,6 +17,7 @@ use super::listen_brainz_service::{
     TrackMetadata,
 };
 use crate::last_fm::last_fm_integration::PlayingSong;
+use crate::services::download_covers::LocalSong;
 
 /// Sends the songs you play to ListenBrainz, the open alternative to Last.fm.
 /// A song counts once half of it, or 4 minutes, has played: ListenBrainz's
@@ -124,6 +125,23 @@ impl ListenBrainz {
         let Some(np) = now_playing else {
             return;
         };
+        self.count_play_time(np, now);
+
+        if !self.sent_now_playing
+            && self.listened >= ListenBrainzDefaults::NOW_PLAYING_DELAY_SECONDS
+        {
+            self.sent_now_playing = true;
+            self.send(np, ListenType::PlayingNow, None, &token).await;
+        }
+        if !self.submitted && self.has_listened_enough(np.duration) {
+            self.submitted = true;
+            self.send(np, ListenType::Single, Some(self.started_at), &token)
+                .await;
+        }
+    }
+
+    /// Adds the time `np` played since the last tick; a new song starts over.
+    fn count_play_time(&mut self, np: &PlayingSong, now: SystemTime) {
         if self.video_id.as_deref() != Some(np.video_id.as_str()) {
             self.video_id = Some(np.video_id.clone());
             self.started_at = now;
@@ -140,22 +158,12 @@ impl ListenBrainz {
             self.listened += elapsed.min(Duration::from_secs(1)).as_secs_f64();
         }
         self.last_tick = np.is_playing.then_some(now);
+    }
 
-        if !self.sent_now_playing
-            && self.listened >= ListenBrainzDefaults::NOW_PLAYING_DELAY_SECONDS
-        {
-            self.sent_now_playing = true;
-            self.send(np, ListenType::PlayingNow, None, &token).await;
-        }
-        let duration = np.duration;
-        if !self.submitted
-            && duration >= ListenBrainzDefaults::MIN_SONG_DURATION
+    /// Whether a song of `duration` seconds was heard long enough to count as a listen.
+    fn has_listened_enough(&self, duration: f64) -> bool {
+        duration >= ListenBrainzDefaults::MIN_SONG_DURATION
             && self.listened >= (duration / 2.0).min(ListenBrainzDefaults::MAX_LISTEN_SECONDS)
-        {
-            self.submitted = true;
-            self.send(np, ListenType::Single, Some(self.started_at), &token)
-                .await;
-        }
     }
 
     // ponytail: a listen that fails to send is dropped, not queued; add an
@@ -170,6 +178,7 @@ impl ListenBrainz {
         if self.incognito || np.title.is_empty() || np.artist.is_empty() {
             return;
         }
+        let is_on_youtube = !LocalSong::is_local(&np.video_id);
         let listen = ListenBrainzListen {
             listened_at: listened_at.map(|time| {
                 time.duration_since(UNIX_EPOCH)
@@ -183,8 +192,9 @@ impl ListenBrainz {
                 additional_info: AdditionalInfo {
                     media_player: ListenBrainzDefaults::CLIENT_NAME.into(),
                     submission_client: ListenBrainzDefaults::CLIENT_NAME.into(),
-                    music_service: "music.youtube.com".into(),
-                    origin_url: format!("https://music.youtube.com/watch?v={}", np.video_id),
+                    music_service: is_on_youtube.then(|| "music.youtube.com".into()),
+                    origin_url: is_on_youtube
+                        .then(|| format!("https://music.youtube.com/watch?v={}", np.video_id)),
                     duration_ms: (np.duration * 1000.0) as i64,
                 },
             },

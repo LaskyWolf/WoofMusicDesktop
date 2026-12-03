@@ -8,6 +8,7 @@ use super::browse_lens::BrowseLens;
 use super::library_parsed_models::{
     ParsedAlbum, ParsedArtist, ParsedPlaylist, ParsedPodcast, ParsedSong,
 };
+use super::playlist_detail_service::PlaylistDetailService;
 use crate::formatting::duration_format::DurationFormat;
 use crate::networking::inner_tube_decode::{
     InnerTubeDecode, JsonDict, as_dict, as_dict_list, as_string,
@@ -67,6 +68,10 @@ impl LibraryBrowseParser {
         {
             return Some(items);
         }
+        let added = PlaylistDetailService::continuation_action_items(json);
+        if !added.is_empty() {
+            return Some(added);
+        }
         let continuation = as_dict(json.get("continuationContents"))?;
         [
             ("musicShelfContinuation", "contents"),
@@ -77,21 +82,23 @@ impl LibraryBrowseParser {
         .find_map(|(key, list)| InnerTubeDecode::array(&[key, list], continuation))
     }
 
+    /// SwiftyTube reads a shelf's token only inside an `itemSectionRenderer`.
+    /// `extract_items` reads a shelf outside one too, so its token counts here
+    /// as well: without it the first page passes for the whole library, and
+    /// the sync removes the rest. A grid can hold its token in its last item.
     pub fn extract_continuation_token(json: &JsonDict) -> Option<String> {
         fn unwrap_section(section: &JsonDict) -> &JsonDict {
-            let first = InnerTubeDecode::array(&["itemSectionRenderer", "contents"], section)
-                .and_then(|contents| contents.first().copied());
-            first
-                .and_then(|first| {
-                    [
-                        "musicShelfRenderer",
-                        "gridRenderer",
-                        "musicPlaylistShelfRenderer",
-                    ]
-                    .into_iter()
-                    .find_map(|key| as_dict(first.get(key)))
-                })
-                .unwrap_or(section)
+            let content = InnerTubeDecode::array(&["itemSectionRenderer", "contents"], section)
+                .and_then(|contents| contents.first().copied())
+                .unwrap_or(section);
+            [
+                "musicShelfRenderer",
+                "gridRenderer",
+                "musicPlaylistShelfRenderer",
+            ]
+            .into_iter()
+            .find_map(|key| as_dict(content.get(key)))
+            .unwrap_or(section)
         }
         fn token_in(sections: Option<Vec<&JsonDict>>) -> Option<String> {
             sections?.into_iter().find_map(|section| {
@@ -113,6 +120,10 @@ impl LibraryBrowseParser {
                 .into_iter()
                 .find_map(|key| InnerTubeDecode::continuation_token(as_dict(continuation.get(key))))
                 .map(str::to_string)
+            })
+            .or_else(|| {
+                let items = Self::extract_items(json)?;
+                PlaylistDetailService::trailing_continuation_token(&items).map(str::to_string)
             })
     }
 
@@ -339,19 +350,7 @@ impl LibraryBrowseParser {
                 .iter()
                 .find(|run| *run != " • " && !run.starts_with("http"))
                 .cloned();
-            let mut song_count = 0;
-            let mut duration = 0;
-            for run in &subtitle_runs {
-                if run.contains("song") || run.contains("Songs") || run.contains("tracks") {
-                    let num = run.trim().split(' ').find(|s| !s.is_empty()).unwrap_or("");
-                    song_count = num.parse().unwrap_or(0);
-                }
-                if run.contains(':') {
-                    duration = DurationFormat::parse_clock(run)
-                        .or_else(|| run.parse().ok())
-                        .unwrap_or(0);
-                }
-            }
+            let (song_count, duration) = Self::album_counts(&subtitle_runs);
             return Some(ParsedAlbum {
                 browse_id,
                 title,
@@ -374,6 +373,25 @@ impl LibraryBrowseParser {
             duration: 0,
             playlist_id: None,
         })
+    }
+
+    /// `(song_count, duration)` from an album's subtitle runs; the last
+    /// matching run of each kind wins, 0 when none.
+    fn album_counts(subtitle_runs: &[String]) -> (i64, i64) {
+        let mut song_count = 0;
+        let mut duration = 0;
+        for run in subtitle_runs {
+            if run.contains("song") || run.contains("Songs") || run.contains("tracks") {
+                let num = run.trim().split(' ').find(|s| !s.is_empty()).unwrap_or("");
+                song_count = num.parse().unwrap_or(0);
+            }
+            if run.contains(':') {
+                duration = DurationFormat::parse_clock(run)
+                    .or_else(|| run.parse().ok())
+                    .unwrap_or(0);
+            }
+        }
+        (song_count, duration)
     }
 
     pub fn parse_artist(item: &JsonDict) -> Option<ParsedArtist> {

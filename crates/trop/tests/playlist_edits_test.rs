@@ -8,7 +8,7 @@ use swiftytube::auth::auth_state::AuthState;
 use swiftytube::core::swiftytube_config::SwiftyTubeConfig;
 use swiftytube::networking::http_client::{HttpResponse, Session};
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
-use swiftytube::sync::library_sync_models::SyncPlaylist;
+use swiftytube::sync::library_sync_models::{SyncPlaylist, SyncPlaylistEntry};
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use trop::database::database_service::DatabaseService;
 use trop::services::playlist_collaborators::PlaylistCollaborators;
@@ -21,6 +21,13 @@ type Sent = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// A signed-in bridge whose requests answer `status(endpoint)` with `{}`.
 fn bridge(status: impl Fn(&str) -> u16 + Send + Sync + 'static) -> (SyncBridge, Sent) {
+    bridge_answering(status, b"{}")
+}
+
+fn bridge_answering(
+    status: impl Fn(&str) -> u16 + Send + Sync + 'static,
+    data: &'static [u8],
+) -> (SyncBridge, Sent) {
     let sent: Sent = Arc::default();
     let log = sent.clone();
     let session = Session::mock(move |request| {
@@ -34,7 +41,7 @@ fn bridge(status: impl Fn(&str) -> u16 + Send + Sync + 'static) -> (SyncBridge, 
         log.lock().unwrap().push((endpoint, body));
         HttpResponse {
             status,
-            data: b"{}".to_vec(),
+            data: data.to_vec(),
             ..HttpResponse::default()
         }
     });
@@ -71,34 +78,11 @@ fn save(bridge: &SyncBridge, id: &str, browse_id: Option<&str>) {
         .unwrap();
 }
 
-fn ids(list: &[&str]) -> Vec<Option<String>> {
-    list.iter().map(|id| Some((*id).to_owned())).collect()
-}
-
-#[test]
-fn move_action_names_the_new_successor() {
-    let rows = ids(&["a", "b", "c", "d"]);
-    let action = |from, up| PlaylistSongEdits::move_action(&rows, from, up).map(Value::Object);
-    // Up: before the row above.
-    assert_eq!(
-        action(2, true),
-        Some(
-            json!({ "action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": "c", "movedSetVideoIdSuccessor": "b" })
-        )
-    );
-    // Down: before the row two below, or to the end without a successor.
-    assert_eq!(action(1, false).unwrap()["movedSetVideoIdSuccessor"], "d");
-    assert_eq!(
-        action(2, false),
-        Some(json!({ "action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": "c" }))
-    );
-    // Nowhere to go, or a row without a set id.
-    assert_eq!(action(0, true), None);
-    assert_eq!(action(3, false), None);
-    assert_eq!(
-        PlaylistSongEdits::move_action(&[Some("a".into()), None], 1, true),
-        None
-    );
+fn rows(set_ids: &[&str]) -> Vec<(String, Option<String>)> {
+    set_ids
+        .iter()
+        .map(|id| (format!("song-{id}"), Some((*id).to_owned())))
+        .collect()
 }
 
 #[test]
@@ -118,7 +102,7 @@ async fn synced_edits_send_the_bare_id() {
     PlaylistSongEdits::rename(&bridge, "VLPLx", "New")
         .await
         .unwrap();
-    PlaylistSongEdits::move_song(&bridge, "VLPLx", &ids(&["a", "b"]), 1, true)
+    PlaylistSongEdits::move_song(&bridge, "VLPLx", rows(&["a", "b"]), 1, 0, false)
         .await
         .unwrap();
 
@@ -213,4 +197,43 @@ fn cover_reply_carries_the_new_url() {
         PlaylistCoverUploader::new_cover_url(reply.as_object().unwrap()).as_deref(),
         Some("https://large")
     );
+}
+
+/// YouTube can refuse a move in an answer with status 200. Adding a song that
+/// is already there is refused the same way, and is fine.
+#[tokio::test]
+async fn a_refused_move_fails_and_keeps_the_saved_order() {
+    let (bridge, _) = bridge_answering(|_| 200, br#"{"status":"STATUS_FAILED"}"#);
+    save(&bridge, "VLPLx", Some("VLPLx"));
+    let order = || {
+        bridge
+            .store
+            .liked_playlist_song_ids_ordered("VLPLx")
+            .unwrap()
+    };
+    for (position, song_id) in ["song-a", "song-b"].iter().enumerate() {
+        bridge
+            .store
+            .insert_map_ignoring_conflicts(&SyncPlaylistEntry {
+                playlist_id: "VLPLx".into(),
+                song_id: (*song_id).into(),
+                position: position as i64,
+                set_video_id: None,
+            })
+            .unwrap();
+    }
+    PlaylistSongEdits::move_song(&bridge, "VLPLx", rows(&["a", "b"]), 1, 0, false)
+        .await
+        .unwrap_err();
+    assert_eq!(order(), ["song-a", "song-b"]);
+    PlaylistSongEdits::add(&bridge, "song-a", "VLPLx")
+        .await
+        .unwrap();
+
+    let order_saved = ["song-b".to_owned(), "song-a".to_owned()];
+    bridge
+        .store
+        .save_playlist_order(&order_saved, "VLPLx")
+        .unwrap();
+    assert_eq!(order(), order_saved);
 }

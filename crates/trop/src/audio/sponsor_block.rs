@@ -3,6 +3,7 @@
 //! database of video segments. Only the first four characters of a hash of
 //! the video id are sent, so the server can't tell which song is playing.
 
+use crate::services::download_covers::LocalSong;
 use std::collections::HashSet;
 
 use serde::Deserialize;
@@ -72,6 +73,9 @@ pub fn hash_prefix(video_id: &str) -> String {
 /// The non-music segments of `video_id`; empty when there are none, the
 /// server is unreachable, or the reply can't be read.
 pub async fn fetch_segments(http: &reqwest::Client, video_id: &str) -> Vec<Segment> {
+    if LocalSong::is_local(video_id) {
+        return Vec::new();
+    }
     let url = format!(
         "https://sponsor.ajay.app/api/skipSegments/{}?categories=%5B%22music_offtopic%22%5D",
         hash_prefix(video_id)

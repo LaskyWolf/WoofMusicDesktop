@@ -192,6 +192,49 @@ fn artists_parse_with_continuation() {
     );
 }
 
+/// Sync removes what the pages don't list, so missing one loses its entries.
+#[tokio::test]
+async fn every_page_is_read_from_a_bare_shelf_and_from_a_grid() {
+    let page = |list: Value| {
+        json!({
+            "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+                "content": { "sectionListRenderer": { "contents": [list] } },
+            } }] } },
+        })
+    };
+    let artist = |id: &str| list_item(id, &["Artist"], Some(id), None, None);
+    let shelf = page(json!({ "musicShelfRenderer": {
+        "contents": [artist("UC1")],
+        "continuations": [{ "nextContinuationData": { "continuation": "page-2" } }],
+    } }));
+    let shelf_end = json!({ "continuationContents": { "musicShelfContinuation": {
+        "contents": [artist("UC2")],
+    } } });
+    let grid = page(json!({ "gridRenderer": { "items": [
+        artist("UC1"),
+        { "continuationItemRenderer": { "continuationEndpoint": {
+            "continuationCommand": { "token": "page-2" },
+        } } },
+    ] } }));
+    let grid_end = json!({ "onResponseReceivedActions": [{ "appendContinuationItemsAction": {
+        "continuationItems": [artist("UC2")],
+    } }] });
+    for (first, second) in [(shelf, shelf_end), (grid, grid_end)] {
+        let (client, _) = fake_client(move |_, body| {
+            Some(if body["continuation"] == "page-2" {
+                second.clone()
+            } else {
+                first.clone()
+            })
+        });
+        let found = LibrarySyncService::new(client, open_store())
+            .sync_subscribed_artists()
+            .await
+            .unwrap();
+        assert_eq!(found, HashSet::from(["UC1".to_string(), "UC2".to_string()]));
+    }
+}
+
 #[test]
 fn playlists_skip_rows_without_browse_id() {
     let json = shelf_response(

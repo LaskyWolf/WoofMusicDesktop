@@ -14,6 +14,7 @@ use swiftytube::sync::library_sync_models::{
 };
 use swiftytube::sync::library_sync_store::{LibrarySyncStore, StoreError};
 
+use super::download_covers::LocalSong;
 use crate::database::database_service::{ConflictResolution, DatabaseService};
 use crate::database::entities::album_entity::AlbumEntity;
 use crate::database::entities::artist_entity::ArtistEntity;
@@ -30,7 +31,8 @@ const CHUNK_SIZE: usize = 500;
 ///
 /// Every list the `apply_*` methods receive is complete: SwiftyTube's
 /// `LibrarySyncService` fetches every page and fails the whole section when
-/// one page fails, so the sweeps never see a partial list. Swift fetches the
+/// one page fails, so the sweeps never see a partial list. Its Rust port also
+/// finds the next page where Swift's misses it. Swift fetches the
 /// pages again here through `LibraryPages`; this store does not, so it needs
 /// no network client and the synchronous trait needs no async bridge.
 ///
@@ -73,6 +75,22 @@ impl TropLibraryStore {
             )?;
             Ok(())
         })
+    }
+
+    /// Saves the order of a playlist's songs.
+    pub fn save_playlist_order(&self, song_ids: &[String], id: &str) -> Result<(), StoreError> {
+        self.db.write(|db| {
+            // Each song is saved once per playlist. Backwards, so a song listed
+            // twice keeps its first place.
+            for (position, song_id) in song_ids.iter().enumerate().rev() {
+                db.execute(
+                    "UPDATE playlist_song_map SET position = ? WHERE playlist_id = ? AND song_id = ?",
+                    params![position as i64, id, song_id],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     fn execute(&self, sql: &str, arguments: impl rusqlite::Params) -> Result<(), StoreError> {
@@ -271,7 +289,8 @@ impl LibrarySyncStore for TropLibraryStore {
     ) -> Result<Vec<String>, StoreError> {
         Ok(self.db.read(|db| {
             db.prepare(
-                "SELECT song_id FROM playlist_song_map WHERE playlist_id = ? ORDER BY position",
+                "SELECT song_id FROM playlist_song_map WHERE playlist_id = ? \
+                 ORDER BY position, id",
             )?
             .query_map([playlist_id], |row| row.get(0))?
             .collect()
@@ -310,7 +329,10 @@ impl LibrarySyncStore for TropLibraryStore {
         }
         self.db.write(|db| {
             let sql = format!(
-                "SELECT id FROM song WHERE liked = 1 AND id NOT IN ({}) AND modify_date < ?",
+                "SELECT id FROM song WHERE liked = 1 AND id NOT LIKE '{}%' \
+                 AND id NOT IN ({}) AND modify_date < ?",
+                // YouTube doesn't know these, so their likes stay here.
+                LocalSong::PREFIX,
                 DatabaseService::placeholders(excluding.len())
             );
             let arguments = excluding

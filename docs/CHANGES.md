@@ -1,0 +1,174 @@
+# Changes
+
+Every change to the app, newest first. Each entry says whether WoofMusic (iOS) needs the same change. The section **To port to WoofMusic** lists the ones it still needs.
+
+Entry format:
+
+```
+### YYYY-MM-DD · Component
+- What changed, for the user.
+- Desktop: the files.
+- iOS: `port` (+ the Swift files to change), `desktop only` (+ why), or `ported` (+ commit).
+```
+
+## To port to WoofMusic
+
+One line per change, grouped by component. Tick it and add the iOS commit once it's ported.
+
+### Music videos
+
+- [ ] 2026-12-03: Reject a video whose audio doesn't line up with its song's. Swift files: `Trop/Utilities/VideoMatch.swift`, `Trop/Audio/MusicVideos.swift`, `Trop/Audio/TrackAnalyzer.swift`.
+
+### AutoMix
+
+- [ ] AutoMix styles Swap, Riser and Tape Stop. Swap hands the highs, then the mids, then the bass to the incoming song, as on a DJ mixer. Riser thins the outgoing song, swells a reverb, then drops it on the halfway bar. Tape Stop slows the outgoing song to a stop, and the incoming song starts on the halfway bar. Every other mix follows the music; the rest rotate through every style that fits. Swift files: `Trop/Audio/MixPlanner.swift` (`Style`), `Trop/Audio/Crossfade.swift`.
+- [ ] Half and double tempo: the incoming BPM is halved or doubled when that's closer to the outgoing one, so a 70 BPM song mixes into a 140 BPM one. Swift file: `Trop/Audio/MixPlanner.swift` (desktop `matching_bpm`).
+- [ ] Timed AutoMix: songs whose beats don't match still get a style, run by the clock over 16 steps of the fade, choosing one that hides two tempos (desktop `timed_style`, `TIMED_BEATS`). Swift files: `Trop/Audio/MixPlanner.swift`, `Trop/Audio/Crossfade.swift`.
+- [ ] 2026-12-03: AutoMix doesn't reuse a style for the next 3 mixes while another fits, even when the music asks for it again. Swift files: `Trop/Audio/MixPlanner.swift` (`style`, `timedStyle`), `Trop/Audio/Crossfade.swift` (keep the last 3 styles).
+- [ ] Diagnostics lists the last 5 transitions: what was planned and how each ended. Swift files: `Trop/Audio/Crossfade.swift`, `Trop/Settings/DiagnosticsView.swift`.
+
+### Playlists
+
+- [x] 2026-11-30: Keep the page's order when a song is moved in a sorted playlist. Came from iOS `3bcd03d`; on desktop since 2026-12-03.
+
+### Queue
+
+- [ ] 2026-11-19 (`730ffeb`): A song removed from the queue while shuffled must stay removed when shuffle turns off. `removeQueueSong(at:)` must also remove it from `originalQueue`. Swift file: `Trop/Audio/NowPlaying.swift`.
+
+### Search
+
+- [ ] 2026-11-19 (`cf5d6fc`): Library search must treat `%` and `_` as plain characters. Escape `\`, `%` and `_` in the pattern and add `ESCAPE '\'` to the 5 `LIKE` clauses of `localSearch`. Swift file: `Trop/Search/SearchService.swift`.
+- [ ] 2026-11-19 (`8b74837`): Songs under the artist top-result card get that artist when their own artist list is empty. Swift file: `Trop/Search/SearchParser.swift` (`musicCardShelfRenderer`).
+- [ ] 2026-11-19 (`aac9e5f`): Incognito must stop suggestion requests already waiting. Check incognito again after the 250 ms wait and before setting `suggestions`, and clear them when incognito turns on. Swift files: `Trop/Search/SearchViewModel.swift` (`loadSuggestions`), `Trop/Search/SearchView.swift`.
+
+### Song menu
+
+- [ ] 2026-11-19 (`0c5cbbf`): Go to Artist must not open the artist after the user has moved to another page. Swift file: `Trop/Components/SongActionsMenu.swift` (`resolveArtistByName`).
+- [ ] 2026-11-19 (`0a8b88c`): Go to Artist must drop repeated names (case-insensitive, trimmed) and blank names before showing the picker. Swift file: `Trop/Components/SongActionsMenu.swift` (`handleViewArtist`).
+
+### Home
+
+- [ ] 2026-11-19 (`7246822`): After signing out of the last account, late Home answers must not refill its sections: bump `loadGeneration` in `handleLogout()` and check it in `loadPhase2Sections()` and `loadMoreIfNeeded`. A mix's radio must not add the same song twice. Swift files: `Trop/Home/HomeViewModel.swift`, `Trop/Home/MixesRow.swift`.
+
+### Recap
+
+- [ ] 2026-11-19 (`35ca981`): Clamp each play's `ms` to 0…24 h in `fetchPlays`. A corrupt row makes the `Int64` sum overflow and crash. Swift file: `Trop/Profile/RecapService.swift`.
+
+- [ ] 2026-12-03: The shared Recap case `crates/fixtures/trop/recap_cases.json` (WoofMusic Desktop repo) gives the same numbers on iPhone: load its week blobs as play sync does, compute November 2026 in UTC, and expect its `expected` block. Copy it next to `scripts/settings_sync_cases.json` and check it in `scripts/check_rules.py` or a unit test. Desktop test: `synced_plays_give_the_recap_of_the_shared_case` in `crates/trop/src/settings/play_sync.rs`.
+
+### Last.fm
+
+- [ ] 2026-11-19 (`e5d6817`): Log Out must stay logged out even if deleting the Keychain key fails: set `cachedSessionKey` and `cachedUsername` to `""` in `clear()`, not `nil`. Swift file: `Trop/LastFM/LastFMTokenStore.swift`.
+
+## Log
+
+### 2026-12-03 · AutoMix
+- AutoMix doesn't play the same style twice in a row: a style sits out the next 3 mixes while another fits.
+- Desktop: `crates/trop/src/audio/mix_planner.rs`, `crates/trop/src/audio/crossfade.rs`.
+- iOS: `port`.
+
+### 2026-12-03 · Updates
+- At start, the AppImage and the Windows installer copy check GitHub Releases for a newer version and say so above the player bar.
+- Diagnostics (on the account page) → Updates shows the version, checks on demand, and installs the update. The download is kept only if it matches the release's `.sha256` file. The AppImage is replaced in place and the new version runs at the next start; on Windows the installer runs silently and reopens the app.
+- Copies that can't update themselves (a `cargo` build, a read-only folder, an all-users Windows install) say why and link the Releases page.
+- The "Check for Updates at Start" switch turns the check at start off.
+- Desktop: `crates/app/src/settings/updater.rs`, `crates/app/src/settings/mod.rs`, `crates/app/src/startup.rs`, `.github/workflows/build.yml` (`.sha256` files), `packaging/windows/woofmusic.iss` (reopen after a silent install).
+- iOS: `desktop only` (the App Store updates WoofMusic).
+
+### 2026-12-03 · Top bar
+- Filter chips (Home's moods, Library's Playlists, Albums, Artists) shrink to 0.94 while pressed on a spring, stay small 0.2 s after release, then spring back, as WoofMusic's `ZoomPressStyle` does.
+- The account badge is bigger (44 pt tall, 36 pt photo, 15 pt name) and sits on the dock bar's clear glass and shadow, with white text in both themes.
+- Desktop: `crates/app/src/components/zoom.rs`, `crates/app/src/components/ui.rs` (`chip`), `crates/app/src/components/shell.rs` (`profile_badge`), `crates/app/src/graphics/liquid.rs` (`Bounce::ZOOM`).
+- iOS: `desktop only` (the chips already use `ZoomPressStyle`; the badge is the desktop's title bar).
+
+### 2026-12-03 · Dock
+- Pressing any glass (the dock, menus, popovers, panels) lights it from under the pointer, as on iOS 26: +0.19 brightness, spreading from the press to the pressed glass's farthest corner over 0.5 s, softer toward its edge. It fades over 0.3 s once let go, still spreading as it fades. Only the pressed glass lights. The light follows the pointer while it's held and sits under the glass, so the rim bends it as it bends the page.
+- Board and Search spring when pressed, as on iOS 26: they grow from the point pressed outward (×1.12 held, ×1.16 at the spring's peak), lean after a drag by up to 20% of their width, and blur their icon while lit. Let go, they dip about 4% under their size and settle in about 0.4 s. A quick tap still shows the whole press for 0.25 s, as on iOS. The bar springs too, by as many points as a round button its height, without leaning: a drag along it moves between tabs. Measured off WWDC25 session 219 ("Meet Liquid Glass").
+- The dock's glass keeps the colour of what's under it, as iOS 26's bars do: its veil evens out only the brightness (half way to its grey), so over a dark green page the bar is a lighter green, not grey. Over the see-through window it's as see-through as the page, so the desktop's colour shows through it; it was an opaque grey there.
+- Panels use the same glass, thicker: they keep about half the colour under them, blur the page 16 pt or more so its text no longer reads, and stay solid over the desktop. They were an even dark grey.
+- Choosing a tab moves its icon. Home's roof jumps, hangs and lands with a bounce, and the house squashes as it lands (0.52 s). Library's album pops, then each record behind it, 0.09 s apart (0.5 s). Explore's flame flickers like fire for 1.2 s: a wave climbs it so the tip whips left, then right, it licks upward, and its core flickers on its own.
+- A click that closes a menu or popup leaves its glass behind for 0.3 s, fading, so the light finishes spreading to its edges as it does on the bar. Its rows go at once.
+- Menus and popovers use the bar's clear glass. The library's card menu fits its list; its glass filled the window to the right of and below it.
+- The dock bar has its shadow back: black at 8%, 3 pt down, 18 pt blur.
+- Desktop: `crates/app/src/components/press.rs`, `crates/app/src/components/tab_glyphs.rs`, `crates/app/src/components/song_menu.rs`, `crates/app/src/components/dock.rs`, `crates/app/src/components/theme.rs`, `crates/app/src/graphics/liquid.rs` (`Bounce`), `crates/app/src/graphics/glass.rs`, `crates/app/src/graphics/glass.wgsl`. `WOOF_GLOW=x,y` holds a full press there, and `WOOF_GLOW=x,y,dx,dy` one dragged by dx, dy, for snapshots. `WOOF_BACKGROUND=r,g,b` paints the page that colour, to see the glass over colour.
+- iOS: `desktop only` (the system `glassEffect` already lights and springs on press, and the system `TabView` draws and animates the tab icons).
+
+### 2026-12-03 · Dock
+- The dock bar is clear glass, matched to Safari's bar on iOS 26 (dark mode) from a screen recording: a 50% grey veil (0.32) in both themes, a blur of 0.3 px, white icons and labels in both themes, and the accent on the current tab. It was frosted (24 px blur, 78% tint). Menus and popovers keep their frosted glass; the panel rising from the dock starts with the bar's glass and frosts as it rises.
+- Every glass surface bends light as iOS 26 does: toward its middle, by 1.3 × the rim width at the edge, easing as (1 − x)³, over a rim 0.54 × the corner radius. Lines crossing the glass stay straight in the middle and fold into a mirrored band that hugs the edge. Before, the rim showed content from up to 22 px outside, squeezed into a 2 px band.
+- Every glass surface's rim light is iOS 26's: the top and bottom edges brighten alike over about 1.6 pt, the sides hardly at all. It was a light from the top left.
+- Desktop: `crates/app/src/components/dock.rs`, `crates/app/src/graphics/glass.wgsl`.
+- iOS: `desktop only` (iOS draws the tab bar and its glass with the system `TabView` and `glassEffect`).
+
+### 2026-12-03 · Recap
+
+- A shared case of synced plays with its expected Recap numbers, so both apps can prove they show the same listening time.
+- Desktop: `crates/fixtures/trop/recap_cases.json`, test in `crates/trop/src/settings/play_sync.rs`.
+- iOS: `port` (the check, under Recap).
+
+### 2026-12-03 · Recently played
+
+- The dock's Recently played popup lists every play of today, repeats included, newest first, and scrolls when it doesn't fit. Before the day's first play it shows the last 6 songs heard.
+- Desktop: `crates/app/src/components/dock.rs` (`played_today`, `recent_popup`).
+- iOS: `desktop only`. The dock is desktop layout.
+
+### 2026-12-03 · Devices
+
+- The Devices card shows the last music of a device that isn't connected: "Last played: song". Clicking it plays that music here; Hide removes it until something newer is played.
+- Desktop: `crates/app/src/devices/mod.rs` (`devices_card`).
+- iOS: `ported` the other way: it is in `Trop/Devices/DevicesView.swift` on `feature/plays-and-devices`.
+
+### 2026-12-03 · Playlists
+
+- After the first move in a playlist that YouTube shows sorted, YouTube's own order is read again. If it differs from the page's, the page's order is sent in one request.
+- Desktop: `crates/trop/src/services/playlist_reorder.rs` (`repairs`), `crates/trop/src/services/playlist_song_edits.rs` (`keep_order`), `crates/app/src/library/playlist_edit.rs` (`order_kept`).
+- iOS: `ported` from iOS `3bcd03d`.
+
+### Before 2026-12-03 · AutoMix
+
+- New styles Swap, Riser and Tape Stop; half and double tempo matching; timed mixes for songs whose beats don't match; the last 5 transitions in Diagnostics.
+- Desktop: `crates/trop/src/audio/crossfade.rs`, `crates/trop/src/audio/mix_planner.rs`, `crates/trop/src/audio/track_analyzer.rs`, `crates/trop/tests/crossfade_test.rs`, `crates/app/src/settings/mod.rs`.
+- iOS: `port`. iOS has only Blend, Sweep, Echo, Wash and Loop.
+
+### 2026-12-03 · Music videos
+
+- A video with the same title and artists as a song but a different recording (another mix) no longer stands in for it. When Video mode starts, the start of both audios is compared. If they don't line up, the song comes back and the pair is forgotten. If the audio can't be measured, the video stays.
+- Desktop: `crates/app/src/player/videos.rs` (`other_recording`), `crates/trop/src/audio/music_videos.rs` (`forget`), `crates/trop/src/audio/track_analyzer.rs` (`version_offset`).
+- iOS: `port`. `VideoMatch.isSameSong` has the same gap: titles and artists can't tell two mixes apart. iOS keeps the song's audio in Video mode, so it needs only the comparison, not the lyric shift.
+
+### 2026-12-03 · Full-screen cover
+
+- F11 opens the full-screen cover while a video plays, and shows the video in a 16:9 card.
+- Desktop: `crates/app/src/main.rs` (`FullscreenCover`), `crates/app/src/player/looks.rs` (`fullscreen_cover`).
+- iOS: `desktop only`. F11 is a keyboard shortcut.
+
+### 2026-12-03 · Lyrics in Video mode
+
+- Lyrics follow the video: they are shifted by the video's intro, and word-timed lyrics are looked up with the song's length.
+- Desktop: `crates/app/src/player/videos.rs` (`lyrics_lag`, `lyrics_song`), `crates/app/src/player/mod.rs`.
+- iOS: `desktop only`. iOS plays the song's audio under the video, so the lyrics already match.
+
+### 2026-12-03 · Player
+
+- A volume slider under the transport sets WoofMusic's own volume, the same one as the app's row in the system mixer.
+- The lyrics ⋯ menu sits in line with the player tabs.
+- Desktop: `crates/app/src/player/mod.rs`, `crates/trop/src/audio/player_controller/player_controller.rs`, `crates/app/src/player/lyrics.rs`.
+- iOS: `desktop only`. iOS has `PlayerVolumeSlider.swift` and its own lyrics layout.
+
+### 2026-12-03 · Search and dock
+
+- The search field keeps its focus after it opens, and the dock no longer disappears.
+- Desktop: `crates/app/src/components/frame.rs` (`kept`), `crates/app/src/components/dock.rs`, `crates/app/src/main.rs`, `crates/app/src/components/theme.rs` (`dark_if`).
+- iOS: `desktop only`. The bug came from how iced keeps widget state.
+
+### 2026-11-19 → 2026-11-30 · Window layout redesign
+
+- New window layout: a foldable library sidebar replaces the Library tab, a global search bar replaces the Search tab, and an account menu sits in the title row. The player is a panel on the right that grows into the full player. Home and Explore switch through tabs in the title. A settings page and a light theme were added.
+- Desktop: commits `e3ed33d` to `064603a`, plus the uncommitted dock and player work in `crates/app/src`.
+- iOS: `desktop only`. These are desktop layouts. Devices and hand-off are tracked in `docs/HANDOFF.md`.
+
+### 2026-11-19 · Bug fixes before the redesign
+
+- Desktop commits checked against iOS. The ones iOS needs are listed under **To port to WoofMusic**.
+- iOS already behaves correctly for `087b735` (seen releases), `d9609b5` (equalizer gains), `4476062` (podcast speed), `5634641` (AutoMix into a short song), `97cad30` (Sign Out), `887d0d8` (Save and Subscribe double click), `1f6212f` (History selection) and `4539e30` (Recap badges).
+- `desktop only`: `a677811` and `3b6e52b` (desktop settings file), `cab57ab` (Save Image), `4fa05bf` (Search sort list in a small window).

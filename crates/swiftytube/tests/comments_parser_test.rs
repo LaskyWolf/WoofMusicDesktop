@@ -1,7 +1,7 @@
 //! `Tests/SwiftyTubeTests/YouTube/CommentsParserTests.swift` without the Report flow tests.
 
 use swiftytube::networking::inner_tube_decode::JsonDict;
-use swiftytube::youtube::comment_models::{CommentTextRun, CommentVoteState};
+use swiftytube::youtube::comment_models::{CommentSort, CommentTextRun, CommentVoteState};
 use swiftytube::youtube::comments_parser::CommentsParser;
 
 fn json(text: &str) -> JsonDict {
@@ -479,4 +479,46 @@ fn text_runs_split_links_and_timestamps_by_utf16_index() {
         CommentsParser::plain_text(&comment.runs),
         "🎵 at 1:23 see https://x.example"
     );
+}
+
+#[test]
+fn header_sort_menu_gives_top_and_newest_tokens() {
+    let page = CommentsParser::parse_comments_page(&json(
+        r#"{ "onResponseReceivedEndpoints": [
+          { "reloadContinuationItemsCommand": { "continuationItems": [
+            { "commentsHeaderRenderer": { "sortMenu": { "sortFilterSubMenuRenderer": {
+                "subMenuItems": [
+                  { "serviceEndpoint": { "continuationCommand": { "token": "TOP" } } },
+                  { "serviceEndpoint": { "continuationCommand": { "token": "NEW" } } }
+                ]
+            }}}}
+          ]}}
+        ]}"#,
+    ));
+    assert_eq!(
+        page.sort_tokens.get(&CommentSort::Top).map(String::as_str),
+        Some("TOP")
+    );
+    assert_eq!(
+        page.sort_tokens
+            .get(&CommentSort::Newest)
+            .map(String::as_str),
+        Some("NEW")
+    );
+}
+
+#[test]
+fn replies_page_without_actions_reads_reply_entities() {
+    let page = CommentsParser::parse_replies_page(&json(
+        r#"{ "frameworkUpdates": { "entityBatchUpdate": { "mutations": [
+          { "payload": { "commentEntityPayload": { "properties": {
+              "commentId": "TOP_LEVEL", "content": { "content": "Top" }, "replyLevel": 0
+          }}}},
+          { "payload": { "commentEntityPayload": { "properties": {
+              "commentId": "A_REPLY", "content": { "content": "Reply" }, "replyLevel": "1"
+          }}}}
+        ]}}}"#,
+    ));
+    let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["A_REPLY"]);
 }

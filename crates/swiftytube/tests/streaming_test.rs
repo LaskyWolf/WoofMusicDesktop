@@ -189,6 +189,71 @@ async fn resolve_picks_the_best_audio_from_a_mocked_player() {
 }
 
 #[tokio::test]
+async fn resolve_for_download_appends_the_po_token_and_reports_the_format() {
+    use std::sync::{Arc, Mutex};
+    let inner_tube = mocked_inner_tube();
+    let reported = Arc::new(Mutex::new(None));
+    let sink = reported.clone();
+    let providers = StreamResolveProviders {
+        signature_timestamp: Some(Arc::new(|| Box::pin(async { Some(20000) }))),
+        resolved_format_handler: Some(Arc::new(move |info| {
+            *sink.lock().unwrap() = Some(info);
+            Box::pin(async {})
+        })),
+        ..StreamResolveProviders::none()
+    };
+    let options = StreamResolveOptions {
+        for_download: true,
+        download_quality: DownloadQuality::High,
+        streaming_data_po_token: Some("p+t".into()),
+        ..StreamResolveOptions::default()
+    };
+    let result = StreamResolver::resolve(
+        "WlTlUseVt7E",
+        YouTubeClient::WEB_REMIX,
+        &inner_tube,
+        &options,
+        &providers,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.itag, 140);
+    assert!(
+        result.stream_url.ends_with("pot=p%2Bt"),
+        "{}",
+        result.stream_url
+    );
+    assert_eq!(result.client_name, "WEB_REMIX");
+    let info = reported.lock().unwrap().clone().unwrap();
+    assert_eq!(info.itag, 140);
+    assert_eq!(info.video_id, "WlTlUseVt7E");
+    assert!(info.content_length > 0);
+    assert!(info.codecs.starts_with("mp4a"), "{}", info.codecs);
+    assert!(info.playback_url.is_some());
+
+    // A preferred format still in the response wins over the download pick.
+    let preferred = StreamResolveOptions {
+        preferred_format: Some(Format {
+            itag: Some(251),
+            ..Format::default()
+        }),
+        ..options
+    };
+    let result = StreamResolver::resolve(
+        "WlTlUseVt7E",
+        YouTubeClient::VISION_OS,
+        &inner_tube,
+        &preferred,
+        &StreamResolveProviders::none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.itag, 251);
+    // VISIONOS takes no web PoToken.
+    assert!(!result.stream_url.contains("pot="));
+}
+
+#[tokio::test]
 async fn resolve_duration_reads_length_seconds_and_caches_it() {
     let inner_tube = mocked_inner_tube();
     assert_eq!(inner_tube.fetch_duration("WlTlUseVt7E").await.unwrap(), 258);
@@ -249,4 +314,157 @@ fn stream_cache_tolerates_an_absurd_expiry() {
     let cache = StreamCache::default();
     cache.set("abcdefghijk", result.clone());
     assert_eq!(cache.get("abcdefghijk"), Some(result));
+}
+
+#[tokio::test]
+async fn resolve_first_valid_keeps_non_aac_aside_and_mints_one_po_token() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use swiftytube::po_token::po_token_result::PoTokenResult;
+    use swiftytube::streaming::client_fallback_chain::FallbackClient;
+    use swiftytube::streaming::stream_fallback::{FallbackPolicy, StreamResolveRequest};
+
+    let inner_tube = mocked_inner_tube();
+    let cache = StreamCache::default();
+    let mints = Arc::new(AtomicUsize::new(0));
+    let counter = mints.clone();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let sink = asked.clone();
+    let providers = StreamResolveProviders {
+        po_token_provider: Some(Arc::new(move |video_id| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            sink.lock().unwrap().push(video_id);
+            Box::pin(async {
+                Some(PoTokenResult {
+                    player_request_po_token: "pr".into(),
+                    streaming_data_po_token: "sd".into(),
+                })
+            })
+        })),
+        ..StreamResolveProviders::none()
+    };
+    let no_validation = FallbackPolicy {
+        validate_streams: false,
+        ..FallbackPolicy::DOWNLOAD
+    };
+    let web = FallbackClient::new(YouTubeClient::WEB_REMIX, false);
+    let request = StreamResolveRequest {
+        video_id: "WlTlUseVt7E".into(),
+        chain: vec![web, web],
+        options: StreamResolveOptions::default(),
+        policy: no_validation,
+    };
+    // Both clients return opus: the first one comes back as the fallback.
+    let result = StreamFallback::resolve_first_valid(&request, &inner_tube, &cache, &providers)
+        .await
+        .unwrap();
+    assert_eq!(result.itag, 251);
+    assert!(
+        result.stream_url.ends_with("pot=sd"),
+        "{}",
+        result.stream_url
+    );
+    assert_eq!(mints.load(Ordering::SeqCst), 1);
+    assert_eq!(*asked.lock().unwrap(), ["WlTlUseVt7E"]);
+
+    // Download options pick AAC, returned at once and never cached.
+    let download = StreamResolveRequest {
+        options: StreamResolveOptions {
+            for_download: true,
+            ..StreamResolveOptions::default()
+        },
+        ..request
+    };
+    let result = StreamFallback::resolve_first_valid(&download, &inner_tube, &cache, &providers)
+        .await
+        .unwrap();
+    assert_eq!(result.itag, 140);
+    assert!(cache.get("WlTlUseVt7E").is_none());
+}
+
+#[tokio::test]
+async fn resolve_first_valid_caches_playback_and_reports_total_failure() {
+    use swiftytube::streaming::client_fallback_chain::FallbackClient;
+    use swiftytube::streaming::stream_error::StreamError;
+    use swiftytube::streaming::stream_fallback::{FallbackPolicy, StreamResolveRequest};
+
+    let inner_tube = mocked_inner_tube();
+    let cache = StreamCache::default();
+    let providers = StreamResolveProviders::none();
+    let playback = StreamResolveRequest {
+        video_id: "WlTlUseVt7E".into(),
+        chain: vec![FallbackClient::new(YouTubeClient::VISION_OS, false)],
+        options: StreamResolveOptions::default(),
+        policy: FallbackPolicy {
+            validate_streams: false,
+            ..FallbackPolicy::PLAYBACK
+        },
+    };
+    let result = StreamFallback::resolve_first_valid(&playback, &inner_tube, &cache, &providers)
+        .await
+        .unwrap();
+    assert_eq!(result.itag, 251);
+    assert!(!result.stream_url.contains("pot="));
+    assert_eq!(cache.get("WlTlUseVt7E"), Some(result.clone()));
+
+    // A cache hit needs no client at all.
+    let cached = StreamResolveRequest {
+        chain: Vec::new(),
+        ..playback.clone()
+    };
+    let hit = StreamFallback::resolve_first_valid(&cached, &inner_tube, &cache, &providers)
+        .await
+        .unwrap();
+    assert_eq!(hit, result);
+
+    let empty = StreamResolveRequest {
+        video_id: "nothingHere".into(),
+        ..cached
+    };
+    let error = StreamFallback::resolve_first_valid(&empty, &inner_tube, &cache, &providers)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StreamError::AllClientsFailed), "{error:?}");
+}
+
+#[tokio::test]
+async fn resolve_video_splits_video_and_audio_without_muxed_formats() {
+    use swiftytube::streaming::client_fallback_chain::FallbackClient;
+    use swiftytube::streaming::stream_error::StreamError;
+    use swiftytube::streaming::stream_fallback::{
+        FallbackPolicy, StreamResolveRequest, VideoStream,
+    };
+
+    let inner_tube = mocked_inner_tube();
+    let request = StreamResolveRequest {
+        video_id: "WlTlUseVt7E".into(),
+        chain: vec![FallbackClient::new(YouTubeClient::VISION_OS, false)],
+        options: StreamResolveOptions::default(),
+        policy: FallbackPolicy::PLAYBACK,
+    };
+    let providers = StreamResolveProviders::none();
+    let stream = StreamFallback::resolve_video(&request, &inner_tube, &providers)
+        .await
+        .unwrap();
+    let VideoStream::Split {
+        video,
+        audio,
+        duration,
+    } = stream
+    else {
+        panic!("expected a split stream, got {stream:?}");
+    };
+    assert!(video.starts_with("https://"));
+    assert!(audio.starts_with("https://"));
+    assert_ne!(video, audio);
+    assert_eq!(duration, Some(258));
+
+    let none = StreamResolveRequest {
+        chain: Vec::new(),
+        ..request
+    };
+    let error = StreamFallback::resolve_video(&none, &inner_tube, &providers)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StreamError::NoSuitableFormat), "{error:?}");
 }

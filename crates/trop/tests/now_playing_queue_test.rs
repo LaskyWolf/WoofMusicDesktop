@@ -1,4 +1,4 @@
-use trop::audio::now_playing::{Queue, SavedQueue};
+use trop::audio::now_playing::{PlayerDefaults, Queue, SavedQueue};
 use trop::networking::models::yt_item::SongItem;
 
 fn song(id: &str) -> SongItem {
@@ -37,6 +37,32 @@ fn set_drops_unavailable_songs_and_keeps_the_start() {
     }
     queue.set(&[unavailable("x")], 0);
     assert!(queue.songs.is_empty());
+}
+
+#[test]
+fn songs_that_cannot_play_are_passed_over_both_ways() {
+    let saved = |song: &SongItem| ["a", "e"].contains(&song.video_id.as_str());
+    let mut queue = queue(&["a", "b", "c", "d", "e"], 2);
+    assert_eq!(queue.next_index(saved), Some(4));
+    assert_eq!(queue.previous_index(saved), Some(0));
+    assert_eq!(queue.next_index(|_| true), Some(3));
+    assert_eq!(queue.previous_index(|_| true), Some(1));
+    queue.index = 4;
+    assert_eq!(queue.next_index(saved), None);
+    queue.index = 0;
+    assert_eq!(queue.previous_index(saved), None);
+}
+
+#[test]
+fn another_version_also_takes_the_place_from_before_shuffle() {
+    let mut queue = queue(&["a", "b", "c"], 1);
+    queue.shuffle();
+    let current = queue.index;
+    queue.replace_current(song("video"));
+    assert_eq!(queue.songs[current].video_id, "video");
+    queue.unshuffle();
+    assert_eq!(ids(&queue), ["a", "video", "c"]);
+    assert_eq!(queue.index, 1);
 }
 
 #[test]
@@ -81,6 +107,18 @@ fn shuffle_keeps_the_current_song_and_unshuffle_restores_the_order() {
 }
 
 #[test]
+fn unshuffle_stays_on_a_play_next_song() {
+    let mut queue = queue(&["a", "b", "c", "d"], 1);
+    queue.shuffle();
+    queue.enqueue_next(song("next"));
+    queue.move_to(2);
+    assert_eq!(queue.song().unwrap().video_id, "next");
+    queue.unshuffle();
+    assert_eq!(queue.song().unwrap().video_id, "next");
+    assert_eq!(ids(&queue), ["a", "b", "next", "c", "d"]);
+}
+
+#[test]
 fn remove_and_move_keep_the_current_song() {
     let mut queue = queue(&["a", "b", "c", "d"], 2);
     queue.remove(0);
@@ -106,7 +144,8 @@ fn a_saved_queue_comes_back_with_its_song_play_next_and_shuffle() {
     saved.save(&path).unwrap();
     let restored = Queue::restored(&SavedQueue::load(&path)).unwrap();
     assert!(restored.is_saved_as(&saved));
-    assert_eq!(restored.next_song().map(|s| s.video_id.as_str()), Some("n"));
+    let next = restored.next_index(|_| true).unwrap();
+    assert_eq!(restored.songs[next].video_id, "n");
 
     // An empty queue removes the file, like Swift removing its keys.
     SavedQueue::default().save(&path).unwrap();
@@ -145,7 +184,9 @@ fn queue_edge_cases_do_not_panic() {
     empty.remove(0);
     empty.shuffle();
     empty.unshuffle();
-    assert!(empty.song().is_none() && !empty.has_next() && !empty.has_previous());
+    assert!(empty.song().is_none());
+    assert_eq!(empty.next_index(|_| true), None);
+    assert_eq!(empty.previous_index(|_| true), None);
 
     let mut one = queue(&["a"], 0);
     one.shuffle();
@@ -154,4 +195,23 @@ fn queue_edge_cases_do_not_panic() {
     one.remove(0);
     one.unshuffle();
     assert_eq!((ids(&one), one.index), (vec!["a"], 0));
+}
+
+/// A settings file from before the board keeps its settings.
+#[test]
+fn player_defaults_without_a_board_still_load() {
+    let saved = PlayerDefaults {
+        volume: 0.4,
+        board: Some(vec![("queue".into(), "tall".into())]),
+        ..PlayerDefaults::default()
+    };
+    let mut json = serde_json::to_value(&saved).unwrap();
+    assert!(
+        json.as_object_mut()
+            .unwrap()
+            .remove("desktop.board")
+            .is_some()
+    );
+    let old: PlayerDefaults = serde_json::from_value(json).unwrap();
+    assert_eq!((old.volume, old.board), (0.4, None));
 }

@@ -82,92 +82,19 @@ fn romanize_unpointed_word(word: &str) -> String {
     }
     let chars: Vec<char> = word.chars().collect();
     let s: Vec<u32> = chars.iter().map(|&c| c as u32).collect();
-    let base = |index: usize| s.get(index).copied().unwrap_or(0);
 
     let mut phonemes: Vec<Phoneme> = Vec::new();
     let mut i = 0;
     while i < s.len() {
-        let value = s[i];
-        let is_last = i == s.len() - 1;
-        let next = base(i + 1);
-        let prev = if i > 0 { s[i - 1] } else { 0 };
-        let mut add = |text: &str, vowel: bool| phonemes.push((text.to_string(), vowel));
-
-        match value {
-            // א: vowel marker in ktiv male.
-            0x05D0 => {
-                if i == 0 && next == 0x05D5 {
-                    add("o", true);
-                    i += 2;
-                    continue;
-                }
-                if i == 0 && next == 0x05D9 {
-                    add("ei", true);
-                    i += 1;
-                    continue;
-                }
-                add("a", true);
-            }
-            // ה
-            0x05D4 => {
-                if i == 0 && next == 0x05D5 {
-                    add("ho", true);
-                    i += 2;
-                    continue;
-                }
-                if i == 0 && next == 0x05D9 {
-                    add("hi", true);
-                    i += 2;
-                    continue;
-                }
-                if i == 0 {
-                    add("ha", true);
-                } else if is_last {
-                    add("a", true);
-                } else {
-                    add("h", false);
-                }
-            }
-            // ו
-            0x05D5 => {
-                if i == 0 {
-                    add("ve", true);
-                } else if prev == 0x05D5 {
-                    add("v", false);
-                } else if is_last {
-                    add("u", true);
-                } else {
-                    add("o", true);
-                }
-            }
-            // י
-            0x05D9 => {
-                if i == 0 {
-                    add("y", false);
-                } else {
-                    add("i", true);
-                }
-            }
-            // ע: silent glottal, usually a vowel marker. Before a word-initial י, the י carries the vowel.
-            0x05E2 => {
-                if !(i == 0 && next == 0x05D9) {
-                    add("a", true);
-                }
-            }
-            // ב
-            0x05D1 => add(if i == 0 { "b" } else { "v" }, false),
-            // ך (לך → lech)
-            0x05DA => add("ech", true),
-            // כ
-            0x05DB => add(if i == 0 { "k" } else { "ch" }, false),
-            // פ / ף
-            0x05E4 | 0x05E3 => add(if i == 0 && value == 0x05E4 { "p" } else { "f" }, false),
-            _ => match unpointed_simple(value) {
-                Some(mapped) => add(mapped, false),
-                None => add(&chars[i].to_string(), false),
-            },
+        let Some((text, vowel, letters)) = unpointed_letter(&s, i) else {
+            phonemes.push((chars[i].to_string(), false));
+            i += 1;
+            continue;
+        };
+        if !text.is_empty() {
+            phonemes.push((text.to_string(), vowel));
         }
-        i += 1;
+        i += letters;
     }
 
     // Epenthetic "e" between adjacent consonants keeps ktiv-chaser words readable (שמש → shemesh).
@@ -175,6 +102,70 @@ fn romanize_unpointed_word(word: &str) -> String {
         .into_iter()
         .map(|p| p.0)
         .collect()
+}
+
+/// The unpointed letter at `i`: its sound (empty when silent), whether that
+/// is a vowel, and how many letters it reads. `None` for a letter without a rule.
+fn unpointed_letter(s: &[u32], i: usize) -> Option<(&'static str, bool, usize)> {
+    let value = s[i];
+    let first = i == 0;
+    let last = i == s.len() - 1;
+    let next = s.get(i + 1).copied().unwrap_or(0);
+    let consonant = |text| Some((text, false, 1));
+    match value {
+        0x05D0 => Some(unpointed_alef(first, next)),
+        0x05D4 => Some(unpointed_he(first, last, next)),
+        0x05D5 => Some(unpointed_vav(first, last, i > 0 && s[i - 1] == 0x05D5)),
+        // י
+        0x05D9 if first => consonant("y"),
+        0x05D9 => Some(("i", true, 1)),
+        // ע: silent glottal, usually a vowel marker. Before a word-initial י, the י carries the vowel.
+        0x05E2 if first && next == 0x05D9 => Some(("", true, 1)),
+        0x05E2 => Some(("a", true, 1)),
+        // ב
+        0x05D1 => consonant(if first { "b" } else { "v" }),
+        // ך (לך → lech)
+        0x05DA => Some(("ech", true, 1)),
+        // כ
+        0x05DB => consonant(if first { "k" } else { "ch" }),
+        // פ / ף
+        0x05E4 if first => consonant("p"),
+        0x05E4 | 0x05E3 => consonant("f"),
+        _ => unpointed_simple(value).map(|mapped| (mapped, false, 1)),
+    }
+}
+
+/// א: a vowel marker in ktiv male.
+fn unpointed_alef(first: bool, next: u32) -> (&'static str, bool, usize) {
+    match next {
+        0x05D5 if first => ("o", true, 2),
+        0x05D9 if first => ("ei", true, 1),
+        _ => ("a", true, 1),
+    }
+}
+
+/// ה: "ha"/"ho"/"hi" opening a word, "a" closing it, "h" inside.
+fn unpointed_he(first: bool, last: bool, next: u32) -> (&'static str, bool, usize) {
+    match next {
+        0x05D5 if first => ("ho", true, 2),
+        0x05D9 if first => ("hi", true, 2),
+        _ if first => ("ha", true, 1),
+        _ if last => ("a", true, 1),
+        _ => ("h", false, 1),
+    }
+}
+
+/// ו: "ve" opening a word, a consonant after another ו, else a vowel.
+fn unpointed_vav(first: bool, last: bool, after_vav: bool) -> (&'static str, bool, usize) {
+    if first {
+        ("ve", true, 1)
+    } else if after_vav {
+        ("v", false, 1)
+    } else if last {
+        ("u", true, 1)
+    } else {
+        ("o", true, 1)
+    }
 }
 
 /// Context-free sounds; the position-dependent letters (ב כ ך פ ף ו י ע א ה) are handled above.
@@ -194,155 +185,179 @@ fn unpointed_simple(v: u32) -> Option<&'static str> {
 fn romanize_pointed(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let s: Vec<u32> = chars.iter().map(|&c| c as u32).collect();
-    let mut out = String::new();
+    let mut reader = PointedReader {
+        out: String::new(),
+        at_word_start: true,
+        previous_had_sheva: false,
+        previous_nikud: None,
+    };
     let mut i = 0;
-    let mut at_word_start = true;
-    let mut previous_had_sheva = false;
-    let mut previous_nikud: Option<u32> = None;
-
     while i < s.len() {
-        let value = s[i];
-
-        if !is_base(value) {
-            out.push(chars[i]);
-            at_word_start = true;
+        if !is_base(s[i]) {
+            reader.out.push(chars[i]);
+            reader.at_word_start = true;
             i += 1;
             continue;
         }
+        let points = Points::after(&s, i);
+        reader.letter(&s, i, &points);
+        i = points.end;
+    }
+    reader.out
+}
 
-        // Collect the points attached to this letter.
-        let mut j = i + 1;
-        let mut has_dagesh = false;
-        let mut sin_dot = false;
-        let mut nikud: Option<u32> = None;
-        while j < s.len() && is_point(s[j]) {
-            match s[j] {
-                0x05BC => has_dagesh = true,
-                0x05C2 => sin_dot = true,
-                point @ 0x05B0..=0x05BB => nikud = Some(point),
+/// The points attached to one base letter.
+struct Points {
+    /// Index just past the points.
+    end: usize,
+    has_dagesh: bool,
+    sin_dot: bool,
+    nikud: Option<u32>,
+}
+
+impl Points {
+    /// The points after the base letter at `i`.
+    fn after(s: &[u32], i: usize) -> Self {
+        let mut points = Points {
+            end: i + 1,
+            has_dagesh: false,
+            sin_dot: false,
+            nikud: None,
+        };
+        while points.end < s.len() && is_point(s[points.end]) {
+            match s[points.end] {
+                0x05BC => points.has_dagesh = true,
+                0x05C2 => points.sin_dot = true,
+                point @ 0x05B0..=0x05BB => points.nikud = Some(point),
                 _ => {} // cantillation etc.
             }
-            j += 1;
+            points.end += 1;
         }
-
-        let mut vowel = vowel_sound(
-            nikud,
-            at_word_start,
-            previous_had_sheva,
-            has_dagesh,
-            is_begadkefat(value),
-            j,
-            &s,
-        );
-        let had_sheva = nikud == Some(0x05B0);
-
-        // ו: shuruk, holam male, or consonant vav. A bare vav after o/u is a silent mater.
-        if value == 0x05D5 {
-            if has_dagesh {
-                out.push('u');
-            } else if nikud == Some(0x05B9) {
-                out.push('o');
-            } else if !(nikud.is_none() && ends_with_any(&out, "ou")) {
-                out.push('v');
-                out.push_str(vowel);
-            }
-            previous_had_sheva = had_sheva;
-            previous_nikud = nikud;
-            at_word_start = false;
-            i = j;
-            continue;
-        }
-
-        // יִ: hiriq male; word-initially the yod is a consonant ("yi").
-        if value == 0x05D9 && nikud == Some(0x05B4) {
-            out.push_str(if at_word_start { "yi" } else { "i" });
-            previous_had_sheva = false;
-            previous_nikud = nikud;
-            at_word_start = false;
-            i = j;
-            continue;
-        }
-
-        let mut consonant = consonant(value, has_dagesh, sin_dot);
-
-        // Alef and ayin are silent, except a hataf vowel right after another vowel keeps
-        // its break audible (הַאֲזִין → ha'azin).
-        if value == 0x05D0 || value == 0x05E2 {
-            consonant = "";
-            let is_hataf = matches!(nikud, Some(0x05B1..=0x05B3));
-            if is_hataf && !vowel.is_empty() && ends_with_any(&out, "aeiou") {
-                out.push('\'');
-            }
-        }
-
-        // Word-final ה is silent.
-        if value == 0x05D4 && (j >= s.len() || !is_base(s[j])) {
-            consonant = "";
-        }
-
-        // Bare yod: silent after "i", male "i" after tsere/segol.
-        if nikud.is_none() && value == 0x05D9 {
-            if ends_with_any(&out, "i") {
-                consonant = "";
-            } else if matches!(previous_nikud, Some(0x05B5 | 0x05B6)) {
-                consonant = "";
-                vowel = "i";
-            }
-        }
-
-        out.push_str(consonant);
-        out.push_str(vowel);
-
-        previous_had_sheva = had_sheva;
-        previous_nikud = nikud;
-        at_word_start = false;
-        i = j;
+        points
     }
-    out
+}
+
+/// Pointed text written so far and what the next letter needs to know.
+struct PointedReader {
+    out: String,
+    at_word_start: bool,
+    previous_had_sheva: bool,
+    previous_nikud: Option<u32>,
+}
+
+impl PointedReader {
+    /// Writes the base letter at `i` with its points.
+    fn letter(&mut self, s: &[u32], i: usize, points: &Points) {
+        let value = s[i];
+        let vowel = self.vowel(s, value, points);
+        if value == 0x05D5 {
+            self.vav(points, vowel);
+        } else if value == 0x05D9 && points.nikud == Some(0x05B4) {
+            // יִ: hiriq male; word-initially the yod is a consonant ("yi").
+            self.out
+                .push_str(if self.at_word_start { "yi" } else { "i" });
+        } else {
+            self.consonant_and_vowel(s, i, points, vowel);
+        }
+        self.previous_had_sheva = points.nikud == Some(0x05B0);
+        self.previous_nikud = points.nikud;
+        self.at_word_start = false;
+    }
+
+    /// Vowel sound of the niqqud point on `value`.
+    fn vowel(&self, s: &[u32], value: u32, points: &Points) -> &'static str {
+        match points.nikud {
+            // Sheva na (vocal): word-initial, second of two shevas, or under a dagesh'd
+            // non-begadkefat letter.
+            Some(0x05B0) => {
+                let under_dagesh = points.has_dagesh && !is_begadkefat(value);
+                if self.at_word_start || self.previous_had_sheva || under_dagesh {
+                    "e"
+                } else {
+                    ""
+                }
+            }
+            // Qamats qatan (short "o") before a sheva-letter; otherwise long "a".
+            Some(0x05B8) => {
+                if next_base_has_sheva(points.end, s) {
+                    "o"
+                } else {
+                    "a"
+                }
+            }
+            Some(0x05B3) => "o",          // hataf qamats
+            Some(0x05B1) => "e",          // hataf segol
+            Some(0x05B2) => "a",          // hataf patah
+            Some(0x05B4) => "i",          // hiriq
+            Some(0x05B5 | 0x05B6) => "e", // tsere, segol
+            Some(0x05B7) => "a",          // patah
+            Some(0x05B9) => "o",          // holam
+            Some(0x05BB) => "u",          // qubuts
+            _ => "",
+        }
+    }
+
+    /// ו: shuruk, holam male, or consonant vav. A bare vav after o/u is a silent mater.
+    fn vav(&mut self, points: &Points, vowel: &str) {
+        if points.has_dagesh {
+            self.out.push('u');
+        } else if points.nikud == Some(0x05B9) {
+            self.out.push('o');
+        } else if !(points.nikud.is_none() && ends_with_any(&self.out, "ou")) {
+            self.out.push('v');
+            self.out.push_str(vowel);
+        }
+    }
+
+    /// Any other letter: its consonant, silent where Hebrew drops it, then its vowel.
+    fn consonant_and_vowel(&mut self, s: &[u32], i: usize, points: &Points, vowel: &'static str) {
+        let value = s[i];
+        let mut vowel = vowel;
+        let mut consonant = consonant(value, points.has_dagesh, points.sin_dot);
+
+        // Alef and ayin are silent.
+        if matches!(value, 0x05D0 | 0x05E2) {
+            consonant = "";
+            self.glottal_break(points, vowel);
+        }
+        // Word-final ה is silent.
+        if value == 0x05D4 && !s.get(points.end).is_some_and(|&v| is_base(v)) {
+            consonant = "";
+        }
+        if points.nikud.is_none() && value == 0x05D9 {
+            (consonant, vowel) = self.bare_yod(consonant, vowel);
+        }
+
+        self.out.push_str(consonant);
+        self.out.push_str(vowel);
+    }
+
+    /// A silent alef or ayin with a hataf vowel right after another vowel
+    /// keeps its break audible (הַאֲזִין → ha'azin).
+    fn glottal_break(&mut self, points: &Points, vowel: &str) {
+        let is_hataf = matches!(points.nikud, Some(0x05B1..=0x05B3));
+        if is_hataf && !vowel.is_empty() && ends_with_any(&self.out, "aeiou") {
+            self.out.push('\'');
+        }
+    }
+    /// Bare yod: silent after "i", male "i" after tsere/segol.
+    fn bare_yod(
+        &self,
+        consonant: &'static str,
+        vowel: &'static str,
+    ) -> (&'static str, &'static str) {
+        if ends_with_any(&self.out, "i") {
+            ("", vowel)
+        } else if matches!(self.previous_nikud, Some(0x05B5 | 0x05B6)) {
+            ("", "i")
+        } else {
+            (consonant, vowel)
+        }
+    }
 }
 
 fn ends_with_any(s: &str, set: &str) -> bool {
     s.chars().last().is_some_and(|c| set.contains(c))
-}
-
-/// Vowel sound of a niqqud point on the letter whose points end at `next_base_index`.
-fn vowel_sound(
-    nikud: Option<u32>,
-    at_word_start: bool,
-    previous_had_sheva: bool,
-    has_dagesh: bool,
-    is_begadkefat: bool,
-    next_base_index: usize,
-    s: &[u32],
-) -> &'static str {
-    match nikud {
-        // Sheva na (vocal): word-initial, second of two shevas, or under a dagesh'd
-        // non-begadkefat letter.
-        Some(0x05B0) => {
-            if at_word_start || previous_had_sheva || (has_dagesh && !is_begadkefat) {
-                "e"
-            } else {
-                ""
-            }
-        }
-        // Qamats qatan (short "o") before a sheva-letter; otherwise long "a".
-        Some(0x05B8) => {
-            if next_base_has_sheva(next_base_index, s) {
-                "o"
-            } else {
-                "a"
-            }
-        }
-        Some(0x05B3) => "o",          // hataf qamats
-        Some(0x05B1) => "e",          // hataf segol
-        Some(0x05B2) => "a",          // hataf patah
-        Some(0x05B4) => "i",          // hiriq
-        Some(0x05B5 | 0x05B6) => "e", // tsere, segol
-        Some(0x05B7) => "a",          // patah
-        Some(0x05B9) => "o",          // holam
-        Some(0x05BB) => "u",          // qubuts
-        _ => "",
-    }
 }
 
 /// Whether the next base letter from `index` carries a sheva.

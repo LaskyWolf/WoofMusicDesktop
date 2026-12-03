@@ -2,9 +2,8 @@
 //! Swift's defaults and `UserDefaults` keys. Missing keys read as the defaults.
 //! The transition settings live in `audio::crossfade::TransitionSettings`.
 //!
-//! Not ported: theme mode and the left-handed tab bar (the desktop app has
-//! one dark look and no tab bar), player style, artwork swipe, Listen
-//! Together, Wi-Fi Only downloads (the desktop cannot tell a metered
+//! Not ported: the left-handed tab bar (the desktop app has no tab bar),
+//! artwork swipe, Listen Together, Wi-Fi Only downloads (the desktop cannot tell a metered
 //! connection) and translation. The equalizer lives in
 //! `audio::now_playing::PlayerDefaults`.
 
@@ -40,7 +39,7 @@ impl LyricsAlignment {
     }
 }
 
-/// How Library shows playlists, albums, artists and podcasts.
+/// How an open shelf of Library shows its playlists, albums, artists or podcasts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LibraryLayout {
@@ -60,6 +59,50 @@ impl LibraryLayout {
     }
 }
 
+/// The order of Library's playlists, albums, artists and podcasts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibrarySort {
+    #[default]
+    Saved,
+    Name,
+}
+
+impl LibrarySort {
+    pub const ALL: [Self; 2] = [Self::Saved, Self::Name];
+}
+
+impl std::fmt::Display for LibrarySort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Saved => "Recently saved",
+            Self::Name => "Name",
+        })
+    }
+}
+
+/// Swift `ThemeMode`: follow the desktop, or always light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayerBackgroundStyle {
@@ -75,6 +118,27 @@ impl PlayerBackgroundStyle {
         match self {
             Self::Dynamic => "Album Art",
             Self::Solid => "Solid",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerStyle {
+    /// The cover spreads behind the controls.
+    #[default]
+    Immersive,
+    /// The cover sits in its own rounded square.
+    Card,
+}
+
+impl PlayerStyle {
+    pub const ALL: [Self; 2] = [Self::Immersive, Self::Card];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Immersive => "Immersive",
+            Self::Card => "Card",
         }
     }
 }
@@ -106,7 +170,21 @@ pub fn load_keeping_valid_keys<T: Default + serde::de::DeserializeOwned>(path: &
     serde_json::from_value(map.into()).unwrap_or_default()
 }
 
-/// Swift `QuickPicksSize`: columns x rows of square cards on Home.
+/// Writes a temporary file and renames it over `path`, so a crash or a
+/// second save never leaves half a file. Saves are serialised.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Swift `QuickPicksSize`: how many square cards a page of Quick Picks shows
+/// on Home. Six are three rows of two here, where Swift's are two of three.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuickPicksSize {
     #[serde(rename = "3x2")]
@@ -127,11 +205,11 @@ impl QuickPicksSize {
     }
 
     pub fn columns(self) -> usize {
-        3
+        if self == Self::Grid3x2 { 2 } else { 3 }
     }
 
     pub fn rows(self) -> usize {
-        if self == Self::Grid3x2 { 2 } else { 3 }
+        3
     }
 
     pub fn per_page(self) -> usize {
@@ -151,6 +229,13 @@ pub const COUNTRIES: [&str; 14] = [
     "US", "GB", "CA", "AU", "FR", "DE", "ES", "IT", "PT", "JP", "KR", "MX", "BR", "IN",
 ];
 
+/// Swift `AccentPreset.all` by name; the app keeps the colours. `Default` is
+/// the desktop's own and Swift's Default Blue is `Blue`.
+pub const ACCENT_NAMES: [&str; 13] = [
+    "Default", "Blue", "Red", "Orange", "Amber", "Green", "Teal", "Cyan", "Purple", "Pink",
+    "Indigo", "Lime", "Brown",
+];
+
 /// Swift `defaultTab`: Home, Library, Explore, Search.
 pub const DEFAULT_TABS: [&str; 4] = ["Home", "Library", "Explore", "Search"];
 
@@ -158,11 +243,17 @@ pub const DEFAULT_TABS: [&str; 4] = ["Home", "Library", "Explore", "Search"];
 #[serde(default)]
 pub struct SettingsStore {
     // Appearance
+    #[serde(rename = "settings.themeMode")]
+    pub theme_mode: ThemeMode,
     /// The name of an accent preset; the app keeps the colours.
     #[serde(rename = "settings.accentName")]
     pub accent_name: String,
     #[serde(rename = "settings.libraryLayout")]
     pub library_layout: LibraryLayout,
+    #[serde(rename = "settings.librarySort")]
+    pub library_sort: LibrarySort,
+    #[serde(rename = "settings.playerStyle")]
+    pub player_style: PlayerStyle,
     #[serde(rename = "settings.playerBackgroundStyle")]
     pub player_background_style: PlayerBackgroundStyle,
     /// Index into `DEFAULT_TABS`.
@@ -194,6 +285,9 @@ pub struct SettingsStore {
     /// A song picked while paused stays paused.
     #[serde(rename = "settings.persistentPlayPause")]
     pub persistent_play_pause: bool,
+    /// Music videos show their cover, and their picture never loads.
+    #[serde(rename = "settings.hideVideos")]
+    pub hide_videos: bool,
     /// A radio of the last song plays when the queue runs out.
     #[serde(rename = "settings.autoplaySimilar")]
     pub autoplay_similar: bool,
@@ -236,6 +330,11 @@ pub struct SettingsStore {
     #[serde(rename = "lyricsProviderOrder")]
     pub lyrics_provider_order: Vec<String>,
 
+    /// A show's speed other than 1× was picked, on any device (the Time
+    /// Bender badge). It never turns false again.
+    #[serde(rename = "settings.timeBender")]
+    pub time_bender: bool,
+
     // Privacy
     #[serde(rename = "settings.trackPlayHistory")]
     pub track_play_history: bool,
@@ -254,6 +353,9 @@ pub struct SettingsStore {
     /// "2026-9": the month whose Recap card ✕ hid from Home.
     #[serde(rename = "recap.dismissedMonth")]
     pub recap_dismissed_month: String,
+    /// When the saved session that ✕ hid was saved.
+    #[serde(rename = "devices.hiddenSession")]
+    pub hidden_session: i64,
 
     // Listen Together
     #[serde(rename = "settings.listenTogetherServerURL")]
@@ -278,8 +380,11 @@ pub struct SettingsStore {
 impl Default for SettingsStore {
     fn default() -> Self {
         Self {
+            theme_mode: ThemeMode::System,
             accent_name: "Default".to_owned(),
             library_layout: LibraryLayout::Grid,
+            library_sort: LibrarySort::Saved,
+            player_style: PlayerStyle::Immersive,
             player_background_style: PlayerBackgroundStyle::Dynamic,
             default_tab: 0,
             lyrics_alignment: LyricsAlignment::Center,
@@ -291,6 +396,7 @@ impl Default for SettingsStore {
             audio_normalization: false,
             gapless_playback: true,
             persistent_play_pause: false,
+            hide_videos: false,
             autoplay_similar: true,
             persist_queue: false,
             download_quality: DownloadQuality::Auto,
@@ -305,12 +411,14 @@ impl Default for SettingsStore {
             content_country: "US".to_owned(),
             disabled_lyrics_providers: Vec::new(),
             lyrics_provider_order: Vec::new(),
+            time_bender: false,
             track_play_history: true,
             track_search_history: true,
             is_incognito: false,
             search_history: Vec::new(),
             search_sort: SearchSort::Relevant,
             recap_dismissed_month: String::new(),
+            hidden_session: 0,
             listen_together_server_url: crate::listen_together::DEFAULT_SERVER_URL.to_owned(),
             listen_together_username: String::new(),
             sync_artists: true,
@@ -336,17 +444,8 @@ impl SettingsStore {
         load_keeping_valid_keys(path)
     }
 
-    /// Writes a temporary file and renames it over `path`, so a crash or a
-    /// second save never leaves half a file. Saves are serialised.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
-        std::fs::rename(&tmp, path)
+        write_whole(path, &serde_json::to_vec(self)?)
     }
 
     /// The lyrics providers to ask, in order: the saved order with providers it
@@ -457,6 +556,10 @@ mod tests {
         assert!(settings.show_quick_picks);
         assert_eq!(settings.content_country, "US");
         assert_eq!(settings.lyrics_alignment, LyricsAlignment::Center);
+        assert_eq!(settings.theme_mode, ThemeMode::System);
+        let dark: SettingsStore =
+            serde_json::from_str(r#"{"settings.themeMode": "dark"}"#).unwrap();
+        assert_eq!(dark.theme_mode, ThemeMode::Dark);
     }
 
     #[test]

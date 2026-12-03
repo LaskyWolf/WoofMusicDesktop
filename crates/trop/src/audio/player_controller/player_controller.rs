@@ -116,6 +116,11 @@ impl MpvDeck {
             .find_map(|name| self.handle.get_property::<f64>(name).ok())
     }
 
+    /// Playback speed; 1 when unknown.
+    pub fn speed(&self) -> f64 {
+        self.handle.get_property("speed").unwrap_or(1.0)
+    }
+
     /// A number property; 0 when unset or not ready.
     fn double_property(&self, name: &str) -> f64 {
         self.handle.get_property(name).unwrap_or(0.0)
@@ -187,6 +192,11 @@ impl PlayerController {
 
     pub fn duration(&self) -> f64 {
         self.active_deck().double_property("duration")
+    }
+
+    /// Whether no sound comes out: it's paused, loading or buffering.
+    pub fn is_idle(&self) -> bool {
+        (self.active_deck().handle.get_property("core-idle")).unwrap_or(true)
     }
 
     pub fn play_state(&self) -> State {
@@ -311,6 +321,18 @@ impl PlayerController {
         Ok(spare)
     }
 
+    /// A deck of its own that nothing listens to, for sound beside the
+    /// queue (the Recap's music). It starts muted when the playing deck is.
+    pub fn lone_deck(&self) -> Result<MpvDeck, libmpv2::Error> {
+        let deck = MpvDeck {
+            handle: Arc::new(Self::create_handle()?),
+        };
+        if let Ok(mute) = self.active_deck().handle.get_property::<bool>("mute") {
+            let _ = deck.handle.set_property("mute", mute);
+        }
+        Ok(deck)
+    }
+
     /// The spare deck once it exists.
     pub fn spare(&self) -> Option<MpvDeck> {
         lock(&self.decks).spare.clone()
@@ -366,6 +388,22 @@ impl PlayerController {
             let _ = self
                 .active_deck()
                 .set("volume", &fmt(100.0 * volume.clamp(0.0, 1.0)));
+        }
+    }
+
+    /// This app's own volume in the system mixer (its row in KDE's audio
+    /// applet), 0–1. `None` until the sound output is open.
+    pub fn stream_volume(&self) -> Option<f64> {
+        let volume = self.active_deck().handle.get_property::<f64>("ao-volume");
+        volume.ok().map(|it| it / 100.0)
+    }
+
+    /// Sets that mixer volume on both decks, so a mix doesn't jump.
+    pub fn set_stream_volume(&self, volume: f64) {
+        let value = fmt(100.0 * volume.clamp(0.0, 1.0));
+        let _ = self.active_deck().set("ao-volume", &value);
+        if let Some(spare) = self.spare() {
+            let _ = spare.set("ao-volume", &value);
         }
     }
 
@@ -460,26 +498,43 @@ impl PlayerController {
         let tiers = [(true, true), (false, true), (true, false), (false, false)]
             .into_iter()
             .filter(|(bass, effects)| (has_bass || !bass) && (has_effects || !effects));
-        let mut accepted = (false, false);
-        let mut failure = None;
-        for (bass, effects) in tiers {
-            let chain = filter_chain(
+        let (accepted, failure) = Self::set_first_accepted_chain(deck, tiers, |bass, effects| {
+            filter_chain(
                 bass_gain,
                 echo_delay,
                 bass,
                 effects,
                 equalizer.as_deref(),
                 gain,
-            );
+            )
+        });
+        self.record_filter_support(accepted, failure);
+    }
+
+    /// Sets the first chain mpv accepts, from the richest tier down. Returns
+    /// the accepted `(bass, effects)` tier and the last failure when none was.
+    fn set_first_accepted_chain(
+        deck: &MpvDeck,
+        tiers: impl Iterator<Item = (bool, bool)>,
+        chain_for: impl Fn(bool, bool) -> String,
+    ) -> ((bool, bool), Option<(String, libmpv2::Error)>) {
+        let mut failure = None;
+        for (bass, effects) in tiers {
+            let chain = chain_for(bass, effects);
             match deck.set("af", &chain) {
-                Ok(()) => {
-                    accepted = (bass, effects);
-                    failure = None;
-                    break;
-                }
+                Ok(()) => return ((bass, effects), None),
                 Err(error) => failure = Some((chain, error)),
             }
         }
+        ((false, false), failure)
+    }
+
+    /// Turns off the filters mpv rejected and logs the first chain failure.
+    fn record_filter_support(
+        &self,
+        accepted: (bool, bool),
+        failure: Option<(String, libmpv2::Error)>,
+    ) {
         let mut shared = lock(&self.shared);
         if shared.has_effect_filters && !accepted.1 {
             shared.has_effect_filters = false;
@@ -524,9 +579,17 @@ impl PlayerController {
             ("cache-secs", "120"),
             ("demuxer-max-bytes", "200M"),
             ("gapless-audio", "yes"),
+            // The name the system's volume mixer shows for this sound.
+            ("audio-client-name", "WoofMusic"),
+            // The sound's title in the mixer, instead of the stream's address.
+            ("title", "WoofMusic"),
         ] {
             init.set_option(name, value)?;
         }
+        // Pulse first on Linux: PipeWire's own output names the app after the
+        // program file ("woofmusic"), Pulse uses `audio-client-name`.
+        #[cfg(target_os = "linux")]
+        init.set_option("ao", "pulse,pipewire,alsa")?;
         Ok(())
     }
 
@@ -561,19 +624,7 @@ impl PlayerController {
             }
             // The spare deck reports to the crossfade only.
             if lock(decks).active != *deck {
-                let mut shared = lock(shared);
-                match event {
-                    Some(Ok(Event::FileLoaded)) => shared.events.spare_loaded = true,
-                    Some(Err(error)) => {
-                        log::warn!("Spare deck failed to load: {error}");
-                        shared.events.spare_failed = true;
-                    }
-                    Some(Ok(Event::EndFile(reason))) if reason == mpv_end_file_reason::Error => {
-                        log::warn!("Spare deck failed to load: end of file with an error");
-                        shared.events.spare_failed = true;
-                    }
-                    _ => {}
-                }
+                Self::handle_spare_event(shared, event);
                 continue;
             }
             match event {
@@ -587,6 +638,23 @@ impl PlayerController {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The spare deck's event: it only tells the crossfade whether it loaded.
+    fn handle_spare_event(shared: &Mutex<Shared>, event: Option<Result<Event, libmpv2::Error>>) {
+        let mut shared = lock(shared);
+        match event {
+            Some(Ok(Event::FileLoaded)) => shared.events.spare_loaded = true,
+            Some(Err(error)) => {
+                log::warn!("Spare deck failed to load: {error}");
+                shared.events.spare_failed = true;
+            }
+            Some(Ok(Event::EndFile(reason))) if reason == mpv_end_file_reason::Error => {
+                log::warn!("Spare deck failed to load: end of file with an error");
+                shared.events.spare_failed = true;
+            }
+            _ => {}
         }
     }
 

@@ -4,6 +4,7 @@ pub mod activity;
 pub mod audio;
 pub mod database;
 pub mod detail;
+pub mod devices;
 pub mod discord;
 pub mod explore;
 pub mod history;

@@ -335,7 +335,7 @@ fn mirror_liked_songs_staggers_create_dates_in_remote_order() {
 #[test]
 fn unmark_stale_liked_songs_spares_recent_rows_and_ignores_an_empty_list() {
     let (store, _) = store();
-    for id in ["old", "listed"] {
+    for id in ["old", "listed", "local-mine"] {
         let mut song = SyncSong::skeleton(id, true, "");
         song.modify_date = UNIX_EPOCH;
         store.save_song(&song).unwrap();
@@ -357,6 +357,7 @@ fn unmark_stale_liked_songs_spares_recent_rows_and_ignores_an_empty_list() {
     assert!(!liked("old"));
     assert!(liked("listed"));
     assert!(liked("fresh"));
+    assert!(liked("local-mine"), "YouTube never lists it");
 }
 
 // MARK: - Songs
@@ -385,8 +386,7 @@ fn save_song_keeps_play_time_banked_after_the_song_was_read() {
         .unwrap();
 
     let mut read_before = store.fetch_song("play0000001").unwrap().unwrap();
-    db.increment_total_play_time("play0000001", 120_000)
-        .unwrap();
+    db.add_play_time("play0000001", None, 120_000).unwrap();
     read_before.liked = true;
     store.save_song(&read_before).unwrap();
 
@@ -409,7 +409,7 @@ async fn failed_like_rollback_keeps_play_time_banked_during_the_request() {
         // (banked once: the client retries a 500).
         banked.call_once(|| {
             playback
-                .increment_total_play_time("play0000002", 120_000)
+                .add_play_time("play0000002", None, 120_000)
                 .unwrap();
         });
         HttpResponse {

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -440,16 +440,16 @@ impl LyricsService {
     }
 
     fn set_defaults<const N: usize>(&self, values: [(String, Value); N]) {
+        // Two saves at once end with the newer values.
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
         let bytes = {
             let mut inner = self.inner();
             inner.defaults.extend(values);
             serde_json::to_vec(&inner.defaults)
         };
         let saved = bytes.map_err(std::io::Error::from).and_then(|bytes| {
-            if let Some(parent) = self.defaults_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&self.defaults_path, bytes)
+            crate::settings::settings_store::write_whole(&self.defaults_path, &bytes)
         });
         if let Err(error) = saved {
             log::error!("Saving the lyrics defaults failed: {error}");

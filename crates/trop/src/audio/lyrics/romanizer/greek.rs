@@ -15,32 +15,14 @@ impl LyricsRomanizer {
             let upper = c.is_uppercase();
 
             // Common digraphs first.
-            if let Some(&next) = chars.get(i + 1) {
-                let digraph = match (lower, lowercased(next)) {
-                    ('ο', 'υ') => Some(if upper { "OU" } else { "ou" }),
-                    ('α', 'υ') => Some(if upper { "Av" } else { "av" }),
-                    ('ε', 'υ') => Some(if upper { "Ev" } else { "ev" }),
-                    ('μ', 'π') => Some(if upper { "B" } else { "b" }),
-                    ('ν', 'τ') => Some(if upper { "D" } else { "d" }),
-                    // Double gamma is always the nasal [ŋɡ].
-                    ('γ', 'γ') => Some(if upper { "Ng" } else { "ng" }),
-                    // Hard g word-initially, nasal cluster medially.
-                    ('γ', 'κ') => Some(match (upper, at_word_start) {
-                        (true, true) => "G",
-                        (true, false) => "Ng",
-                        (false, true) => "g",
-                        (false, false) => "ng",
-                    }),
-                    ('γ', 'χ') => Some(if upper { "Nch" } else { "nch" }),
-                    ('γ', 'ξ') => Some(if upper { "Nx" } else { "nx" }),
-                    _ => None,
-                };
-                if let Some(digraph) = digraph {
-                    out.push_str(digraph);
-                    at_word_start = false;
-                    i += 2;
-                    continue;
-                }
+            if let Some(digraph) = chars
+                .get(i + 1)
+                .and_then(|&next| digraph(lower, lowercased(next), upper, at_word_start))
+            {
+                out.push_str(digraph);
+                at_word_start = false;
+                i += 2;
+                continue;
             }
 
             let mapped = greek(lower);
@@ -54,6 +36,37 @@ impl LyricsRomanizer {
         }
         out
     }
+}
+
+/// Common digraphs: both lowercase letters, then the lowercase and the
+/// capitalized reading.
+const DIGRAPHS: [(char, char, &str, &str); 8] = [
+    ('ο', 'υ', "ou", "OU"),
+    ('α', 'υ', "av", "Av"),
+    ('ε', 'υ', "ev", "Ev"),
+    ('μ', 'π', "b", "B"),
+    ('ν', 'τ', "d", "D"),
+    // Double gamma is always the nasal [ŋɡ].
+    ('γ', 'γ', "ng", "Ng"),
+    ('γ', 'χ', "nch", "Nch"),
+    ('γ', 'ξ', "nx", "Nx"),
+];
+
+/// The reading of the lowercase pair `first`, `second` when it is a digraph.
+fn digraph(first: char, second: char, upper: bool, at_word_start: bool) -> Option<&'static str> {
+    // Hard g word-initially, nasal cluster medially.
+    if (first, second) == ('γ', 'κ') {
+        return Some(match (upper, at_word_start) {
+            (true, true) => "G",
+            (true, false) => "Ng",
+            (false, true) => "g",
+            (false, false) => "ng",
+        });
+    }
+    DIGRAPHS
+        .iter()
+        .find(|&&(a, b, _, _)| (a, b) == (first, second))
+        .map(|&(_, _, lower, capital)| if upper { capital } else { lower })
 }
 
 fn lowercased(c: char) -> char {

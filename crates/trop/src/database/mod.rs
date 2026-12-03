@@ -22,10 +22,7 @@ pub trait Record: Sized {
 
 /// GRDB's `Date` encoding: UTC text `yyyy-MM-dd HH:mm:ss.SSS`, so text order is time order.
 pub fn date_text(date: SystemTime) -> String {
-    let ms = match date.duration_since(UNIX_EPOCH) {
-        Ok(after) => after.as_millis() as i64,
-        Err(before) => -(before.duration().as_millis() as i64),
-    };
+    let ms = to_millis(date);
     let (days, ms_of_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     let (year, month, day) = civil_from_days(days);
     format!(
@@ -101,7 +98,15 @@ pub(crate) fn date_value(date: Option<SystemTime>) -> Value {
     date.map(date_text).into()
 }
 
-fn from_millis(ms: i64) -> SystemTime {
+/// Milliseconds since 1970.
+pub fn to_millis(date: SystemTime) -> i64 {
+    match date.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_millis() as i64,
+        Err(before) => -(before.duration().as_millis() as i64),
+    }
+}
+
+pub(crate) fn from_millis(ms: i64) -> SystemTime {
     let span = Duration::from_millis(ms.unsigned_abs());
     if ms >= 0 {
         UNIX_EPOCH + span

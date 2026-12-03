@@ -78,33 +78,12 @@ impl BrowseLens {
     /// `activeAccountHeaderRenderer` / `musicAccountHeaderRenderer` with a
     /// name or a photo.
     pub fn signed_in_account(json: &JsonDict) -> Option<SignedInAccount> {
-        fn scalar_text(node: Option<&Value>) -> Option<String> {
-            let dict = as_dict(node)?;
-            if let Some(simple) = as_string(dict.get("simpleText")).filter(|s| !s.is_empty()) {
-                return Some(simple.to_string());
-            }
-            InnerTubeJSON::runs_text(Some(dict))
-        }
-
         let mut stack: Vec<&Value> = Vec::new();
         let mut next = Some(json);
         loop {
             if let Some(dict) = next.take() {
-                for key in ["activeAccountHeaderRenderer", "musicAccountHeaderRenderer"] {
-                    let Some(renderer) = as_dict(dict.get(key)) else {
-                        continue;
-                    };
-                    let name = scalar_text(renderer.get("accountName"));
-                    let email = scalar_text(renderer.get("email"));
-                    let has_photo = as_dict(renderer.get("accountPhoto"))
-                        .is_some_and(|p| p.get("thumbnails").is_some_and(|t| !t.is_null()));
-                    if has_photo || name.as_deref().is_some_and(|n| !n.is_empty()) {
-                        return Some(SignedInAccount {
-                            name,
-                            email,
-                            has_photo,
-                        });
-                    }
+                if let Some(account) = Self::account_header(dict) {
+                    return Some(account);
                 }
                 stack.extend(dict.values());
             }
@@ -114,6 +93,36 @@ impl BrowseLens {
                 _ => {}
             }
         }
+    }
+
+    /// The identity in `dict`'s own account header, when it has a name or a photo.
+    fn account_header(dict: &JsonDict) -> Option<SignedInAccount> {
+        for key in ["activeAccountHeaderRenderer", "musicAccountHeaderRenderer"] {
+            let Some(renderer) = as_dict(dict.get(key)) else {
+                continue;
+            };
+            let name = Self::scalar_text(renderer.get("accountName"));
+            let email = Self::scalar_text(renderer.get("email"));
+            let has_photo = as_dict(renderer.get("accountPhoto"))
+                .is_some_and(|p| p.get("thumbnails").is_some_and(|t| !t.is_null()));
+            if has_photo || name.as_deref().is_some_and(|n| !n.is_empty()) {
+                return Some(SignedInAccount {
+                    name,
+                    email,
+                    has_photo,
+                });
+            }
+        }
+        None
+    }
+
+    /// `simpleText` when non-empty, else the joined runs.
+    fn scalar_text(node: Option<&Value>) -> Option<String> {
+        let dict = as_dict(node)?;
+        if let Some(simple) = as_string(dict.get("simpleText")).filter(|s| !s.is_empty()) {
+            return Some(simple.to_string());
+        }
+        InnerTubeJSON::runs_text(Some(dict))
     }
 }
 

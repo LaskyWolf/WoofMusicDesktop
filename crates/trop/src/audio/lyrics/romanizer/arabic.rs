@@ -9,130 +9,180 @@ use super::lyrics_romanizer::{LyricsRomanizer, Phoneme};
 impl LyricsRomanizer {
     pub(crate) fn romanize_arabic(text: &str) -> String {
         let s: Vec<u32> = text.chars().map(|c| c as u32).collect();
-        let mut phonemes: Vec<Phoneme> = Vec::new();
-        let mut starts_word: Vec<bool> = Vec::new();
-        let mut pending_word_start = true;
-        let mut has_any_points = false;
+        let mut reader = ArabicReader {
+            phonemes: Vec::new(),
+            starts_word: Vec::new(),
+            pending_word_start: true,
+            has_any_points: false,
+            previous_had_tanwin: false,
+        };
         let mut i = 0;
-        // The previous letter carried tanwin: a following bare alif is only its seat (شُكْرًا → shukran).
-        let mut previous_had_tanwin = false;
-
         while i < s.len() {
-            let value = s[i];
-
-            if !is_base(value) {
-                if !is_point(value) {
-                    pending_word_start = true;
-                }
-                previous_had_tanwin = false;
-                i += 1;
-                continue;
-            }
-
-            let mut j = i + 1;
-            let mut haraka: Option<&str> = None;
-            let mut shadda = false;
-            while j < s.len() && is_point(s[j]) {
-                has_any_points = true;
-                match s[j] {
-                    0x064B => haraka = Some("an"), // fathatan
-                    0x064C => haraka = Some("un"), // dammatan
-                    0x064D => haraka = Some("in"), // kasratan
-                    0x064E => haraka = Some("a"),  // fatha
-                    0x064F => haraka = Some("u"),  // damma
-                    0x0650 => haraka = Some("i"),  // kasra
-                    0x0651 => shadda = true,
-                    0x0670 => haraka = Some("a"), // superscript alef
-                    _ => {}                       // sukun etc.
-                }
-                j += 1;
-            }
-
-            // Bare alif right after a tanwin only seats the mark.
-            if value == 0x0627 && haraka.is_none() && previous_had_tanwin {
-                previous_had_tanwin = false;
-                i = j;
-                continue;
-            }
-
-            // Bare waw after a "u" phoneme and bare yāʾ after an "i" phoneme only prolong the vowel.
-            let lengthening = |code: u32, suffix: &str| {
-                haraka.is_none()
-                    && !shadda
-                    && value == code
-                    && phonemes.last().is_some_and(|p| p.0.ends_with(suffix))
-            };
-            if lengthening(0x0648, "u") || lengthening(0x064A, "i") {
-                previous_had_tanwin = false;
-                i = j;
-                continue;
-            }
-
-            let mut sound = letter_sound(value);
-
-            // Sun-letter assimilation: the article's lām is silent before a sun letter
-            // (الشمس → ash-shams). Pointed text needs a shadda on the sun letter; unpointed
-            // lyrics accept an alif+lām prefix as the article.
-            if value == 0x0644
-                && haraka.is_none()
-                && !shadda
-                && j < s.len()
-                && is_base(s[j])
-                && is_sun_letter(s[j])
-            {
-                let pointed_assimilation = next_has_shadda(&s, j);
-                let article_prefix = i > 0 && s[i - 1] == 0x0627 && is_first_base(&s, i - 1);
-                if pointed_assimilation || (!has_any_points && article_prefix) {
-                    i = j;
-                    continue;
-                }
-            }
-
-            // Word-final ta marbuta sounds "a".
-            if value == 0x0629 {
-                let mut k = j;
-                while k < s.len() && is_point(s[k]) {
-                    k += 1;
-                }
-                let medial = k < s.len() && (is_base(s[k]) || s[k] == 0x0640);
-                sound = if medial { "t" } else { "a" };
-            }
-            // آ already reads "aa".
-            if value == 0x0622 && haraka.is_none() {
-                haraka = Some("");
-            }
-
-            // Unpointed و and ي inflect by position.
-            if haraka.is_none() && !shadda && !ends_with_vowel(sound) {
-                if value == 0x0648 {
-                    sound = if is_first_base(&s, i) { "w" } else { "u" };
-                } else if value == 0x064A {
-                    sound = if is_first_base(&s, i) { "y" } else { "i" };
-                }
-            }
-
-            let is_vowel = haraka.is_some() || shadda || ends_with_vowel(sound);
-            let emitted = format!("{sound}{}", haraka.unwrap_or(""));
-            let doubled = if shadda && !sound.is_empty() {
-                format!("{sound}{emitted}")
-            } else {
-                emitted
-            };
-            phonemes.push((doubled, is_vowel));
-            starts_word.push(pending_word_start);
-            pending_word_start = false;
-
-            previous_had_tanwin = matches!(haraka, Some("an" | "un" | "in"));
-            i = j;
+            i = reader.read(&s, i);
         }
-
-        let phonemes = if has_any_points {
-            phonemes
+        let phonemes = if reader.has_any_points {
+            reader.phonemes
         } else {
-            Self::insert_epenthetic(&phonemes, "a", &starts_word)
+            Self::insert_epenthetic(&reader.phonemes, "a", &reader.starts_word)
         };
         phonemes.into_iter().map(|p| p.0).collect()
     }
+}
+
+/// Phonemes read so far and what the next letter needs to know.
+struct ArabicReader {
+    phonemes: Vec<Phoneme>,
+    starts_word: Vec<bool>,
+    pending_word_start: bool,
+    has_any_points: bool,
+    /// The previous letter carried tanwin: a following bare alif is only its seat (شُكْرًا → shukran).
+    previous_had_tanwin: bool,
+}
+
+impl ArabicReader {
+    /// Reads the letter or mark at `i` and returns where the next one starts.
+    fn read(&mut self, s: &[u32], i: usize) -> usize {
+        let value = s[i];
+        if !is_base(value) {
+            self.pending_word_start |= !is_point(value);
+            self.previous_had_tanwin = false;
+            return i + 1;
+        }
+
+        let marks = Marks::after(s, i);
+        self.has_any_points |= marks.end > i + 1;
+        // Bare alif right after a tanwin only seats the mark.
+        let tanwin_seat = value == 0x0627 && marks.haraka.is_none() && self.previous_had_tanwin;
+        if tanwin_seat || self.lengthens(value, &marks) {
+            self.previous_had_tanwin = false;
+            return marks.end;
+        }
+        if self.is_silent_article_lam(s, i, &marks) {
+            return marks.end;
+        }
+        let (sound, haraka) = sound(s, i, &marks);
+        self.push(sound, haraka, marks.shadda);
+        marks.end
+    }
+
+    /// Bare waw after a "u" phoneme and bare yāʾ after an "i" phoneme only prolong the vowel.
+    fn lengthens(&self, value: u32, marks: &Marks) -> bool {
+        let after = |suffix: &str| self.phonemes.last().is_some_and(|p| p.0.ends_with(suffix));
+        marks.is_bare() && ((value == 0x0648 && after("u")) || (value == 0x064A && after("i")))
+    }
+
+    /// Sun-letter assimilation: the article's lām is silent before a sun letter
+    /// (الشمس → ash-shams). Pointed text needs a shadda on the sun letter; unpointed
+    /// lyrics accept an alif+lām prefix as the article.
+    fn is_silent_article_lam(&self, s: &[u32], i: usize, marks: &Marks) -> bool {
+        let j = marks.end;
+        let before_sun_letter = s.get(j).is_some_and(|&v| is_base(v) && is_sun_letter(v));
+        if s[i] != 0x0644 || !marks.is_bare() || !before_sun_letter {
+            return false;
+        }
+        next_has_shadda(s, j) || (!self.has_any_points && follows_article_alif(s, i))
+    }
+
+    /// Adds one letter's phoneme, doubled under a shadda.
+    fn push(&mut self, sound: &str, haraka: Option<&str>, shadda: bool) {
+        let is_vowel = haraka.is_some() || shadda || ends_with_vowel(sound);
+        let emitted = format!("{sound}{}", haraka.unwrap_or(""));
+        let doubled = if shadda && !sound.is_empty() {
+            format!("{sound}{emitted}")
+        } else {
+            emitted
+        };
+        self.phonemes.push((doubled, is_vowel));
+        self.starts_word.push(self.pending_word_start);
+        self.pending_word_start = false;
+        self.previous_had_tanwin = matches!(haraka, Some("an" | "un" | "in"));
+    }
+}
+
+/// The marks on one base letter.
+struct Marks {
+    /// Index just past the marks.
+    end: usize,
+    /// The vowel they give; the last one wins.
+    haraka: Option<&'static str>,
+    shadda: bool,
+}
+
+impl Marks {
+    /// The marks after the base letter at `i`.
+    fn after(s: &[u32], i: usize) -> Self {
+        let mut marks = Marks {
+            end: i + 1,
+            haraka: None,
+            shadda: false,
+        };
+        while marks.end < s.len() && is_point(s[marks.end]) {
+            match s[marks.end] {
+                0x0651 => marks.shadda = true,
+                mark => marks.haraka = haraka_sound(mark).or(marks.haraka),
+            }
+            marks.end += 1;
+        }
+        marks
+    }
+
+    /// No vowel and no shadda.
+    fn is_bare(&self) -> bool {
+        self.haraka.is_none() && !self.shadda
+    }
+}
+
+/// The vowel a haraka or tanwin mark adds; `None` for sukun and the rest.
+fn haraka_sound(mark: u32) -> Option<&'static str> {
+    match mark {
+        0x064B => Some("an"), // fathatan
+        0x064C => Some("un"), // dammatan
+        0x064D => Some("in"), // kasratan
+        0x064E => Some("a"),  // fatha
+        0x064F => Some("u"),  // damma
+        0x0650 => Some("i"),  // kasra
+        0x0670 => Some("a"),  // superscript alef
+        _ => None,
+    }
+}
+
+/// The base letter at `i` as sound and vowel, with the letters whose sound
+/// depends on where they stand.
+fn sound(s: &[u32], i: usize, marks: &Marks) -> (&'static str, Option<&'static str>) {
+    let value = s[i];
+    let first = is_first_base(s, i);
+    let sound = match value {
+        // Word-final ta marbuta sounds "a".
+        0x0629 => ta_marbuta_sound(s, marks.end),
+        // Unpointed و and ي inflect by position.
+        0x0648 if marks.is_bare() => {
+            if first {
+                "w"
+            } else {
+                "u"
+            }
+        }
+        0x064A if marks.is_bare() => {
+            if first {
+                "y"
+            } else {
+                "i"
+            }
+        }
+        _ => letter_sound(value),
+    };
+    // آ already reads "aa".
+    let haraka = match value {
+        0x0622 => marks.haraka.or(Some("")),
+        _ => marks.haraka,
+    };
+    (sound, haraka)
+}
+/// Ta marbuta: "t" inside a word, "a" at its end. `j` is past its marks.
+fn ta_marbuta_sound(s: &[u32], j: usize) -> &'static str {
+    let k = j + s[j..].iter().take_while(|&&v| is_point(v)).count();
+    let medial = k < s.len() && (is_base(s[k]) || s[k] == 0x0640);
+    if medial { "t" } else { "a" }
 }
 
 fn ends_with_vowel(s: &str) -> bool {
@@ -146,6 +196,11 @@ fn is_first_base(s: &[u32], index: usize) -> bool {
         k -= 1;
     }
     k == 0 || !is_base(s[k - 1])
+}
+
+/// The letter at `i` comes right after a word-initial alif, as the article's lām does.
+fn follows_article_alif(s: &[u32], i: usize) -> bool {
+    i > 0 && s[i - 1] == 0x0627 && is_first_base(s, i - 1)
 }
 
 fn is_base(v: u32) -> bool {

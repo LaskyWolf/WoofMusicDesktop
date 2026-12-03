@@ -14,6 +14,7 @@ use swiftytube::networking::inner_tube_error::InnerTubeError;
 use swiftytube::youtube::comment_models::{CommentRepliesPage, CommentsPage};
 use swiftytube::youtube::comments_parser::CommentsParser;
 
+use super::download_covers::LocalSong;
 use crate::activity::activity_store::ActivityJson;
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -46,6 +47,9 @@ impl CommentsService {
     }
 
     pub async fn load_initial(&self, video_id: &str) -> Result<CommentsPage, CommentsError> {
+        if LocalSong::is_local(video_id) {
+            return Err(CommentsError::Disabled);
+        }
         let token = self
             .initial_token(video_id)
             .await

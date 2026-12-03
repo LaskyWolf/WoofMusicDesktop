@@ -90,80 +90,62 @@ impl DurationFormat {
     /// `lengthSeconds`, `lengthText`, thumbnail badges, subtitle runs and
     /// flex-column subtitles, in that order; 0 when unparseable.
     pub fn parse_renderer_duration(renderer: &JsonDict) -> i64 {
-        fn first_run_text(text_dict: Option<&Value>) -> Option<&str> {
-            let runs = as_dict_list(as_dict(text_dict)?.get("runs"))?;
-            as_string(runs.into_iter().next()?.get("text"))
-        }
+        Self::fixed_column_duration(renderer)
+            .or_else(|| Self::length_seconds(renderer))
+            // lengthText — used by PlaylistPanelVideoRenderer (up next / queue)
+            .or_else(|| first_run_text(renderer.get("lengthText")).and_then(Self::parse_clock))
+            .or_else(|| Self::badge_duration(renderer))
+            .or_else(|| Self::subtitle_duration(renderer))
+            .or_else(|| Self::flex_subtitle_duration(renderer))
+            .unwrap_or(0)
+    }
 
-        // 1. fixedColumns[0] — primary source for MusicResponsiveListItemRenderer
-        if let Some(fixed_columns) = as_dict_list(renderer.get("fixedColumns")) {
-            for col in fixed_columns {
+    /// fixedColumns[] — primary source for MusicResponsiveListItemRenderer.
+    fn fixed_column_duration(renderer: &JsonDict) -> Option<i64> {
+        as_dict_list(renderer.get("fixedColumns"))?
+            .into_iter()
+            .find_map(|col| {
                 let fixed = as_dict(col.get("musicResponsiveListItemFixedColumnRenderer"));
-                if let Some(parsed) =
-                    first_run_text(fixed.and_then(|f| f.get("text"))).and_then(Self::parse_clock)
-                {
-                    return parsed;
-                }
-            }
-        }
+                first_run_text(fixed.and_then(|f| f.get("text"))).and_then(Self::parse_clock)
+            })
+    }
 
-        // 2. lengthSeconds — raw seconds string from player response
+    /// lengthSeconds — raw seconds (string or number) from the player response.
+    fn length_seconds(renderer: &JsonDict) -> Option<i64> {
         match renderer.get("lengthSeconds") {
-            Some(Value::String(length_seconds)) => {
-                if let Ok(seconds) = length_seconds.parse() {
-                    return seconds;
-                }
-            }
-            Some(Value::Number(length_seconds)) => {
-                if let Some(seconds) = length_seconds.as_i64() {
-                    return seconds;
-                }
-            }
-            _ => {}
+            Some(Value::String(length_seconds)) => length_seconds.parse().ok(),
+            Some(Value::Number(length_seconds)) => length_seconds.as_i64(),
+            _ => None,
         }
+    }
 
-        // 3. lengthText — used by PlaylistPanelVideoRenderer (up next / queue)
-        if let Some(parsed) = first_run_text(renderer.get("lengthText")).and_then(Self::parse_clock)
-        {
-            return parsed;
-        }
-
-        // 4. Badges — thumbnail badges with duration
-        if let Some(badges) = as_dict_list(renderer.get("badges")) {
-            for badge_dict in badges {
+    /// Thumbnail badges carrying the duration.
+    fn badge_duration(renderer: &JsonDict) -> Option<i64> {
+        as_dict_list(renderer.get("badges"))?
+            .into_iter()
+            .find_map(|badge_dict| {
                 let badge = as_dict(badge_dict.get("musicInlineBadgeRenderer"));
-                if let Some(parsed) =
-                    first_run_text(badge.and_then(|b| b.get("text"))).and_then(Self::parse_clock)
-                {
-                    return parsed;
-                }
-            }
-        }
+                first_run_text(badge.and_then(|b| b.get("text"))).and_then(Self::parse_clock)
+            })
+    }
 
-        // 5. Subtitle runs — first clock-shaped run wins (durations trail,
-        // but scanning beats assuming the last segment holds it).
-        let subtitle_runs =
-            as_dict_list(as_dict(renderer.get("subtitle")).and_then(|s| s.get("runs")));
-        if let Some(found) = subtitle_runs.and_then(|runs| Self::first_clock(&runs)) {
-            return found;
-        }
+    /// Subtitle runs — first clock-shaped run wins (durations trail, but
+    /// scanning beats assuming the last segment holds it).
+    fn subtitle_duration(renderer: &JsonDict) -> Option<i64> {
+        let runs = as_dict_list(as_dict(renderer.get("subtitle")).and_then(|s| s.get("runs")))?;
+        Self::first_clock(&runs)
+    }
 
-        // 6. flexColumns[1] subtitle text (for MusicResponsiveListItemRenderer)
-        if let Some(flex_columns) = as_dict_list(renderer.get("flexColumns"))
-            && flex_columns.len() > 1
-        {
-            let col = flex_columns[1];
-            let flex_renderer = as_dict(col.get("musicResponsiveListItemFlexColumnRenderer"))
-                .or_else(|| as_dict(col.get("musicResponsiveListItemColumnRenderer")));
-            let runs = as_dict_list(
-                as_dict(flex_renderer.and_then(|f| f.get("text"))).and_then(|t| t.get("runs")),
-            );
-            if let Some(found) = runs.and_then(|runs| Self::first_clock(&runs)) {
-                return found;
-            }
-        }
-
-        0
+    /// flexColumns[1] subtitle text (for MusicResponsiveListItemRenderer).
+    fn flex_subtitle_duration(renderer: &JsonDict) -> Option<i64> {
+        let flex_columns = as_dict_list(renderer.get("flexColumns"))?;
+        let col = flex_columns.get(1)?;
+        let flex_renderer = as_dict(col.get("musicResponsiveListItemFlexColumnRenderer"))
+            .or_else(|| as_dict(col.get("musicResponsiveListItemColumnRenderer")));
+        let runs = as_dict_list(
+            as_dict(flex_renderer.and_then(|f| f.get("text"))).and_then(|t| t.get("runs")),
+        )?;
+        Self::first_clock(&runs)
     }
 
     fn first_clock(runs: &[&JsonDict]) -> Option<i64> {
@@ -171,6 +153,11 @@ impl DurationFormat {
             .filter_map(|run| as_string(run.get("text")))
             .find_map(|text| Self::parse_clock(text.trim()))
     }
+}
+
+fn first_run_text(text_dict: Option<&Value>) -> Option<&str> {
+    let runs = as_dict_list(as_dict(text_dict)?.get("runs"))?;
+    as_string(runs.into_iter().next()?.get("text"))
 }
 
 /// Swift `extension Int { formattedDuration, wordsDuration }`.

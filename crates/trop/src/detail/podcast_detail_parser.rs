@@ -202,32 +202,32 @@ impl PodcastDetailParser {
         {
             header.author = as_string(first.get("text")).map(str::to_string);
         }
-        if (header.author.is_none() || header.description_text.is_none())
-            && let Some(subtitle) = InnerTubeDecode::array(&["subtitle", "runs"], renderer)
-        {
-            for run in subtitle {
-                let Some(text) = as_string(run.get("text")) else {
-                    continue;
-                };
-                let trimmed = text.trim();
-                if trimmed.is_empty() || trimmed == "•" {
-                    continue;
-                }
-                if header.author.is_none() {
-                    header.author = Some(trimmed.to_string());
-                } else if header.description_text.is_none() && trimmed.chars().count() > 3 {
-                    // Second distinct subtitle run is often the show blurb.
-                    header.description_text = Some(trimmed.to_string());
-                }
+        if header.author.is_none() || header.description_text.is_none() {
+            let runs = InnerTubeDecode::array(&["subtitle", "runs"], renderer).unwrap_or_default();
+            Self::apply_subtitle_runs(&runs, header);
+        }
+        if header.description_text.is_none() {
+            header.description_text = Self::second_subtitle_blurb(renderer);
+        }
+    }
+
+    /// The first subtitle run is the author; a later one of more than three
+    /// characters is often the show blurb.
+    fn apply_subtitle_runs(runs: &[&JsonDict], header: &mut ParsedPodcastHeader) {
+        for trimmed in run_texts(runs) {
+            if header.author.is_none() {
+                header.author = Some(trimmed.to_string());
+            } else if header.description_text.is_none() && trimmed.chars().count() > 3 {
+                header.description_text = Some(trimmed.to_string());
             }
         }
-        if header.description_text.is_none()
-            && let Some(text) = InnerTubeJSON::runs_text(as_dict(renderer.get("secondSubtitle")))
-            && !text.is_empty()
-            && !text.to_lowercase().contains("episode")
-        {
-            header.description_text = Some(text);
-        }
+    }
+
+    /// The second subtitle as a description, unless it is empty or an
+    /// episode count.
+    fn second_subtitle_blurb(renderer: &JsonDict) -> Option<String> {
+        InnerTubeJSON::runs_text(as_dict(renderer.get("secondSubtitle")))
+            .filter(|text| !text.is_empty() && !text.to_lowercase().contains("episode"))
     }
 
     // MARK: - Podcast episode parsing
@@ -345,27 +345,21 @@ impl PodcastDetailParser {
         let Some(runs) = InnerTubeDecode::array(&["subtitle", "runs"], renderer) else {
             return meta;
         };
-        for text in runs.iter().filter_map(|r| as_string(r.get("text"))) {
-            let trimmed = text.trim();
-            if trimmed.is_empty() || trimmed == "•" {
-                continue;
-            }
+        for trimmed in run_texts(&runs) {
             let lower = trimmed.to_lowercase();
-            let spoken = DurationFormat::parse_spoken(trimmed);
+            let wants_duration = fallback_duration && meta.duration == 0;
             if lower.contains("ago") {
                 // Relative date ("4 hr ago") — never a duration.
                 meta.publish_date.get_or_insert_with(|| trimmed.to_string());
             } else if trimmed.contains(':') {
-                if fallback_duration && meta.duration == 0 {
+                if wants_duration {
                     meta.duration = DurationFormat::parse_clock(trimmed).unwrap_or(0);
                 }
-            } else if let Some(spoken) = spoken.filter(|_| fallback_duration && meta.duration == 0)
+            } else if let Some(spoken) =
+                DurationFormat::parse_spoken(trimmed).filter(|_| wants_duration)
             {
                 meta.duration = spoken;
-            } else if lower.contains("view")
-                || lower.contains("listening")
-                || lower.contains("download")
-            {
+            } else if is_engagement(&lower) {
                 meta.views_text = Some(trimmed.to_string());
             } else {
                 meta.publish_date.get_or_insert_with(|| trimmed.to_string());
@@ -373,4 +367,17 @@ impl PodcastDetailParser {
         }
         meta
     }
+}
+
+/// The trimmed text of each run, without empty runs and "•" separators.
+fn run_texts<'a>(runs: &'a [&'a JsonDict]) -> impl Iterator<Item = &'a str> {
+    runs.iter()
+        .filter_map(|run| as_string(run.get("text")))
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && *text != "•")
+}
+
+/// Whether a lowercased subtitle run counts views, listens or downloads.
+fn is_engagement(lower: &str) -> bool {
+    lower.contains("view") || lower.contains("listening") || lower.contains("download")
 }

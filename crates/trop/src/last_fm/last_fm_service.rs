@@ -302,21 +302,7 @@ impl LastFMService {
             log::warn!("fetchAvatarURL: API keys not configured");
             return None;
         }
-        let url = Url::parse_with_params(
-            LastFMDefaults::BASE_URL,
-            [
-                ("method", "user.getInfo"),
-                ("user", trimmed),
-                ("api_key", &self.api_key),
-                ("format", "json"),
-            ],
-        )
-        .ok()?;
-        let mut request = Request::new(Method::GET, url);
-        request
-            .headers_mut()
-            .insert(USER_AGENT, HeaderValue::from_static(Self::USER_AGENT));
-        *request.timeout_mut() = Some(Duration::from_secs(10));
+        let request = self.user_info_request(trimmed)?;
         let response = match HttpClient::data(request, &self.session).await {
             Ok(response) => response,
             Err(error) => {
@@ -334,6 +320,35 @@ impl LastFMService {
             log::warn!("fetchAvatarURL: apiError={error} msg={}", json["message"]);
             return None;
         }
+        let url = Self::largest_avatar_url(&json);
+        if url.is_none() {
+            log::debug!("fetchAvatarURL: no image for user={trimmed}");
+        }
+        url
+    }
+
+    /// `user.getInfo` for `user`.
+    fn user_info_request(&self, user: &str) -> Option<Request> {
+        let url = Url::parse_with_params(
+            LastFMDefaults::BASE_URL,
+            [
+                ("method", "user.getInfo"),
+                ("user", user),
+                ("api_key", &self.api_key),
+                ("format", "json"),
+            ],
+        )
+        .ok()?;
+        let mut request = Request::new(Method::GET, url);
+        request
+            .headers_mut()
+            .insert(USER_AGENT, HeaderValue::from_static(Self::USER_AGENT));
+        *request.timeout_mut() = Some(Duration::from_secs(10));
+        Some(request)
+    }
+
+    /// The largest valid picture of a `user.getInfo` answer.
+    fn largest_avatar_url(json: &Value) -> Option<String> {
         // Each image is `{"size": ..., "#text": url}` or a bare url string.
         let images: Vec<(Option<&str>, &str)> = json["user"]["image"]
             .as_array()
@@ -348,13 +363,9 @@ impl LastFMService {
         let preferred = ["extralarge", "large", "medium", "small"]
             .into_iter()
             .filter_map(|size| images.iter().find(|(s, _)| *s == Some(size)));
-        let url = preferred
+        preferred
             .chain(images.first())
-            .find_map(|(_, text)| Self::valid_avatar_url(text));
-        if url.is_none() {
-            log::debug!("fetchAvatarURL: no image for user={trimmed}");
-        }
-        url
+            .find_map(|(_, text)| Self::valid_avatar_url(text))
     }
 
     /// Last.fm still returns http URLs in some profiles; the CDN supports HTTPS.
