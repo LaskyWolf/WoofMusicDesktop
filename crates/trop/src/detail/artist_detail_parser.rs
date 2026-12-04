@@ -11,8 +11,8 @@ use swiftytube::networking::inner_tube_error::InnerTubeError;
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 
 use super::detail_models::{ArtistDetailCache, ArtistDetailInfo};
-use crate::networking::models::home_page_parser::HomePageParser;
-use crate::networking::models::yt_item::{AlbumItem, ArtistItem, PlaylistItem, SongItem};
+use crate::network::models::home_page_parser::HomePageParser;
+use crate::network::models::yt_item::{AlbumItem, ArtistItem, PlaylistItem, SongItem};
 use swiftytube::sync::browse_lens::BrowseLens;
 
 /// Singles & EPs share the album page type, so the shelf title

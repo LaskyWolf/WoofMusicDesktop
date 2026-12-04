@@ -18,11 +18,11 @@ use iced::widget::{Space, button, container, row, stack, svg, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Subscription, Task};
 use serde_json::Value;
 use swiftytube::networking::inner_tube_client::BrowseArgs;
-use trop::listen_together::protocol::{self as p, kind};
-use trop::listen_together::{self as lt, Event, Outbox};
-use trop::networking::models::yt_item::{SongItem, YTArtist};
-use trop::services::download_covers::LocalSong;
+use trop::downloads::download_covers::LocalSong;
+use trop::network::models::yt_item::{SongItem, YTArtist};
 use trop::settings::settings_store::SettingsStore;
+use trop::together::protocol::{self as p, kind};
+use trop::together::{self as lt, Event, Outbox};
 
 use crate::services::Services;
 use crate::{Message, theme, ui};
@@ -1741,7 +1741,7 @@ fn member_picture<'a>(
 /// `person.2.wave.2`.
 pub const PEOPLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="10.5" r="2.4"/><circle cx="15.2" cy="9.5" r="2.1"/><path d="M4.8 20c.3-2.7 1.9-4.2 4.2-4.2s3.9 1.5 4.2 4.2M13.4 14.4c.6-.3 1.2-.4 1.8-.4 2.2 0 3.7 1.4 4 4M5 5.5a5.5 5.5 0 0 0 0 7M3 3.5a8.5 8.5 0 0 0 0 11M19 5.5a5.5 5.5 0 0 1 0 7M21 3.5a8.5 8.5 0 0 1 0 11"/></g></svg>"##;
 /// The menu's ✕.
-const CLOSE: &[u8] = crate::downloads::icons::CLOSE;
+const CLOSE: &[u8] = crate::downloads::downloads::icons::CLOSE;
 /// Out through a door.
 const LEAVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M20 12H9M16 8l4 4-4 4"/></g></svg>"##;
 /// `crown.fill`.

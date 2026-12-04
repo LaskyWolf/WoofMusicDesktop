@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
-use trop::audio::playback_speed::PlaybackSpeed;
-use trop::audio::sleep_timer::SleepTimer;
+use trop::player::playback_speed::PlaybackSpeed;
+use trop::player::sleep_timer::SleepTimer;
 
 #[test]
 fn speed_resets_for_songs_and_remembers_podcasts() {

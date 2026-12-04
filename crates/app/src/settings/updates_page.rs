@@ -67,12 +67,14 @@ impl State {
                     "Couldn't save the setting: {error}"
                 ))),
             },
-            Message::OpenReleases => match integrations::open_in_browser(updater::RELEASES_PAGE) {
-                Err(error) => Task::done(crate::Message::Notify(format!(
-                    "Couldn't open the browser: {error}"
-                ))),
-                Ok(()) => Task::none(),
-            },
+            Message::OpenReleases => {
+                match integrations::integrations::open_in_browser(updater::RELEASES_PAGE) {
+                    Err(error) => Task::done(crate::Message::Notify(format!(
+                        "Couldn't open the browser: {error}"
+                    ))),
+                    Ok(()) => Task::none(),
+                }
+            }
             _ => unreachable!("`update` sends only these here"),
         }
     }

@@ -3,8 +3,8 @@
 
 use iced::widget::{Space, button, column, container, row, svg, text, vertical_slider};
 use iced::{Alignment, Background, Border, Element, Length};
-use trop::audio::equalizer::{CUSTOM, FREQUENCIES, MAX_GAIN, MIN_GAIN, PRESETS};
-use trop::audio::now_playing::PlayerDefaults;
+use trop::player::equalizer::{CUSTOM, FREQUENCIES, MAX_GAIN, MIN_GAIN, PRESETS};
+use trop::player::now_playing::PlayerDefaults;
 
 use crate::settings::{caption, group, setting, toggle};
 use crate::{Message, theme, ui};

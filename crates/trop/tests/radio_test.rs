@@ -1,5 +1,5 @@
 use serde_json::json;
-use trop::services::personalization_service::{
+use trop::home::personalization_service::{
     RadioOptions, RadioStyle, panel_songs, playlist_panel, shape,
 };
 

@@ -1,5 +1,5 @@
-use trop::audio::now_playing::{PlayerDefaults, Queue, SavedQueue};
-use trop::networking::models::yt_item::SongItem;
+use trop::network::models::yt_item::SongItem;
+use trop::player::now_playing::{PlayerDefaults, Queue, SavedQueue};
 
 fn song(id: &str) -> SongItem {
     SongItem {

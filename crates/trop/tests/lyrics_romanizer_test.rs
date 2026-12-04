@@ -2,7 +2,7 @@
 //! Expected outputs of the hand-written scripts are traced from the Swift rules, quirks included.
 //! Chinese comes from Apple's ICU transform in Swift; its expected outputs are standard Hanyu Pinyin.
 
-use trop::audio::lyrics::romanizer::lyrics_romanizer::{LyricsRomanizer, Script};
+use trop::player::lyrics::romanizer::lyrics_romanizer::{LyricsRomanizer, Script};
 
 fn romanize(line: &str) -> String {
     LyricsRomanizer::romanize(line).expect("supported script")

@@ -19,9 +19,9 @@ use swiftytube::networking::inner_tube_error::InnerTubeError;
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 
 use super::mood_card::MoodFamily;
-use crate::networking::models::home_page::{ExploreSection, ExploreSectionKind, MoodItem};
-use crate::networking::models::home_page_parser::HomePageParser;
-use crate::networking::models::yt_item::{SongItem, YTItem};
+use crate::network::models::home_page::{ExploreSection, ExploreSectionKind, MoodItem};
+use crate::network::models::home_page_parser::HomePageParser;
+use crate::network::models::yt_item::{SongItem, YTItem};
 use swiftytube::sync::browse_lens::BrowseLens;
 use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
 use swiftytube::sync::regional_charts::RegionalCharts;

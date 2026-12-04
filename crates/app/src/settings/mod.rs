@@ -6,11 +6,8 @@
 
 mod appearance;
 mod diagnostics_page;
-pub(crate) mod integrations;
 mod integrations_page;
-pub(crate) mod login;
 pub(crate) mod problems;
-pub(crate) mod sync;
 mod updater;
 mod updates_page;
 mod widgets;
@@ -25,23 +22,23 @@ use iced::widget::{
     Space, button, column, container, pick_list, row, slider, text, text_input, toggler,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
-use trop::audio::crossfade::TransitionSettings;
-use trop::audio::lyrics::lyrics_manager::LyricsProviderRegistry;
-use trop::discord::discord_activity_builder::DiscordActivityBuilder;
-use trop::discord::discord_defaults::{DiscordDefaults, DiscordSettings};
-use trop::discord::discord_presence::ActivityType;
-use trop::last_fm::last_fm_defaults::LastFMSettings;
-use trop::networking::models::yt_item::SongItem;
-use trop::playback::youtube_history_report::YouTubeHistoryReport;
+use trop::integrations::discord::discord_activity_builder::DiscordActivityBuilder;
+use trop::integrations::discord::discord_defaults::{DiscordDefaults, DiscordSettings};
+use trop::integrations::discord::discord_presence::ActivityType;
+use trop::integrations::last_fm::last_fm_defaults::LastFMSettings;
+use trop::network::models::yt_item::SongItem;
+use trop::player::crossfade::TransitionSettings;
+use trop::player::lyrics::lyrics_manager::LyricsProviderRegistry;
+use trop::player::youtube_history_report::YouTubeHistoryReport;
 use trop::settings::settings_store::{
     AUDIO_QUALITIES, COUNTRIES, DEFAULT_TABS, LibraryLayout, LyricsAlignment,
     PlayerBackgroundStyle, PlayerStyle, QuickPicksSize, SettingsStore, ThemeMode,
 };
 
-use crate::integrations::{Action, Status};
+use crate::integrations::integrations::{Action, Status};
 use crate::services::Services;
 use crate::transitions::Transitions;
-use crate::{Route, Session, theme, ui};
+use crate::{Route, Session, integrations, theme, ui};
 use updater::{Installed, Release};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -272,7 +269,7 @@ pub fn load() -> Task<crate::Message> {
 }
 
 fn ask(action: Action, done: fn(Result<Status, String>) -> Message) -> Task<crate::Message> {
-    Task::perform(integrations::request(action), move |result| {
+    Task::perform(integrations::integrations::request(action), move |result| {
         crate::Message::Settings(done(result))
     })
 }
@@ -577,8 +574,9 @@ impl State {
             Message::ShowLog => {
                 let folder =
                     crate::problems::log_path().and_then(|p| p.parent().map(ToOwned::to_owned));
-                match folder.map(|folder| integrations::open_in_browser(&folder.to_string_lossy()))
-                {
+                match folder.map(|folder| {
+                    integrations::integrations::open_in_browser(&folder.to_string_lossy())
+                }) {
                     Some(Err(error)) => Task::done(crate::Message::Notify(format!(
                         "Couldn't open the folder: {error}"
                     ))),

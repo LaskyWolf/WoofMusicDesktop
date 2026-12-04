@@ -5,7 +5,7 @@ mod common;
 use common::fixture;
 use serde_json::{Value, json};
 use swiftytube::networking::inner_tube_decode::JsonDict;
-use trop::networking::models::yt_item::{SongItem, YTArtist, YTItem};
+use trop::network::models::yt_item::{SongItem, YTArtist, YTItem};
 
 /// Every song row (musicResponsiveListItemRenderer) in a fixture.
 fn song_rows(json: &Value) -> Vec<SongItem> {

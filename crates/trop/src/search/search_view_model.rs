@@ -6,8 +6,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::database::database_service::HistoryEntry;
-use crate::networking::models::yt_item::{ArtistItem, YTItem};
+use crate::data::database_service::HistoryEntry;
+use crate::network::models::yt_item::{ArtistItem, YTItem};
 use crate::search::search_parser::{SearchSection, VIDEOS_TITLE};
 
 /// Result ordering for the search screen.

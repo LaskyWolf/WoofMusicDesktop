@@ -2,43 +2,45 @@
 // No console window behind the app on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod components;
-#[cfg(target_os = "linux")]
-// Tests never write the real desktop entry, so its code is unused there.
-#[cfg_attr(test, allow(dead_code))]
-mod desktop_entry;
-mod devices;
-mod graphics;
+mod account;
+mod app;
+mod comments;
+mod design;
+mod detail;
+mod downloads;
+mod explore;
 mod home;
+mod integrations;
 mod library;
-mod links;
-mod menu_actions;
-mod messages;
+mod platform;
 mod player;
-mod profile;
+mod recap;
 mod search;
-mod services;
 mod settings;
-mod startup;
-mod subscriptions;
+mod sync;
 mod together;
-mod welcome;
-mod window_view;
 
 // The modules of each folder, under their old names.
-pub(crate) use components::{
-    comments, dock, frame, glide, kinetic, marquee, picture, popover, shell, song_menu, theme,
-    tiles, title_bar, ui, virtual_list, woof_look,
+pub(crate) use account::login;
+pub(crate) use app::{dock, links, services, shell, title_bar, welcome};
+pub(crate) use design::{
+    backdrop, corners, fade, frame, glass, glide, kinetic, liquid, picture, popover, pup,
+    song_menu, stickers, theme, tiles, ui, wash, woof_look,
 };
-pub(crate) use graphics::{backdrop, corners, fade, glass, liquid, wash};
-pub(crate) use home::{board, crate_covers, crate_dig, feeds, releases};
-pub(crate) use library::{collections, cover_crop, downloads, offline, pages, playlist_edit};
+pub(crate) use detail::{collections, pages};
+pub(crate) use explore::releases;
+pub(crate) use home::{board, crate_covers, crate_dig, feeds, offline};
+pub(crate) use library::{cover_crop, playlist_edit};
+#[cfg(target_os = "linux")]
+pub(crate) use platform::desktop_entry;
+pub(crate) use platform::media_controls;
 pub(crate) use player::{
-    bleed, equalizer, follow, looks, lyrics, media_controls, now_playing, skip_glyph, sleep_glow,
-    speed_dial, transitions, videos,
+    bleed, equalizer, follow, looks, lyrics, now_playing, share_card, skip_glyph, sleep_glow,
+    speed_dial, transitions, videos, virtual_list,
 };
-pub(crate) use profile::{badge_art, pup, share_card, stickers};
-pub(crate) use settings::{integrations, login, problems, sync};
+pub(crate) use recap::badge_art;
+pub(crate) use settings::problems;
+pub(crate) use sync::devices;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -52,25 +54,25 @@ use iced::{
     window,
 };
 use swiftytube::streaming::stream_cache::StreamCache;
-use trop::audio::crossfade::{NowPlayingState, TransitionSettings};
-use trop::audio::now_playing::{PlayerDefaults, Queue, SavedQueue};
-use trop::audio::playback_speed::PlaybackSpeed;
-use trop::audio::player_controller::player_controller::State as PlayState;
-use trop::audio::sleep_timer::{self, SleepTimer};
-use trop::audio::sponsor_block::{Segment, SponsorBlock};
-use trop::database::entities::playlist_entity::PlaylistEntity;
+use trop::data::entities::playlist_entity::PlaylistEntity;
 use trop::detail::detail_models::{
     AlbumDetailInfo, ArtistDetailInfo, PlaylistDetailInfo, PodcastDetailInfo,
 };
-use trop::networking::models::home_page::{ExploreSection, MoodItem};
-use trop::networking::models::yt_item::{SongItem, YTItem};
-use trop::playback::episode_playback_store::{self, EpisodePlaybackStore};
-use trop::services::download_covers::LocalSong;
-use trop::services::personalization_service::RadioOptions;
-use trop::settings::play_sync;
+use trop::downloads::download_covers::LocalSong;
+use trop::home::personalization_service::RadioOptions;
+use trop::integrations::sponsor_block::sponsor_block::{Segment, SponsorBlock};
+use trop::network::connectivity::Connectivity;
+use trop::network::models::home_page::{ExploreSection, MoodItem};
+use trop::network::models::yt_item::{SongItem, YTItem};
+use trop::player::crossfade::{NowPlayingState, TransitionSettings};
+use trop::player::episode_playback_store::{self, EpisodePlaybackStore};
+use trop::player::now_playing::{PlayerDefaults, Queue, SavedQueue};
+use trop::player::playback_speed::PlaybackSpeed;
+use trop::player::player_controller::State as PlayState;
+use trop::player::sleep_timer::{self, SleepTimer};
 use trop::settings::settings_store::write_whole;
-use trop::settings::settings_sync::SyncedSettings;
-use trop::utilities::connectivity::Connectivity;
+use trop::sync::play_sync;
+use trop::sync::settings_sync::SyncedSettings;
 
 use dock::Panel;
 use glide::Glide;
@@ -80,8 +82,8 @@ use services::{Artwork, Library, Lyrics, Services};
 use swiftytube::auth::account_info::AccountInfo;
 use swiftytube::auth::profile_storage::{Registry, base_dir};
 use transitions::Transitions;
-use trop::playback::playback_state_service::{PlayRecord, PlaybackStateService};
-use trop::playback::youtube_history_report::YouTubeHistoryReport;
+use trop::player::playback_state_service::{PlayRecord, PlaybackStateService};
+use trop::player::youtube_history_report::YouTubeHistoryReport;
 
 pub(crate) const APP_ID: &str = "com.laskywolf.woofmusic";
 
@@ -377,7 +379,7 @@ struct App {
     player: Player,
     /// The player fills the window, or is growing to.
     now_playing: bool,
-    comments: comments::Comments,
+    comments: comments::comments::Comments,
     /// The current song's lyrics, with its video id; fetched as each song starts.
     lyrics: Option<(String, Load<Arc<Lyrics>>)>,
     queue_list: virtual_list::State,
@@ -397,7 +399,7 @@ struct App {
     report: Option<Arc<YouTubeHistoryReport>>,
     /// The History and Activity pages.
     feeds: feeds::Feeds,
-    profile: profile::Profile,
+    profile: recap::Profile,
     /// The share card studio, over everything while open.
     studio: Option<share_card::Studio>,
     /// Listen Together: the room and its panel.
@@ -411,10 +413,10 @@ struct App {
     sign_in_error: Option<String>,
     /// The cookie-paste fallback's field.
     cookie_header: String,
-    downloads: downloads::Downloads,
+    downloads: downloads::downloads::Downloads,
     settings: settings::State,
     /// Settings sync with WoofMusic on iPhone.
-    sync: sync::State,
+    sync: sync::sync::State,
     devices: devices::Devices,
     /// The open song menu.
     menu: Option<song_menu::Menu>,
@@ -501,11 +503,11 @@ impl Player {
 
     /// Songs that can't play now are passed over.
     fn next_index(&self) -> Option<usize> {
-        self.queue.next_index(downloads::is_playable)
+        self.queue.next_index(downloads::downloads::is_playable)
     }
 
     fn previous_index(&self) -> Option<usize> {
-        self.queue.previous_index(downloads::is_playable)
+        self.queue.previous_index(downloads::downloads::is_playable)
     }
 
     fn has_next(&self) -> bool {
@@ -561,7 +563,7 @@ pub enum Message {
     /// The artist a song menu looked up by name, and the page it was asked from.
     ArtistFound(Route, String),
     /// An artist's page, looked up by name when the song carries no id.
-    OpenArtist(trop::networking::models::yt_item::YTArtist),
+    OpenArtist(trop::network::models::yt_item::YTArtist),
     /// A tab in the dock: start over from that page.
     Tab(Route),
     /// A single mood or genre among Explore's filters. From another one's
@@ -625,7 +627,7 @@ pub enum Message {
     Artwork(String, Option<Artwork>),
     /// Grows the player to the whole window, or shrinks it back.
     ToggleNowPlaying,
-    Comments(comments::Msg),
+    Comments(comments::comments::Msg),
     LyricsLoaded(String, Result<Arc<Lyrics>, String>),
     RetryLyrics,
     /// A lyric line was clicked: the song jumps to where it starts.
@@ -673,13 +675,13 @@ pub enum Message {
     ProfileSwitched(Result<(), String>),
     /// Another saved account to switch to, or none.
     SignedOut(bool),
-    Download(downloads::Msg),
+    Download(downloads::downloads::Msg),
     /// Creating, renaming, deleting and editing playlists.
     PlaylistEdit(playlist_edit::Msg),
     Pages(collections::Msg),
     /// The Settings page.
     Settings(settings::Message),
-    Sync(sync::Msg),
+    Sync(sync::sync::Msg),
     /// The lyrics options menu, karaoke and the share card.
     Lyrics(lyrics::Message),
     /// A Playback setting changed: transitions use it from the next song.
@@ -727,7 +729,7 @@ pub enum Message {
     SkipNonMusic(bool),
     /// The History and Activity pages.
     Feeds(feeds::Msg),
-    Profile(profile::Msg),
+    Profile(recap::Msg),
     CrateDig(crate_dig::Msg),
     Video(videos::Msg),
     Welcome(welcome::Msg),
@@ -1006,7 +1008,7 @@ impl App {
             ]),
             Route::SettingsTab(tab) => Task::batch([
                 settings::load(),
-                self.update_sync(sync::Msg::Opened),
+                self.update_sync(sync::sync::Msg::Opened),
                 self.settings
                     .update(settings::Message::Tab(tab), &self.services),
             ]),
@@ -1128,7 +1130,10 @@ impl App {
         // A click in the queue panel moves within the queue, keeping shuffle
         // and Play Next (Swift `moveQueueIndex`).
         if Arc::ptr_eq(&songs, &self.player.queue.songs) {
-            if !songs.get(index).is_some_and(downloads::is_playable) {
+            if !songs
+                .get(index)
+                .is_some_and(downloads::downloads::is_playable)
+            {
                 return Task::none();
             }
             self.player.queue.move_to(index);
@@ -1139,7 +1144,7 @@ impl App {
         // Offline, the first saved song from there on starts. With none,
         // what is playing goes on.
         let first = (queue.index..queue.songs.len())
-            .find(|index| downloads::is_playable(&queue.songs[*index]));
+            .find(|index| downloads::downloads::is_playable(&queue.songs[*index]));
         let Some(first) = first else {
             return if songs.is_empty() {
                 Task::none()
@@ -1228,7 +1233,7 @@ impl App {
             Task::none()
         } else {
             let connected = self.update(Message::Devices(devices::Msg::Returned));
-            Task::batch([connected, self.update_sync(sync::Msg::Timer)])
+            Task::batch([connected, self.update_sync(sync::sync::Msg::Timer)])
         };
         self.offline_title
             .go(f32::from(u8::from(is_offline)), offline::TITLE_TIME);
@@ -1263,7 +1268,7 @@ impl App {
             }
             load_home(&self.services)
         };
-        let saved = downloads::fill_covers(&self.services);
+        let saved = downloads::downloads::fill_covers(&self.services);
         Task::batch([covers, top, home, saved, synced])
     }
 
@@ -1504,10 +1509,10 @@ impl App {
     }
 
     /// What sync applies goes the same way as a change in Settings.
-    fn update_sync(&mut self, message: sync::Msg) -> Task<Message> {
-        let is_saved = matches!(message, sync::Msg::CodeSaved(_, Ok(())));
+    fn update_sync(&mut self, message: sync::sync::Msg) -> Task<Message> {
+        let is_saved = matches!(message, sync::sync::Msg::CodeSaved(_, Ok(())));
         let syncs_plays = message.syncs_plays();
-        let plays_changed = matches!(message, sync::Msg::PlaysSynced(_, true, _));
+        let plays_changed = matches!(message, sync::sync::Msg::PlaysSynced(_, true, _));
         let skip_non_music = self.defaults.skip_non_music;
         let mut synced = self.sync.settings(&self.settings.prefs, skip_non_music);
         let task = self.sync.update(message, &mut synced);
@@ -1558,9 +1563,11 @@ impl App {
         if self.player.starts_paused {
             return Task::none();
         }
-        let next =
-            self.player
-                .after_failure(is_network, downloads::is_playable, downloads::is_saved);
+        let next = self.player.after_failure(
+            is_network,
+            downloads::downloads::is_playable,
+            downloads::downloads::is_saved,
+        );
         let Some(index) = next else {
             return Task::none();
         };
@@ -1643,7 +1650,7 @@ impl App {
         let reported = self.report_plays(&finished, elapsed, true);
         let saved = self
             .save_plays(finished)
-            .chain(Task::done(Message::Sync(sync::Msg::SongEnded)));
+            .chain(Task::done(Message::Sync(sync::sync::Msg::SongEnded)));
         let is_repeat_on = self.player.queue.is_repeat_on;
         self.player = Player {
             // A stream still on its way is dropped.
@@ -1655,7 +1662,7 @@ impl App {
         self.sleep.cancel();
         self.read_player();
         // `Tick` stops without a song, so Discord hears of it here.
-        integrations::tick(&self.player, self.settings.prefs.is_incognito);
+        integrations::integrations::tick(&self.player, self.settings.prefs.is_incognito);
         let full = self.close_now_playing();
         let panel = if self.panels.open == Some(Panel::Song) {
             self.show_panel(None)
@@ -1680,7 +1687,7 @@ impl App {
         let reported = self.report_plays(&finished, elapsed, true);
         let saved = self
             .save_plays(finished)
-            .chain(Task::done(Message::Sync(sync::Msg::SongEnded)));
+            .chain(Task::done(Message::Sync(sync::sync::Msg::SongEnded)));
         let saved = Task::batch([saved, reported]);
         self.player.tracked = self.player.song().cloned();
         self.watch_heard();
@@ -1835,8 +1842,7 @@ impl App {
             together::Msg::Name(name) => prefs.listen_together_username = name,
             together::Msg::Server(url) => prefs.listen_together_server_url = url,
             together::Msg::UseDefaultServer => {
-                prefs.listen_together_server_url =
-                    trop::listen_together::DEFAULT_SERVER_URL.to_owned();
+                prefs.listen_together_server_url = trop::together::DEFAULT_SERVER_URL.to_owned();
             }
             message => {
                 let player = &self.player;
@@ -1916,8 +1922,8 @@ impl App {
         media_controls::publish(&self.player, volume, &self.services.downloads.covers);
     }
 
-    fn profile_cx(&self) -> profile::Cx {
-        profile::Cx {
+    fn profile_cx(&self) -> recap::Cx {
+        recap::Cx {
             services: self.services.clone(),
             signed_in: matches!(self.session, Session::SignedIn(_)),
             time_bent: self.settings.prefs.time_bender,
@@ -2268,7 +2274,7 @@ fn restart() -> Task<Message> {
 /// Swift `SearchViewModel.submit`: a link opens instead of being searched.
 fn is_music_link(text: &str) -> bool {
     trop::utilities::music_link::MusicLink::parse(text).is_some()
-        || trop::odesli::odesli::Odesli::is_convertible(text)
+        || trop::integrations::odesli::odesli::Odesli::is_convertible(text)
 }
 
 /// Dev aid: WOOF_MENU=1 opens the playing song's menu;
@@ -2466,9 +2472,9 @@ fn is_episode(song: &SongItem) -> bool {
 mod tests {
     use super::*;
     use crate::services::PlayError;
-    use trop::audio::sleep_timer::SleepTimer;
-    use trop::networking::models::yt_item::YTArtist;
-    use trop::playback::playback_state_service::{PlayRecord, save};
+    use trop::network::models::yt_item::YTArtist;
+    use trop::player::playback_state_service::{PlayRecord, save};
+    use trop::player::sleep_timer::SleepTimer;
 
     fn app() -> App {
         let services = Services::for_test();
@@ -2486,7 +2492,7 @@ mod tests {
             heard_moved: None,
             speed_dial: None,
             settings: settings::State::new(&services),
-            sync: sync::State::default(),
+            sync: sync::sync::State::default(),
             devices: devices::Devices::new(None),
             lyrics_extras: lyrics::State::new(&services),
             stream_volume: None,
@@ -2530,7 +2536,7 @@ mod tests {
             session: Session::Guest,
             sign_in_error: None,
             cookie_header: String::new(),
-            downloads: downloads::Downloads::default(),
+            downloads: downloads::downloads::Downloads::default(),
             menu: None,
             right_click: Point::ORIGIN,
             press: Point::ORIGIN,
@@ -2548,10 +2554,10 @@ mod tests {
             saved_queue: SavedQueue::default(),
             report: None,
             feeds: feeds::Feeds::default(),
-            profile: profile::Profile::default(),
+            profile: recap::Profile::default(),
             studio: None,
             together: together::Room::default(),
-            comments: comments::Comments::default(),
+            comments: comments::comments::Comments::default(),
             playlist_edit: playlist_edit::State::default(),
             collections: collections::State::default(),
             link_request: 0,
@@ -2561,7 +2567,7 @@ mod tests {
     /// Library with two playlists and an album, signed in.
     fn library_app() -> App {
         let playlist = |id: &str| {
-            YTItem::Playlist(trop::networking::models::yt_item::PlaylistItem {
+            YTItem::Playlist(trop::network::models::yt_item::PlaylistItem {
                 id: id.to_owned(),
                 title: id.to_owned(),
                 author: None,
@@ -2942,9 +2948,7 @@ mod tests {
         assert_eq!((home, explore), (None, None));
         assert!(library.is_some_and(|t| t > 0.05), "{library:?}");
         assert!(app.tab_popping());
-        std::thread::sleep(Duration::from_secs_f32(
-            crate::components::tab_glyphs::LONGEST,
-        ));
+        std::thread::sleep(Duration::from_secs_f32(crate::app::tab_glyphs::LONGEST));
         assert_eq!(app.tab_moves()[1], None);
         assert!(!app.tab_popping());
     }
@@ -3356,16 +3360,16 @@ mod tests {
 
     /// A phone on the same sync code, talking to the app's device "me".
     struct Phone {
-        code: trop::settings::woof_cloud::SyncCode,
-        outbox: trop::devices::Outbox,
-        inbox: tokio::sync::mpsc::UnboundedReceiver<trop::devices::Message>,
+        code: trop::sync::woof_cloud::SyncCode,
+        outbox: trop::sync::devices::Outbox,
+        inbox: tokio::sync::mpsc::UnboundedReceiver<trop::sync::devices::Message>,
     }
 
-    type Sent = tokio::sync::mpsc::UnboundedReceiver<trop::devices::Message>;
+    type Sent = tokio::sync::mpsc::UnboundedReceiver<trop::sync::devices::Message>;
 
     impl Phone {
-        fn new(code: trop::settings::woof_cloud::SyncCode) -> Self {
-            let (outbox, inbox) = trop::devices::Outbox::new("phone");
+        fn new(code: trop::sync::woof_cloud::SyncCode) -> Self {
+            let (outbox, inbox) = trop::sync::devices::Outbox::new("phone");
             Self {
                 code,
                 outbox,
@@ -3373,40 +3377,40 @@ mod tests {
             }
         }
 
-        fn event(&self, event: trop::devices::Event) -> Message {
+        fn event(&self, event: trop::sync::devices::Event) -> Message {
             Message::Devices(devices::Msg::Event(self.code.clone(), event))
         }
 
         /// The app connects again; what it sends from now on.
         fn connect(&self, app: &mut App) -> Sent {
-            let (outbox, sent) = trop::devices::Outbox::new("me");
-            let _ = app.update(self.event(trop::devices::Event::Connected(outbox)));
+            let (outbox, sent) = trop::sync::devices::Outbox::new("me");
+            let _ = app.update(self.event(trop::sync::devices::Event::Connected(outbox)));
             sent
         }
 
         /// The phone says this to the app; the message's id.
-        fn say(&mut self, app: &mut App, body: trop::devices::Body) -> String {
+        fn say(&mut self, app: &mut App, body: trop::sync::devices::Body) -> String {
             let id = self.outbox.send(Some("me"), body);
             let message = self.inbox.try_recv().unwrap();
-            let _ = app.update(self.event(trop::devices::Event::Received(Box::new(message))));
+            let _ = app.update(self.event(trop::sync::devices::Event::Received(Box::new(message))));
             id
         }
     }
 
     /// Everything the app has sent since the last look.
-    fn said(sent: &mut Sent) -> Vec<trop::devices::Body> {
+    fn said(sent: &mut Sent) -> Vec<trop::sync::devices::Body> {
         let mut said = Vec::new();
-        while let Ok(trop::devices::Message { body, .. }) = sent.try_recv() {
+        while let Ok(trop::sync::devices::Message { body, .. }) = sent.try_recv() {
             said.push(body);
         }
         said
     }
 
     /// The phone's queue: b of a, b, c, 42 s in, shuffled.
-    fn phone_queue(re: Option<&str>) -> trop::devices::Body {
-        use trop::devices::{Song, Songs};
+    fn phone_queue(re: Option<&str>) -> trop::sync::devices::Body {
+        use trop::sync::devices::{Song, Songs};
         let songs = ["a", "b", "c"].map(|id| Song::from(&song(id))).to_vec();
-        trop::devices::Body::Queue {
+        trop::sync::devices::Body::Queue {
             re: re.map(str::to_owned),
             songs: Songs {
                 songs,
@@ -3418,10 +3422,10 @@ mod tests {
         }
     }
 
-    fn failed(re: String) -> trop::devices::Body {
-        trop::devices::Body::Failed {
+    fn failed(re: String) -> trop::sync::devices::Body {
+        trop::sync::devices::Body::Failed {
             re,
-            reason: trop::devices::Reason::Start,
+            reason: trop::sync::devices::Reason::Start,
         }
     }
 
@@ -3429,11 +3433,13 @@ mod tests {
     /// once the song has really started on the other one.
     #[tokio::test]
     async fn the_music_moves_between_devices() {
-        use trop::devices::Body;
+        use trop::sync::devices::Body;
 
         let mut app = app();
-        let code = trop::settings::woof_cloud::SyncCode::parse("7KQ2-M9XD-4FHT-0WCB").unwrap();
-        let _ = app.update(Message::Sync(sync::Msg::CodeLoaded(Ok(Some(code.clone())))));
+        let code = trop::sync::woof_cloud::SyncCode::parse("7KQ2-M9XD-4FHT-0WCB").unwrap();
+        let _ = app.update(Message::Sync(sync::sync::Msg::CodeLoaded(Ok(Some(
+            code.clone(),
+        )))));
         let mut phone = Phone::new(code);
         let mut sent = phone.connect(&mut app);
         assert!(matches!(sent.try_recv().unwrap().body, Body::Hello { .. }));
@@ -3452,7 +3458,7 @@ mod tests {
         // Incognito stays here.
         app.settings.prefs.is_incognito = true;
         let re = phone.say(&mut app, Body::Take {});
-        let reason = trop::devices::Reason::Empty;
+        let reason = trop::sync::devices::Reason::Empty;
         let said = said(&mut sent);
         assert!(said.contains(&Body::Failed { re, reason }));
         let is_empty = |body: &Body| matches!(body, Body::State(state) if state.song.is_none() && !state.playing);
@@ -3462,7 +3468,7 @@ mod tests {
     /// If a move fails, ends or takes too long, the other device goes on and
     /// this one stays quiet. Both say so.
     fn failed_moves_go_on_elsewhere(app: &mut App, phone: &mut Phone, sent: &mut Sent) {
-        use trop::devices::Body;
+        use trop::sync::devices::Body;
         // An answer that nobody waits for any more starts nothing.
         phone.say(app, phone_queue(Some("late")));
         assert!(app.player.song().is_none() && sent.try_recv().is_err());
@@ -3496,7 +3502,7 @@ mod tests {
     /// again. What it sends from then on.
     fn a_move_ends_while_away(app: &mut App, phone: &mut Phone) -> Sent {
         phone.say(app, phone_queue(None));
-        let _ = app.update(phone.event(trop::devices::Event::Lost));
+        let _ = app.update(phone.event(trop::sync::devices::Event::Lost));
         (app.player.starting, app.player.state) = (false, PlayState::Playing);
         app.player.duration = 1.0;
         let _ = app.confirm(Instant::now());
@@ -3513,7 +3519,7 @@ mod tests {
     /// The phone's queue starts here, and the phone hears once it has
     /// really started. The move's id.
     fn the_music_moves_here(app: &mut App, phone: &mut Phone, sent: &mut Sent) -> String {
-        use trop::devices::Body;
+        use trop::sync::devices::Body;
         while sent.try_recv().is_ok() {}
         let moved = phone.say(app, phone_queue(None));
         assert!(matches!(sent.try_recv().unwrap().body, Body::Got { .. }));
@@ -3556,7 +3562,7 @@ mod tests {
         phone: &mut Phone,
         moved: String,
     ) -> Sent {
-        use trop::devices::Body;
+        use trop::sync::devices::Body;
         let playing = Body::Playing {
             queue: moved.clone(),
         };
@@ -3576,8 +3582,8 @@ mod tests {
         app: &mut App,
         phone: &mut Phone,
         sent: &mut Sent,
-    ) -> trop::devices::Message {
-        use trop::devices::Body;
+    ) -> trop::sync::devices::Message {
+        use trop::sync::devices::Body;
         let take = phone.say(app, Body::Take {});
         let taken = sent.try_recv().unwrap();
         let Body::Queue { re, songs } = &taken.body else {
@@ -3598,9 +3604,9 @@ mod tests {
         app: &mut App,
         phone: &mut Phone,
         sent: &mut Sent,
-        taken: &trop::devices::Message,
+        taken: &trop::sync::devices::Message,
     ) {
-        use trop::devices::Body;
+        use trop::sync::devices::Body;
         app.player.starting = true;
         let queue = "another".to_owned();
         phone.say(app, Body::Playing { queue });
@@ -3632,12 +3638,14 @@ mod tests {
     /// session is offered while it isn't connected and nothing plays here.
     #[tokio::test]
     async fn the_last_session_goes_on_elsewhere() {
-        use trop::devices::{Device, Event, Kind, Outbox, Songs, State};
-        use trop::settings::saved_session::SavedSession;
+        use trop::sync::devices::{Device, Event, Kind, Outbox, Songs, State};
+        use trop::sync::saved_session::SavedSession;
 
         let mut app = app();
-        let code = trop::settings::woof_cloud::SyncCode::parse("7KQ2-M9XD-4FHT-0WCB").unwrap();
-        let _ = app.update(Message::Sync(sync::Msg::CodeLoaded(Ok(Some(code.clone())))));
+        let code = trop::sync::woof_cloud::SyncCode::parse("7KQ2-M9XD-4FHT-0WCB").unwrap();
+        let _ = app.update(Message::Sync(sync::sync::Msg::CodeLoaded(Ok(Some(
+            code.clone(),
+        )))));
         let synced = |at, session: Option<SavedSession>| {
             let session = Ok(session.map(Box::new));
             Message::Devices(devices::Msg::SessionSynced(code.clone(), at, session))
@@ -3692,7 +3700,7 @@ mod tests {
         let _ = app.update(event(Event::Connected(outbox)));
         for (body, offered) in [
             (
-                trop::devices::Body::State(State {
+                trop::sync::devices::Body::State(State {
                     device: phone,
                     song: None,
                     playing: false,
@@ -3701,7 +3709,7 @@ mod tests {
                 }),
                 false,
             ),
-            (trop::devices::Body::Bye {}, true),
+            (trop::sync::devices::Body::Bye {}, true),
         ] {
             phones.send(None, body);
             let message = Box::new(from_phone.try_recv().unwrap());
@@ -3824,7 +3832,7 @@ mod tests {
     }
 
     fn explore_data() -> Vec<ExploreSection> {
-        use trop::networking::models::home_page::ExploreSectionKind;
+        use trop::network::models::home_page::ExploreSectionKind;
         let mood = |t: &str| MoodItem::new(t, Some("p".into()), None);
         vec![
             ExploreSection::new(

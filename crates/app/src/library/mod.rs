@@ -1,11 +1,10 @@
 //! Library: Liked Songs, My Top 100 and Downloads on cards with their
 //! stickers, then a shelf of covers for each kind. A click opens its page.
 
-pub(crate) mod collections;
 pub(crate) mod cover_crop;
-pub(crate) mod downloads;
-pub(crate) mod offline;
-pub(crate) mod pages;
+#[allow(clippy::module_inception)]
+mod library;
+mod likes;
 pub(crate) mod playlist_edit;
 
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -21,17 +20,18 @@ use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Radians,
     Rectangle, Rotation, Shadow, Size, Task, Vector,
 };
-use trop::networking::models::yt_item::YTItem;
+use trop::network::models::yt_item::YTItem;
 use trop::settings::settings_store::{LibraryLayout, LibrarySort};
 
 use crate::collections::Do;
-use crate::downloads::hint;
+use crate::downloads::downloads::hint;
 use crate::glide::Glide;
 use crate::pages::LibraryFilter;
 use crate::services::Library;
 use crate::shell::{Shortcut, items_of, shortcuts};
 use crate::{
-    App, Load, Message, Route, Session, home, icons, search, stickers, theme, ui, woof_look,
+    App, Load, Message, Route, Session, collections, downloads, home, icons, pages, search,
+    stickers, theme, ui, woof_look,
 };
 
 /// Between two covers.
@@ -321,7 +321,7 @@ impl App {
             (LibraryFilter::ALL.into_iter()).all(|(kind, _)| items_of(library, kind).is_empty());
         let shelves = self.library_shelves();
         let mut page = column![].spacing(SHELF_GAP);
-        page = page.push(downloads::library_card());
+        page = page.push(downloads::downloads::library_card());
         page = page.push(self.library_cards(library));
         page = page.extend(shelves.into_iter().map(|shelf| self.library_shelf(shelf)));
         if is_empty {

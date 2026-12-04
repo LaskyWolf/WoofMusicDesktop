@@ -3,7 +3,7 @@
 mod common;
 
 use common::{expect_well_formed, fixture, fixture_bytes};
-use trop::networking::models::yt_item::{SongItem, YTArtist, YTItem};
+use trop::network::models::yt_item::{SongItem, YTArtist, YTItem};
 use trop::search::search_parser::{SearchParser, SearchSection};
 use trop::search::search_service::SearchService;
 use trop::search::search_view_model::{self as model, SearchSort};
@@ -262,10 +262,10 @@ fn rating_date_and_recent_sorts_reorder_songs_keeping_ties_in_place() {
 
 #[test]
 fn local_search_finds_library_songs_artists_and_playlists() {
-    use trop::database::database_service::DatabaseService;
-    use trop::database::entities::artist_entity::ArtistEntity;
-    use trop::database::entities::playlist_entity::PlaylistEntity;
-    use trop::database::entities::song_entity::SongEntity;
+    use trop::data::database_service::DatabaseService;
+    use trop::data::entities::artist_entity::ArtistEntity;
+    use trop::data::entities::playlist_entity::PlaylistEntity;
+    use trop::data::entities::song_entity::SongEntity;
     let db = DatabaseService::open_in_memory();
     let now = std::time::SystemTime::now();
     db.insert(&SongEntity {
@@ -352,8 +352,8 @@ fn songs_under_the_artist_card_carry_that_artist() {
 
 #[test]
 fn local_search_treats_percent_and_underscore_as_plain_characters() {
-    use trop::database::database_service::DatabaseService;
-    use trop::database::entities::artist_entity::ArtistEntity;
+    use trop::data::database_service::DatabaseService;
+    use trop::data::entities::artist_entity::ArtistEntity;
     let db = DatabaseService::open_in_memory();
     for (id, name) in [("a1", "Daft Punk"), ("a2", "100% Pure")] {
         db.insert(&ArtistEntity {

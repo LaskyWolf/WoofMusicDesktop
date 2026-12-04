@@ -9,9 +9,9 @@ use swiftytube::sync::artist_credits::{ArtistCredit, ArtistCredits};
 use swiftytube::sync::regional_charts::RegionalCharts;
 use trop::explore::explore_view_model::ExploreViewModel;
 use trop::explore::mood_card::{MoodFamily, MoodFamilyEntry};
-use trop::networking::models::home_page::{ExploreSection, ExploreSectionKind, HomePage, MoodItem};
-use trop::networking::models::home_page_parser::HomePageParser;
-use trop::networking::models::yt_item::{AlbumItem, PlaylistItem, SongItem, YTItem};
+use trop::network::models::home_page::{ExploreSection, ExploreSectionKind, HomePage, MoodItem};
+use trop::network::models::home_page_parser::HomePageParser;
+use trop::network::models::yt_item::{AlbumItem, PlaylistItem, SongItem, YTItem};
 
 // MARK: - HomePageParser on FEmusic_home
 

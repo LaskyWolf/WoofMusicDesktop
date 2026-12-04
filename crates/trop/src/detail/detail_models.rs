@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::networking::models::yt_item::{
+use crate::network::models::yt_item::{
     AlbumItem, ArtistItem, EpisodeItem, PlaylistItem, SongItem, YTArtist,
 };
 

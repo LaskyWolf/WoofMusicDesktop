@@ -10,7 +10,7 @@ use swiftytube::core::swiftytube_config::SwiftyTubeConfig;
 use swiftytube::networking::http_client::{HttpResponse, Session};
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
 use swiftytube::networking::inner_tube_decode::JsonDict;
-use trop::networking::models::yt_item::YTItem;
+use trop::network::models::yt_item::YTItem;
 
 /// Anonymous responses recorded by the Dart `tool/fetch_fixtures.dart`.
 pub fn fixture_bytes(name: &str) -> Vec<u8> {

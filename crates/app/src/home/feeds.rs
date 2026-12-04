@@ -1,6 +1,6 @@
 //! History and Activity: their state and messages. They show in the dock's
 //! Recent panel and the bell's card (`popover`);
-//! `trop::history` and `trop::activity` do the reading and merging.
+//! `trop::library` and `trop::activity` do the reading and merging.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use iced::Task;
 use trop::activity::activity_store::{self, ActivityItem, SeenIds};
 use trop::activity::release_feed::ReleaseFeed;
-use trop::database::database_service::{DatabaseService, HistoryEntry};
-use trop::history::history_view_model::{HistoryViewModel, RemoteSection};
-use trop::networking::models::yt_item::SongItem;
+use trop::data::database_service::{DatabaseService, HistoryEntry};
+use trop::library::history_view_model::{HistoryViewModel, RemoteSection};
+use trop::network::models::yt_item::SongItem;
 
 use crate::services::Services;
 use crate::{Message, Route};
@@ -420,7 +420,7 @@ mod tests {
         // A remote history read starts, then the session changes before it answers.
         let old_load = feeds.load;
         feeds.reset();
-        let song = trop::networking::models::yt_item::SongItem {
+        let song = trop::network::models::yt_item::SongItem {
             video_id: "old".into(),
             ..Default::default()
         };

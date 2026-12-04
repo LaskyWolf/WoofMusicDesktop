@@ -1,11 +1,11 @@
 //! Trop/Settings/SettingsStore.swift: the settings the desktop app uses, with
 //! Swift's defaults and `UserDefaults` keys. Missing keys read as the defaults.
-//! The transition settings live in `audio::crossfade::TransitionSettings`.
+//! The transition settings live in `player::crossfade::TransitionSettings`.
 //!
 //! Not ported: the left-handed tab bar (the desktop app has no tab bar),
 //! artwork swipe, Listen Together, Wi-Fi Only downloads (the desktop cannot tell a metered
 //! connection) and translation. The equalizer lives in
-//! `audio::now_playing::PlayerDefaults`.
+//! `player::now_playing::PlayerDefaults`.
 
 use std::path::{Path, PathBuf};
 
@@ -14,9 +14,9 @@ use swiftytube::streaming::playback_quality::{AudioQuality, DownloadQuality};
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
 use swiftytube::sync::library_sync_models::LibrarySyncOptions;
 
-use crate::audio::lyrics::lyrics_manager::LyricsSettings;
+use crate::home::personalization_service::{RadioOptions, RadioStyle};
+use crate::player::lyrics::lyrics_manager::LyricsSettings;
 use crate::search::search_view_model::SearchSort;
-use crate::services::personalization_service::{RadioOptions, RadioStyle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -419,7 +419,7 @@ impl Default for SettingsStore {
             search_sort: SearchSort::Relevant,
             recap_dismissed_month: String::new(),
             hidden_session: 0,
-            listen_together_server_url: crate::listen_together::DEFAULT_SERVER_URL.to_owned(),
+            listen_together_server_url: crate::together::DEFAULT_SERVER_URL.to_owned(),
             listen_together_username: String::new(),
             sync_artists: true,
             sync_playlists: true,
@@ -675,8 +675,8 @@ mod tests {
 
     #[test]
     fn one_unreadable_key_in_a_last_fm_or_discord_file_keeps_the_others() {
-        use crate::discord::discord_defaults::DiscordSettings;
-        use crate::last_fm::last_fm_defaults::LastFMSettings;
+        use crate::integrations::discord::discord_defaults::DiscordSettings;
+        use crate::integrations::last_fm::last_fm_defaults::LastFMSettings;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-trop");
         std::fs::create_dir_all(&dir).unwrap();
         let last_fm = dir.join("last_fm.json");

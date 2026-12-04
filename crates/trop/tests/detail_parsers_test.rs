@@ -9,7 +9,7 @@ use trop::detail::album_detail_parser::AlbumDetailParser;
 use trop::detail::artist_detail_parser::ArtistDetailParser;
 use trop::detail::playlist_detail_parser::PlaylistDetailParser;
 use trop::detail::podcast_detail_parser::PodcastDetailParser;
-use trop::networking::models::yt_item::YTItem;
+use trop::network::models::yt_item::YTItem;
 
 #[test]
 fn album_header_playlist_id_and_tracks() {

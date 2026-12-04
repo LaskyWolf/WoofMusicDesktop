@@ -12,7 +12,7 @@ use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Pixels, Point, Rectangle, Size,
     mouse,
 };
-use trop::audio::playback_speed::{self, PlaybackSpeed};
+use trop::player::playback_speed::{self, PlaybackSpeed};
 
 use crate::{Message, theme, ui};
 

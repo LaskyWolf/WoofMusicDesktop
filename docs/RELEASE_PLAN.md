@@ -91,7 +91,7 @@ Order for this chat:
 
 ## 5. Recap: one listening time everywhere
 
-Both WoofMusic apps compute Recap the same way: the sum of `event.play_time` for the period (`Trop/Profile/RecapService.swift` `fetchPlays`, `crates/trop/src/profile/recap_service.rs` `fetch_plays`). The numbers differ because each app sums different plays:
+Both WoofMusic apps compute Recap the same way: the sum of `event.play_time` for the period (`Trop/Profile/RecapService.swift` `fetchPlays`, `crates/trop/src/recap/recap_service.rs` `fetch_plays`). The numbers differ because each app sums different plays:
 
 1. **Each device counts only its own plays.** Play sync (`docs/play-sync.md`: one Woof Cloud blob per Google account and week) is on desktop, but on iPhone it's only on `feature/plays-and-devices`, never compiled. So the iPhone never sends its plays and never reads the desktop's.
 2. **Older iPhone plays are short.** Before iOS `16bcb4e` (2026-11-29), a play kept only about its first 30 seconds. Those plays can't be lengthened: the real time was never saved.
@@ -99,7 +99,7 @@ Both WoofMusic apps compute Recap the same way: the sum of `event.play_time` for
 
 | # | Work | Where |
 | --- | --- | --- |
-| P1 | Finish play sync on iPhone: upload its plays, merge the desktop's, same rules as `crates/trop/src/settings/play_sync.rs` (deleted plays, the longer play time wins) | WoofMusic, part of I2 |
+| P1 | Finish play sync on iPhone: upload its plays, merge the desktop's, same rules as `crates/trop/src/sync/play_sync.rs` (deleted plays, the longer play time wins) | WoofMusic, part of I2 |
 | P2 | Clamp play times on iPhone | WoofMusic, Recap port line |
 | P3 ✅ desktop | A shared check: the same week blob read by both apps gives the same total minutes, weekly minutes and top artists. Write one fixture blob, test it in `crates/trop/tests` and in the iOS rule checks | both |
 | P4 | Check: same sync code on both, open Recap for the same month on both. The minutes match | both, after P1–P3 |

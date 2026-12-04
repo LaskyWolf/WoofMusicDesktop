@@ -8,10 +8,10 @@ use swiftytube::networking::inner_tube_decode::{
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 use swiftytube::streaming::video_availability::VideoAvailability;
 
-use crate::networking::models::yt_item::{
+use crate::network::models::yt_item::{
     AlbumItem, ArtistItem, PlaylistItem, PodcastItem, SongItem, YTArtist, YTItem,
 };
-use crate::utilities::video_match::{Track, VideoMatch};
+use crate::player::video_match::{Track, VideoMatch};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchSection {

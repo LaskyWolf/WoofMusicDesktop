@@ -5,10 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use crate::database::database_service::DatabaseService;
-use crate::database::entities::song_entity::SongEntity;
-use crate::networking::models::yt_item::SongItem;
-use crate::services::personalization_service::song_item;
+use crate::data::database_service::DatabaseService;
+use crate::data::entities::song_entity::SongEntity;
+use crate::home::personalization_service::song_item;
+use crate::network::models::yt_item::SongItem;
 
 /// Fewest songs a mix needs to be worth showing.
 pub const MINIMUM_SONGS: usize = 5;

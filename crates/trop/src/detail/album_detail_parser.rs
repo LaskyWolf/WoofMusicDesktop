@@ -10,7 +10,7 @@ use swiftytube::networking::inner_tube_error::InnerTubeError;
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 
 use super::detail_models::AlbumDetailInfo;
-use crate::networking::models::yt_item::{SongItem, YTArtist};
+use crate::network::models::yt_item::{SongItem, YTArtist};
 use swiftytube::sync::artist_credits::ArtistCredits;
 use swiftytube::sync::browse_lens::BrowseLens;
 

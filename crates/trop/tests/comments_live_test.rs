@@ -5,7 +5,7 @@ use std::sync::Arc;
 use swiftytube::auth::auth_state::AuthState;
 use swiftytube::core::swiftytube_config::SwiftyTubeConfig;
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
-use trop::services::comments_service::CommentsService;
+use trop::comments::comments_service::CommentsService;
 
 #[tokio::test]
 #[ignore]

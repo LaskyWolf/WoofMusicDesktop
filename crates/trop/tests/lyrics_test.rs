@@ -10,17 +10,17 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::Url;
 use swiftytube::networking::http_client::{HttpResponse, Session};
-use trop::audio::lyrics::lyrics_manager::{LyricsManager, LyricsSettings};
-use trop::audio::lyrics::lyrics_service::{LyricLine, LyricWord, LyricsService, LyricsSong};
-use trop::audio::lyrics::lyrics_view::{active_line_index, detect_gaps, display_lines};
-use trop::audio::lyrics::providers::genius_provider::GeniusProvider;
-use trop::audio::lyrics::providers::kugou_provider::KugouProvider;
-use trop::audio::lyrics::providers::lrclib_provider::{LRCLIBProvider, LyricsError};
-use trop::audio::lyrics::providers::lyrics_provider::{
+use trop::player::lyrics::lyrics_manager::{LyricsManager, LyricsSettings};
+use trop::player::lyrics::lyrics_service::{LyricLine, LyricWord, LyricsService, LyricsSong};
+use trop::player::lyrics::lyrics_view::{active_line_index, detect_gaps, display_lines};
+use trop::player::lyrics::providers::genius_provider::GeniusProvider;
+use trop::player::lyrics::providers::kugou_provider::KugouProvider;
+use trop::player::lyrics::providers::lrclib_provider::{LRCLIBProvider, LyricsError};
+use trop::player::lyrics::providers::lyrics_provider::{
     LyricsFuture, LyricsParsing, LyricsProvider, LyricsQuery,
 };
-use trop::audio::lyrics::providers::musixmatch_provider::MusixmatchProvider;
-use trop::audio::lyrics::providers::netease_provider::NeteaseProvider;
+use trop::player::lyrics::providers::musixmatch_provider::MusixmatchProvider;
+use trop::player::lyrics::providers::netease_provider::NeteaseProvider;
 use trop::utilities::string_app::StringApp;
 
 // Helpers.

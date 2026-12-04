@@ -15,7 +15,7 @@ use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 
 use super::album_detail_parser::first_number;
 use super::detail_models::PlaylistDetailInfo;
-use crate::networking::models::yt_item::{PlaylistContributor, SongItem};
+use crate::network::models::yt_item::{PlaylistContributor, SongItem};
 use swiftytube::sync::browse_lens::BrowseLens;
 use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
 

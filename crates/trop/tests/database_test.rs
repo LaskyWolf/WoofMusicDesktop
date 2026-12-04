@@ -2,20 +2,20 @@ use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
-use trop::database::database_migrations::columns;
-use trop::database::database_service::{
+use trop::data::database_migrations::columns;
+use trop::data::database_service::{
     ConflictResolution, DatabaseService, LibrarySongSort, MIGRATIONS, migrate,
 };
-use trop::database::entities::album_entity::AlbumEntity;
-use trop::database::entities::artist_entity::ArtistEntity;
-use trop::database::entities::downloaded_track_entity::DownloadedTrackEntity;
-use trop::database::entities::event::Event;
-use trop::database::entities::playlist_entity::PlaylistEntity;
-use trop::database::entities::playlist_song_map::PlaylistSongMap;
-use trop::database::entities::podcast_entity::PodcastEntity;
-use trop::database::entities::song_entity::SongEntity;
-use trop::database::{DbDate, Record, date_text};
-use trop::networking::models::yt_item::{SongItem, YTArtist};
+use trop::data::entities::album_entity::AlbumEntity;
+use trop::data::entities::artist_entity::ArtistEntity;
+use trop::data::entities::downloaded_track_entity::DownloadedTrackEntity;
+use trop::data::entities::event::Event;
+use trop::data::entities::playlist_entity::PlaylistEntity;
+use trop::data::entities::playlist_song_map::PlaylistSongMap;
+use trop::data::entities::podcast_entity::PodcastEntity;
+use trop::data::entities::song_entity::SongEntity;
+use trop::data::{DbDate, Record, date_text};
+use trop::network::models::yt_item::{SongItem, YTArtist};
 
 /// 2026-11-17 10:30:00 UTC.
 fn now() -> SystemTime {
@@ -142,9 +142,9 @@ fn migrations_create_every_table_and_column_on_an_empty_database() {
     has_columns::<Event>(&db);
     has_columns::<PodcastEntity>(&db);
     has_columns::<DownloadedTrackEntity>(&db);
-    has_columns::<trop::database::entities::episode_entity::EpisodeEntity>(&db);
-    has_columns::<trop::database::entities::format_entity::FormatEntity>(&db);
-    has_columns::<trop::database::entities::speed_dial_entry::SpeedDialEntry>(&db);
+    has_columns::<trop::data::entities::episode_entity::EpisodeEntity>(&db);
+    has_columns::<trop::data::entities::format_entity::FormatEntity>(&db);
+    has_columns::<trop::data::entities::speed_dial_entry::SpeedDialEntry>(&db);
 
     // Types, NOT NULL, defaults and keys as GRDB writes them.
     let song = table_info(&db, "song");

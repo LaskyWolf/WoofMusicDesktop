@@ -19,8 +19,8 @@ use iced::{
     Rectangle, Size, Subscription, Task, Vector, border, window,
 };
 use trop::home::crate_dig_round::{CoverSample, CrateDigRound};
-use trop::networking::models::yt_item::SongItem;
-use trop::utilities::connectivity::Connectivity;
+use trop::network::connectivity::Connectivity;
+use trop::network::models::yt_item::SongItem;
 
 use crate::frame::at;
 use crate::glide::{Glide, through};
@@ -635,7 +635,7 @@ fn hud(round: &CrateDigRound, mistake_at: Option<Instant>) -> Element<'_, Messag
         line(ui::clock(round.time_left.ceil()), pop(mistake_at)),
         line(format!("{} found", round.found), 1.0),
     ];
-    let close = button(container(ui::icon(downloads::icons::CLOSE, 16.0)).center(CLOSE))
+    let close = button(container(ui::icon(downloads::downloads::icons::CLOSE, 16.0)).center(CLOSE))
         .padding(0)
         .on_press(Message::CrateDig(Msg::Stop))
         .style(|_, status| button::Style {
@@ -651,7 +651,7 @@ fn hud(round: &CrateDigRound, mistake_at: Option<Instant>) -> Element<'_, Messag
     row![
         container(score).padding(Padding::ZERO.top(8).left(8)),
         Space::new().width(Length::Fill),
-        downloads::hint(close, "End Game".to_owned()),
+        downloads::downloads::hint(close, "End Game".to_owned()),
     ]
     .padding(8)
     .into()

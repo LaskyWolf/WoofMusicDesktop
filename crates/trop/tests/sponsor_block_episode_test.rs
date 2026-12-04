@@ -1,5 +1,5 @@
-use trop::audio::sponsor_block::{Segment, SponsorBlock, hash_prefix, parse};
-use trop::playback::episode_playback_store::EpisodePlaybackStore;
+use trop::integrations::sponsor_block::sponsor_block::{Segment, SponsorBlock, hash_prefix, parse};
+use trop::player::episode_playback_store::EpisodePlaybackStore;
 
 #[test]
 fn sponsor_block_keeps_only_skippable_music_offtopic_of_the_song() {

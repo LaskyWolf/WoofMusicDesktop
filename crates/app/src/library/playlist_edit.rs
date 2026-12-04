@@ -1,7 +1,7 @@
 //! Playlist editing (Swift `PlaylistActionsMenu`, `PlaylistEditSheet`,
 //! `AddSongToPlaylistView`, `PlaylistPeopleChip`, `NewPlaylistSheet`): the
 //! actions under the playlist header, the song rows' edit controls and the
-//! New Playlist form (its card is in `popover`). `trop::services::playlist_*`
+//! New Playlist form (its card is in `popover`). `trop::library::playlist_*`
 //! does the work.
 //!
 //! Desktop differences: actions are pills instead of a "⋯" menu, rename and
@@ -15,14 +15,14 @@ use iced::font::Weight;
 use iced::widget::image::Handle;
 use iced::widget::{Row, Space, button, column, container, mouse_area, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
-use trop::database::entities::song_entity::SongEntity;
+use trop::data::entities::song_entity::SongEntity;
 use trop::detail::detail_models::PlaylistDetailInfo;
-use trop::networking::models::yt_item::SongItem;
-use trop::services::playlist_collaborators::{PlaylistCollaborator, PlaylistCollaborators};
-use trop::services::playlist_cover_uploader::PlaylistCoverUploader;
-use trop::services::playlist_removal::PlaylistRemoval;
-use trop::services::playlist_song_edits::PlaylistSongEdits;
-use trop::utilities::connectivity::Connectivity;
+use trop::library::playlist_collaborators::{PlaylistCollaborator, PlaylistCollaborators};
+use trop::library::playlist_cover_uploader::PlaylistCoverUploader;
+use trop::library::playlist_removal::PlaylistRemoval;
+use trop::library::playlist_song_edits::PlaylistSongEdits;
+use trop::network::connectivity::Connectivity;
+use trop::network::models::yt_item::SongItem;
 
 use crate::cover_crop::{self, Crop};
 use crate::now_playing::{self, QueueDrag};
