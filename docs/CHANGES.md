@@ -24,7 +24,7 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - [ ] AutoMix styles Swap, Riser and Tape Stop. Swap hands the highs, then the mids, then the bass to the incoming song, as on a DJ mixer. Riser thins the outgoing song, swells a reverb, then drops it on the halfway bar. Tape Stop slows the outgoing song to a stop, and the incoming song starts on the halfway bar. Every other mix follows the music; the rest rotate through every style that fits. Swift files: `Trop/Audio/MixPlanner.swift` (`Style`), `Trop/Audio/Crossfade.swift`.
 - [ ] Half and double tempo: the incoming BPM is halved or doubled when that's closer to the outgoing one, so a 70 BPM song mixes into a 140 BPM one. Swift file: `Trop/Audio/MixPlanner.swift` (desktop `matching_bpm`).
 - [ ] Timed AutoMix: songs whose beats don't match still get a style, run by the clock over 16 steps of the fade, choosing one that hides two tempos (desktop `timed_style`, `TIMED_BEATS`). Swift files: `Trop/Audio/MixPlanner.swift`, `Trop/Audio/Crossfade.swift`.
-- [x] 2026-12-03: AutoMix doesn't reuse a style for the next 3 mixes while another fits, even when the music asks for it again. Ported in iOS `a340168` (`style(for:)` only: iOS has no timed AutoMix yet).
+- [x] 2026-12-03: AutoMix doesn't reuse a style for the next 3 mixes while another fits, even when the music asks for it again. Ported in iOS `f21796e` (`style(for:)` only: iOS has no timed AutoMix yet).
 - [ ] Diagnostics lists the last 5 transitions: what was planned and how each ended. Swift files: `Trop/Audio/Crossfade.swift`, `Trop/Settings/DiagnosticsView.swift`.
 
 ### Playlists
@@ -65,7 +65,7 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 ### 2026-12-03 · AutoMix
 - AutoMix doesn't play the same style twice in a row: a style sits out the next 3 mixes while another fits.
 - Desktop: `crates/trop/src/audio/mix_planner.rs`, `crates/trop/src/audio/crossfade.rs`.
-- iOS: `ported` (`a340168`).
+- iOS: `ported` (`f21796e`).
 
 ### 2026-12-03 · Updates
 - At start, the AppImage and the Windows installer copy check GitHub Releases for a newer version and say so above the player bar.
