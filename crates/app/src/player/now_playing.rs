@@ -11,8 +11,8 @@ use iced::widget::{
     text,
 };
 use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians};
-use trop::audio::lyrics::lyrics_service::{LyricLine, LyricWord};
-use trop::networking::models::yt_item::SongItem;
+use trop::network::models::yt_item::SongItem;
+use trop::player::lyrics::lyrics_service::{LyricLine, LyricWord};
 use trop::settings::settings_store::{
     LyricsAlignment, PlayerBackgroundStyle, PlayerStyle, SettingsStore,
 };
@@ -689,7 +689,7 @@ mod tests {
         Colors, FALLBACK_COLORS, Instant, QueueDrag, cascade_at, current_line, fill_pieces,
     };
     use crate::services::Lyrics;
-    use trop::audio::lyrics::lyrics_service::LyricLine;
+    use trop::player::lyrics::lyrics_service::LyricLine;
 
     #[test]
     fn new_colours_blend_from_the_ones_on_screen() {

@@ -3,10 +3,10 @@ use std::net::TcpListener;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use trop::database::database_service::DatabaseService;
-use trop::database::entities::downloaded_track_entity::DownloadedTrackEntity;
-use trop::networking::models::yt_item::{SongItem, YTArtist};
-use trop::services::download_manager::{DownloadManager, DownloadState, Resolved};
+use trop::data::database_service::DatabaseService;
+use trop::data::entities::downloaded_track_entity::DownloadedTrackEntity;
+use trop::downloads::download_manager::{DownloadManager, DownloadState, Resolved};
+use trop::network::models::yt_item::{SongItem, YTArtist};
 
 #[test]
 fn file_names_follow_swift() {

@@ -27,7 +27,7 @@ ELI5 on the signature: YouTube scrambles stream URLs with a JavaScript function 
 
 - **Shared through YouTube**: library, playlists, likes, subscriptions, YouTube history. Logging in with the same Google account is enough.
 - **Not shared**: downloads, AutoMix analysis. The iOS app has no iCloud, no export and no local network server.
-- **Shared through Woof Cloud**: the settings listed as `KEYS` in `crates/trop/src/settings/settings_sync.rs`, encrypted with a sync code entered on each device. With the same code, each Google account's plays too, which Recap and badges are worked out from.
+- **Shared through Woof Cloud**: the settings listed as `KEYS` in `crates/trop/src/sync/settings_sync.rs`, encrypted with a sync code entered on each device. With the same code, each Google account's plays too, which Recap and badges are worked out from.
 - **Live, through Woof Cloud**: devices with the same code show, control and move what another one plays, through an encrypted relay. The last music played is saved encrypted too (`woofmusic.session`), so another device can go on with it later.
 - **Live, between people**: ListenTogether, a WebSocket with hand-written protobuf to `wss://metroserverx.meowery.eu/ws` (`Trop/ListenTogether/ListenTogether.swift:25`). It is Metrolist's public server, which we don't control. The desktop could join a room to follow or drive playback, but it depends on that server.
 

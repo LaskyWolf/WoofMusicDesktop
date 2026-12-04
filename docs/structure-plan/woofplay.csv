@@ -1,0 +1,87 @@
+old,new,note
+app/WoofPlay/AppUpdate.swift,app/WoofPlay/Core/Settings/AppUpdate.swift,
+app/WoofPlay/BadgeArt.swift,app/WoofPlay/UI/Recap/BadgeArt.swift,badge sticker art; only Recap uses it
+app/WoofPlay/Captions.swift,app/WoofPlay/UI/Player/Captions.swift,split later
+app/WoofPlay/ChannelRow.swift,app/WoofPlay/UI/Design/ChannelRow.swift,used by Library and VideoRow
+app/WoofPlay/ChannelView.swift,app/WoofPlay/UI/Detail/ChannelView.swift,
+app/WoofPlay/CommentsSheet.swift,app/WoofPlay/UI/Comments/CommentsSheet.swift,
+app/WoofPlay/Comments.swift,app/WoofPlay/Core/Comments/Comments.swift,
+app/WoofPlay/Components.swift,app/WoofPlay/UI/Design/Components.swift,
+app/WoofPlay/CrashReports.swift,app/WoofPlay/Core/Settings/CrashReports.swift,
+app/WoofPlay/DeArrow.swift,app/WoofPlay/UI/Integrations/DeArrow/DeArrow.swift,split later
+app/WoofPlay/Diagnostics.swift,app/WoofPlay/UI/Settings/Diagnostics.swift,split later (FileLog used app-wide; could go Core/Utilities)
+app/WoofPlay/DislikeCounts.swift,app/WoofPlay/Core/Integrations/Dislikes/DislikeCounts.swift,
+app/WoofPlay/DownloadSettingsView.swift,app/WoofPlay/UI/Downloads/DownloadSettingsView.swift,
+app/WoofPlay/Downloads.swift,app/WoofPlay/Core/Downloads/Downloads.swift,
+app/WoofPlay/DownloadsView.swift,app/WoofPlay/UI/Downloads/DownloadsView.swift,
+app/WoofPlay/EndScreen.swift,app/WoofPlay/UI/Player/EndScreen.swift,split later
+app/WoofPlay/FeedModel.swift,app/WoofPlay/Core/Network/FeedModel.swift,shared feed loader for 7 features
+app/WoofPlay/FeedShelves.swift,app/WoofPlay/UI/Home/FeedShelves.swift,
+app/WoofPlay/Feed.swift,app/WoofPlay/Core/Network/Feed.swift,response models shared by all feeds
+app/WoofPlay/GlyphMotion.swift,app/WoofPlay/UI/Design/GlyphMotion.swift,
+app/WoofPlay/HomeView.swift,app/WoofPlay/UI/Home/HomeView.swift,
+app/WoofPlay/Layout.swift,app/WoofPlay/UI/Design/Layout.swift,split later: tokens; AppDelegate and Orientation belong in App
+app/WoofPlay/LibraryView.swift,app/WoofPlay/UI/Library/LibraryView.swift,
+app/WoofPlay/LiveChat.swift,app/WoofPlay/UI/Comments/LiveChat.swift,split later
+app/WoofPlay/LoadingRows.swift,app/WoofPlay/UI/Design/LoadingRows.swift,
+app/WoofPlay/MpvPlayer.swift,app/WoofPlay/UI/Player/MpvPlayer.swift,split later: MpvVideoView is the only view
+app/WoofPlay/Notifications.swift,app/WoofPlay/UI/Activity/Notifications.swift,shared feature Activity: inbox and channel bell
+app/WoofPlay/NumberText.swift,app/WoofPlay/Core/Utilities/NumberText.swift,
+app/WoofPlay/Offline.swift,app/WoofPlay/UI/Downloads/Offline.swift,split later; Connectivity used app-wide
+app/WoofPlay/PictureInPicture.swift,app/WoofPlay/Core/Player/PictureInPicture.swift,
+app/WoofPlay/PlayerControls.swift,app/WoofPlay/UI/Player/PlayerControls.swift,
+app/WoofPlay/PlayerDecisions.swift,app/WoofPlay/Core/Player/PlayerDecisions.swift,
+app/WoofPlay/PlayerProgress.swift,app/WoofPlay/UI/Player/PlayerProgress.swift,
+app/WoofPlay/PlayerScreen.swift,app/WoofPlay/UI/Player/PlayerScreen.swift,
+app/WoofPlay/PlaylistEditing.swift,app/WoofPlay/UI/Library/PlaylistEditing.swift,
+app/WoofPlay/PlaylistPage.swift,app/WoofPlay/UI/Detail/PlaylistPage.swift,playlist pages are Detail
+app/WoofPlay/ProfileStorage.swift,app/WoofPlay/Core/Account/ProfileStorage.swift,
+app/WoofPlay/Pup.swift,app/WoofPlay/UI/Design/Pup.swift,mascot used by 10+ screens
+app/WoofPlay/QuickPicks.swift,app/WoofPlay/UI/Home/QuickPicks.swift,split later
+app/WoofPlay/RecapCards.swift,app/WoofPlay/UI/Recap/RecapCards.swift,
+app/WoofPlay/RecapStats.swift,app/WoofPlay/Core/Recap/RecapStats.swift,
+app/WoofPlay/RecapStory.swift,app/WoofPlay/UI/Recap/RecapStory.swift,
+app/WoofPlay/Recap.swift,app/WoofPlay/Core/Recap/Recap.swift,
+app/WoofPlay/Reordering.swift,app/WoofPlay/UI/Library/Reordering.swift,also used by WatchDetails queue
+app/WoofPlay/Router.swift,app/WoofPlay/UI/App/Router.swift,no view; App is UI-only
+app/WoofPlay/SABRProtocol.swift,app/WoofPlay/Core/Player/SABRProtocol.swift,
+app/WoofPlay/SABRStream.swift,app/WoofPlay/Core/Player/SABRStream.swift,
+app/WoofPlay/SearchScreen.swift,app/WoofPlay/UI/Search/SearchScreen.swift,
+app/WoofPlay/SeenVideos.swift,app/WoofPlay/Core/Library/SeenVideos.swift,mostly read by Home/Shorts feeds
+app/WoofPlay/SelfChecks.swift,app/WoofPlay/Core/Settings/SelfChecks.swift,
+app/WoofPlay/Session.swift,app/WoofPlay/Core/Account/Session.swift,
+app/WoofPlay/Settings.swift,app/WoofPlay/UI/Settings/Settings.swift,
+app/WoofPlay/ShortsView.swift,app/WoofPlay/UI/Home/ShortsView.swift,"split later; no Shorts folder, Player also plausible"
+app/WoofPlay/SignalCatchCard.swift,app/WoofPlay/UI/Downloads/SignalCatchCard.swift,offline game; follows Offline
+app/WoofPlay/SignalCatch.swift,app/WoofPlay/Core/Downloads/SignalCatch.swift,offline game; follows Offline
+app/WoofPlay/SignInView.swift,app/WoofPlay/UI/Account/SignInView.swift,
+app/WoofPlay/SleepTimer.swift,app/WoofPlay/UI/Player/SleepTimer.swift,split later
+app/WoofPlay/SponsorBlock.swift,app/WoofPlay/UI/Integrations/SponsorBlock/SponsorBlock.swift,split later
+app/WoofPlay/Stickers.swift,app/WoofPlay/UI/Design/Stickers.swift,
+app/WoofPlay/StreamLoader.swift,app/WoofPlay/Core/Player/StreamLoader.swift,
+app/WoofPlay/SubsView.swift,app/WoofPlay/UI/Home/SubsView.swift,subscriptions feed + hashtag page
+app/WoofPlay/Sync.swift,app/WoofPlay/UI/Sync/Sync.swift,split later
+app/WoofPlay/TabHeader.swift,app/WoofPlay/UI/Design/TabHeader.swift,tab header used by every tab; App also plausible
+app/WoofPlay/Torrents.swift,app/WoofPlay/Core/Downloads/Torrents.swift,
+app/WoofPlay/TVLink.swift,app/WoofPlay/Core/Account/TVLink.swift,plays on TV; Player also plausible
+app/WoofPlay/TwitchAccount.swift,app/WoofPlay/Core/Twitch/TwitchAccount.swift,
+app/WoofPlay/TwitchChat.swift,app/WoofPlay/Core/Twitch/TwitchChat.swift,extends LiveChatModel
+app/WoofPlay/TwitchStream.swift,app/WoofPlay/Core/Twitch/TwitchStream.swift,
+app/WoofPlay/Twitch.swift,app/WoofPlay/Core/Twitch/Twitch.swift,
+app/WoofPlay/TwitchView.swift,app/WoofPlay/UI/Twitch/TwitchView.swift,
+app/WoofPlay/VideoMenu.swift,app/WoofPlay/UI/Design/VideoMenu.swift,split later; PlaylistActions could go Core/Library
+app/WoofPlay/VideoRow.swift,app/WoofPlay/UI/Design/VideoRow.swift,
+app/WoofPlay/WatchDetails.swift,app/WoofPlay/UI/Player/WatchDetails.swift,watch page below the player
+app/WoofPlay/WatchLog.swift,app/WoofPlay/Core/Library/WatchLog.swift,
+app/WoofPlay/WatchPositions.swift,app/WoofPlay/Core/Library/WatchPositions.swift,
+app/WoofPlay/WatchReporter.swift,app/WoofPlay/Core/Player/WatchReporter.swift,reports playback to YouTube history
+app/WoofPlay/WatchSync.swift,app/WoofPlay/Core/Sync/WatchSync.swift,
+app/WoofPlay/WatchTogetherConnection.swift,app/WoofPlay/Core/Together/WatchTogetherConnection.swift,
+app/WoofPlay/WatchTogetherProtocol.swift,app/WoofPlay/Core/Together/WatchTogetherProtocol.swift,
+app/WoofPlay/WatchTogether.swift,app/WoofPlay/Core/Together/WatchTogether.swift,
+app/WoofPlay/WatchTogetherView.swift,app/WoofPlay/UI/Together/WatchTogetherView.swift,
+app/WoofPlay/WelcomeView.swift,app/WoofPlay/UI/App/WelcomeView.swift,
+app/WoofPlay/WoofPlayApp.swift,app/WoofPlay/UI/App/WoofPlayApp.swift,
+app/WoofPlay/YouTubeAPI.swift,app/WoofPlay/Core/Network/YouTubeAPI.swift,
+app/WoofPlay/YouTubeLink.swift,app/WoofPlay/UI/App/YouTubeLink.swift,"deep-link parser, no view; App is UI-only"
+app/WoofPlay/YouTubeRecap.swift,app/WoofPlay/UI/Recap/YouTubeRecap.swift,split later

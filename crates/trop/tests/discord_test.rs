@@ -1,9 +1,9 @@
 //! The Discord activity a song gets, in both modes of the Swift settings.
 
-use trop::discord::discord_activity_builder::DiscordActivityBuilder;
-use trop::discord::discord_defaults::DiscordSettings;
-use trop::discord::discord_presence::ActivityType;
-use trop::networking::models::yt_item::SongItem;
+use trop::integrations::discord::discord_activity_builder::DiscordActivityBuilder;
+use trop::integrations::discord::discord_defaults::DiscordSettings;
+use trop::integrations::discord::discord_presence::ActivityType;
+use trop::network::models::yt_item::SongItem;
 
 fn song() -> SongItem {
     SongItem {

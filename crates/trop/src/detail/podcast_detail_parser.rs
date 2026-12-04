@@ -13,7 +13,7 @@ use swiftytube::networking::inner_tube_error::InnerTubeError;
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
 
 use super::detail_models::PodcastDetailInfo;
-use crate::networking::models::yt_item::{EpisodeItem, YTArtist};
+use crate::network::models::yt_item::{EpisodeItem, YTArtist};
 use swiftytube::sync::browse_lens::BrowseLens;
 
 /// Header fields extracted from the podcast browse response.

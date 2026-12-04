@@ -1,0 +1,285 @@
+old,new,note
+Shared/BadgeArt.swift,Shared/BadgeArt.swift,"keep; Recap badge art, widget target needs it"
+Shared/BadgeKind.swift,Shared/BadgeKind.swift,"keep; Recap badges, widget target needs it"
+Shared/NowPlayingShared.swift,Shared/NowPlayingShared.swift,keep
+Shared/Pup.swift,Shared/Pup.swift,keep
+Shared/Stickers.swift,Shared/Stickers.swift,keep
+Trop/Activity/ActivityJSON.swift,Trop/Core/Network/ActivityJSON.swift,"YT JSON helper; Comments, Library, Activity; release/2.0 only"
+Trop/Activity/ActivityNotifier.swift,Trop/Core/Activity/ActivityNotifier.swift,shared feature Activity
+Trop/Activity/ActivityView.swift,Trop/UI/Activity/ActivityView.swift,split later
+Trop/Activity/ReleaseFeed.swift,Trop/Core/Activity/ReleaseFeed.swift,shared feature Activity
+Trop/Activity/ReleaseMatch.swift,Trop/Core/Activity/ReleaseMatch.swift,shared feature Activity
+Trop/Audio/AnimatedSkipLabel.swift,Trop/UI/Player/AnimatedSkipLabel.swift,
+Trop/Audio/Comments/CommentsPanel.swift,Trop/UI/Comments/CommentsPanel.swift,
+Trop/Audio/Comments/CommentsViewModel.swift,Trop/Core/Comments/CommentsViewModel.swift,
+Trop/Audio/Crossfade.swift,Trop/Core/Player/Crossfade.swift,
+Trop/Audio/Equalizer.swift,Trop/Core/Player/Equalizer.swift,presets; only Settings reads them
+Trop/Audio/FullPlayerParts.swift,Trop/UI/Player/FullPlayerParts.swift,release/2.0 only
+Trop/Audio/FullPlayerView.swift,Trop/UI/Player/FullPlayerView.swift,
+Trop/Audio/FullscreenCoverOverlay.swift,Trop/UI/Player/FullscreenCoverOverlay.swift,
+Trop/Audio/Lyrics/KaraokeCountdown.swift,Trop/UI/Player/Lyrics/KaraokeCountdown.swift,
+Trop/Audio/Lyrics/LyricShareCard.swift,Trop/UI/Player/Lyrics/LyricShareCard.swift,
+Trop/Audio/Lyrics/LyricsManager.swift,Trop/Core/Player/Lyrics/LyricsManager.swift,
+Trop/Audio/Lyrics/LyricsOptionsMenu.swift,Trop/UI/Player/Lyrics/LyricsOptionsMenu.swift,
+Trop/Audio/Lyrics/LyricsService.swift,Trop/Core/Player/Lyrics/LyricsService.swift,
+Trop/Audio/Lyrics/LyricsView.swift,Trop/UI/Player/Lyrics/LyricsView.swift,
+Trop/Audio/Lyrics/Providers/GeniusProvider.swift,Trop/Core/Player/Lyrics/Providers/GeniusProvider.swift,
+Trop/Audio/Lyrics/Providers/KugouProvider.swift,Trop/Core/Player/Lyrics/Providers/KugouProvider.swift,
+Trop/Audio/Lyrics/Providers/LRCLIBProvider.swift,Trop/Core/Player/Lyrics/Providers/LRCLIBProvider.swift,
+Trop/Audio/Lyrics/Providers/LyricsHTTP.swift,Trop/Core/Player/Lyrics/Providers/LyricsHTTP.swift,
+Trop/Audio/Lyrics/Providers/LyricsProvider.swift,Trop/Core/Player/Lyrics/Providers/LyricsProvider.swift,
+Trop/Audio/Lyrics/Providers/MusixmatchProvider.swift,Trop/Core/Player/Lyrics/Providers/MusixmatchProvider.swift,
+Trop/Audio/Lyrics/Providers/NeteaseProvider.swift,Trop/Core/Player/Lyrics/Providers/NeteaseProvider.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Arabic.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Arabic.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Armenian.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Armenian.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Chinese.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Chinese.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Cyrillic.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Cyrillic.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Devanagari.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Devanagari.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Georgian.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Georgian.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Greek.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Greek.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Hebrew.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Hebrew.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Japanese.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Japanese.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Korean.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Korean.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer+Thai.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer+Thai.swift,
+Trop/Audio/Lyrics/Romanizer/LyricsRomanizer.swift,Trop/Core/Player/Lyrics/Romanizer/LyricsRomanizer.swift,
+Trop/Audio/Lyrics/ShareCardStudio.swift,Trop/UI/Player/Lyrics/ShareCardStudio.swift,
+Trop/Audio/MarqueeText.swift,Trop/UI/Player/MarqueeText.swift,only player uses it
+Trop/Audio/MiniPlayerBarView.swift,Trop/UI/Player/MiniPlayerBarView.swift,
+Trop/Audio/MiniPlayerScrollState.swift,Trop/UI/Player/MiniPlayerScrollState.swift,
+Trop/Audio/MixFrame.swift,Trop/Core/Player/MixFrame.swift,release/2.0 only
+Trop/Audio/MixPlanner.swift,Trop/Core/Player/MixPlanner.swift,
+Trop/Audio/MusicVideos.swift,Trop/UI/Player/MusicVideos.swift,split later
+Trop/Audio/NowPlaying.swift,Trop/Core/Player/NowPlaying.swift,
+Trop/Audio/PlayQueue.swift,Trop/Core/Player/PlayQueue.swift,release/2.0 only
+Trop/Audio/PlaybackManager.swift,Trop/Core/Player/PlaybackManager.swift,
+Trop/Audio/PlaybackQueue.swift,Trop/Core/Player/PlaybackQueue.swift,
+Trop/Audio/PlaybackSpeed.swift,Trop/UI/Player/PlaybackSpeed.swift,split later
+Trop/Audio/PlayerComponents.swift,Trop/UI/Player/PlayerComponents.swift,
+Trop/Audio/PlayerController/PlayerController.swift,Trop/Core/Player/PlayerController.swift,
+Trop/Audio/PlayerDismissGesture.swift,Trop/UI/Player/PlayerDismissGesture.swift,
+Trop/Audio/PlayerTrackSwipeGesture.swift,Trop/UI/Player/PlayerTrackSwipeGesture.swift,
+Trop/Audio/PlayerVolumeSlider.swift,Trop/UI/Player/PlayerVolumeSlider.swift,
+Trop/Audio/QueueDragPreview.swift,Trop/UI/Player/QueueDragPreview.swift,
+Trop/Audio/QueueView.swift,Trop/UI/Player/QueueView.swift,
+Trop/Audio/RadioBloom.swift,Trop/UI/Player/RadioBloom.swift,
+Trop/Audio/SleepEndedAnimation.swift,Trop/UI/Player/SleepEndedAnimation.swift,
+Trop/Audio/SleepTimer.swift,Trop/Core/Player/SleepTimer.swift,
+Trop/Audio/SponsorBlock.swift,Trop/Core/Integrations/SponsorBlock/SponsorBlock.swift,
+Trop/Audio/TrackAnalyzer.swift,Trop/Core/Player/TrackAnalyzer.swift,
+Trop/Auth/CookieStore.swift,Trop/Core/Account/CookieStore.swift,
+Trop/Auth/KeychainStorage.swift,Trop/Core/Account/KeychainStorage.swift,
+Trop/Auth/LoginViewModel.swift,Trop/Core/Account/LoginViewModel.swift,
+Trop/Auth/LoginWebView.swift,Trop/UI/Account/LoginWebView.swift,
+Trop/Auth/ProfileStorage.swift,Trop/Core/Account/ProfileStorage.swift,per-profile paths; could be Data
+Trop/Auth/Services/AuthService.swift,Trop/Core/Account/AuthService.swift,
+Trop/Auth/SessionState.swift,Trop/Core/Account/SessionState.swift,
+Trop/CarPlay/CarPlaySceneDelegate.swift,Trop/UI/Platform/CarPlaySceneDelegate.swift,"CarPlay templates, no SwiftUI/UIView"
+Trop/Components/AccountState.swift,Trop/UI/Account/AccountState.swift,split later
+Trop/Components/ArtworkMosaicView.swift,Trop/UI/Detail/ArtworkMosaicView.swift,
+Trop/Components/BlurredArtworkBackdrop.swift,Trop/UI/Detail/BlurredArtworkBackdrop.swift,detail headers; used via playlist edit sheet
+Trop/Components/BulkSongActions.swift,Trop/UI/Design/BulkSongActions.swift,Detail + History
+Trop/Components/CachedAvatarView.swift,Trop/UI/Integrations/CachedAvatarView.swift,LastFM + Discord settings only
+Trop/Components/CardContextMenu.swift,Trop/UI/Design/CardContextMenu.swift,card menus in every feature
+Trop/Components/DesignTokens.swift,Trop/UI/Design/DesignTokens.swift,
+Trop/Components/DetailStateContainer.swift,Trop/UI/Design/DetailStateContainer.swift,
+Trop/Components/DownloadsMoreSheet.swift,Trop/UI/Downloads/DownloadsMoreSheet.swift,
+Trop/Components/DurationResolver.swift,Trop/Core/Network/DurationResolver.swift,
+Trop/Components/FilterChipBar.swift,Trop/UI/Design/FilterChipBar.swift,
+Trop/Components/GlyphMotion.swift,Trop/UI/Design/GlyphMotion.swift,
+Trop/Components/HorizontalSection.swift,Trop/UI/Design/HorizontalSection.swift,
+Trop/Components/LikeFlavor.swift,Trop/Core/Library/LikeFlavor.swift,like heart emoji; genre from Explore
+Trop/Components/ListRows.swift,Trop/UI/Design/ListRows.swift,Detail + BulkSongActions
+Trop/Components/MediaGridCell.swift,Trop/UI/Design/MediaGridCell.swift,
+Trop/Components/MediaListRow.swift,Trop/UI/Design/MediaListRow.swift,
+Trop/Components/MenuCard.swift,Trop/UI/Design/MenuCard.swift,
+Trop/Components/PinState.swift,Trop/Core/Home/PinState.swift,speed dial pins
+Trop/Components/PlayerHeaderViews.swift,Trop/UI/Player/PlayerHeaderViews.swift,
+Trop/Components/PlaylistActionsMenu.swift,Trop/UI/Detail/PlaylistActionsMenu.swift,
+Trop/Components/PlaylistCoverPicker.swift,Trop/UI/Library/PlaylistCoverPicker.swift,playlist edit sheet
+Trop/Components/PlaylistHeaderView.swift,Trop/UI/Design/PlaylistHeaderView.swift,"detail headers reused by Home, Search, Downloads"
+Trop/Components/PressFeedback.swift,Trop/UI/Design/PressFeedback.swift,
+Trop/Components/PromptAlerts.swift,Trop/UI/Design/PromptAlerts.swift,
+Trop/Components/RadioViews.swift,Trop/UI/Player/RadioViews.swift,radio sheets
+Trop/Components/SectionLabel.swift,Trop/UI/Library/SectionLabel.swift,
+Trop/Components/SongActionsMenu.swift,Trop/UI/Design/SongActionsMenu.swift,
+Trop/Components/SongRowView.swift,Trop/UI/Design/SongRowView.swift,
+Trop/Components/TabHeaderView.swift,Trop/UI/Design/TabHeaderView.swift,header of every tab
+Trop/Components/WoofLook.swift,Trop/UI/Design/WoofLook.swift,
+Trop/ContentView.swift,Trop/UI/App/ContentView.swift,
+Trop/Database/DatabaseMigrations.swift,Trop/Core/Data/DatabaseMigrations.swift,
+Trop/Database/DatabaseService.swift,Trop/Core/Data/DatabaseService.swift,
+Trop/Database/Entities/AlbumEntity.swift,Trop/Core/Data/Entities/AlbumEntity.swift,
+Trop/Database/Entities/ArtistEntity.swift,Trop/Core/Data/Entities/ArtistEntity.swift,
+Trop/Database/Entities/DownloadedTrackEntity.swift,Trop/Core/Data/Entities/DownloadedTrackEntity.swift,
+Trop/Database/Entities/EpisodeEntity.swift,Trop/Core/Data/Entities/EpisodeEntity.swift,
+Trop/Database/Entities/FormatEntity.swift,Trop/Core/Data/Entities/FormatEntity.swift,
+Trop/Database/Entities/PlayEvent.swift,Trop/Core/Data/Entities/PlayEvent.swift,
+Trop/Database/Entities/PlaylistEntity.swift,Trop/Core/Data/Entities/PlaylistEntity.swift,
+Trop/Database/Entities/PlaylistSongMap.swift,Trop/Core/Data/Entities/PlaylistSongMap.swift,
+Trop/Database/Entities/PodcastEntity.swift,Trop/Core/Data/Entities/PodcastEntity.swift,
+Trop/Database/Entities/SearchHistoryEntity.swift,Trop/Core/Data/Entities/SearchHistoryEntity.swift,
+Trop/Database/Entities/SongEntity.swift,Trop/Core/Data/Entities/SongEntity.swift,
+Trop/Database/Entities/SpeedDialEntry.swift,Trop/Core/Data/Entities/SpeedDialEntry.swift,
+Trop/Database/Entities/YTItem+Entities.swift,Trop/Core/Data/Entities/YTItem+Entities.swift,
+Trop/Detail/AlbumDetailView.swift,Trop/UI/Detail/AlbumDetailView.swift,split later
+Trop/Detail/AlbumPageParser.swift,Trop/Core/Detail/AlbumPageParser.swift,release/2.0 only
+Trop/Detail/AppRouter.swift,Trop/UI/App/AppRouter.swift,
+Trop/Detail/ArtistDetailView.swift,Trop/UI/Detail/ArtistDetailView.swift,split later
+Trop/Detail/ArtistPageParser.swift,Trop/Core/Detail/ArtistPageParser.swift,release/2.0 only
+Trop/Detail/DetailModels.swift,Trop/Core/Detail/DetailModels.swift,
+Trop/Detail/DetailRoute.swift,Trop/UI/App/DetailRoute.swift,routing; could stay Detail
+Trop/Detail/PlaylistDetailView.swift,Trop/UI/Detail/PlaylistDetailView.swift,split later
+Trop/Detail/PlaylistPageParser.swift,Trop/Core/Detail/PlaylistPageParser.swift,release/2.0 only
+Trop/Detail/PodcastDetailView.swift,Trop/UI/Detail/PodcastDetailView.swift,split later
+Trop/Detail/PodcastPageParser.swift,Trop/Core/Detail/PodcastPageParser.swift,release/2.0 only
+Trop/Devices/DeviceConnection.swift,Trop/Core/Sync/DeviceConnection.swift,Woof Cloud devices relay; release/2.0 only
+Trop/Devices/DeviceMessage.swift,Trop/Core/Sync/DeviceMessage.swift,release/2.0 only
+Trop/Devices/Devices.swift,Trop/Core/Sync/Devices.swift,release/2.0 only
+Trop/Devices/DevicesView.swift,Trop/UI/Sync/DevicesView.swift,release/2.0 only
+Trop/Devices/SessionSync.swift,Trop/Core/Sync/SessionSync.swift,release/2.0 only
+Trop/Discord/DiscordActivity.swift,Trop/Core/Integrations/Discord/DiscordActivity.swift,
+Trop/Discord/DiscordActivityBuilder.swift,Trop/Core/Integrations/Discord/DiscordActivityBuilder.swift,
+Trop/Discord/DiscordAuth.swift,Trop/Core/Integrations/Discord/DiscordAuth.swift,
+Trop/Discord/DiscordDefaults.swift,Trop/Core/Integrations/Discord/DiscordDefaults.swift,
+Trop/Discord/DiscordIntegration.swift,Trop/Core/Integrations/Discord/DiscordIntegration.swift,
+Trop/Discord/DiscordPresence.swift,Trop/Core/Integrations/Discord/DiscordPresence.swift,
+Trop/Discord/DiscordRpcManager.swift,Trop/Core/Integrations/Discord/DiscordRpcManager.swift,
+Trop/Discord/DiscordTemplateRenderer.swift,Trop/Core/Integrations/Discord/DiscordTemplateRenderer.swift,
+Trop/Discord/DiscordTokenStore.swift,Trop/Core/Integrations/Discord/DiscordTokenStore.swift,
+Trop/Explore/ExploreView.swift,Trop/UI/Explore/ExploreView.swift,
+Trop/Explore/ExploreViewModel.swift,Trop/Core/Explore/ExploreViewModel.swift,
+Trop/Explore/MoodCard.swift,Trop/UI/Explore/MoodCard.swift,
+Trop/Explore/NewReleasesSection.swift,Trop/UI/Explore/NewReleasesSection.swift,
+Trop/History/HistoryView.swift,Trop/UI/Library/HistoryView.swift,
+Trop/History/HistoryViewModel.swift,Trop/Core/Library/HistoryViewModel.swift,
+Trop/History/ShelfDates.swift,Trop/Core/Library/ShelfDates.swift,release/2.0 only
+Trop/History/Shorts.swift,Trop/Core/Library/Shorts.swift,
+Trop/Home/AccountButtonView.swift,Trop/UI/Account/AccountButtonView.swift,
+Trop/Home/AsyncImageView.swift,Trop/UI/Design/AsyncImageView.swift,
+Trop/Home/ChipsRowView.swift,Trop/UI/Home/ChipsRowView.swift,
+Trop/Home/CrateDig.swift,Trop/UI/Home/CrateDig.swift,
+Trop/Home/CrateDigRound.swift,Trop/Core/Home/CrateDigRound.swift,
+Trop/Home/HomeScreenView.swift,Trop/UI/Home/HomeScreenView.swift,
+Trop/Home/HomeViewModel.swift,Trop/Core/Home/HomeViewModel.swift,
+Trop/Home/KeepListeningStrip.swift,Trop/UI/Home/KeepListeningStrip.swift,
+Trop/Home/MixesRow.swift,Trop/UI/Home/MixesRow.swift,split later
+Trop/Home/NavigationTitleView.swift,Trop/UI/Design/NavigationTitleView.swift,
+Trop/Home/OfflineHome.swift,Trop/UI/Home/OfflineHome.swift,
+Trop/Home/RadioDialTile.swift,Trop/UI/Design/RadioDialTile.swift,"Home, Podcast, Search, speed dial"
+Trop/Home/ShimmerLoadingView.swift,Trop/UI/Design/ShimmerLoadingView.swift,
+Trop/Home/YouTubeGridItemView.swift,Trop/UI/Design/YouTubeGridItemView.swift,
+Trop/LastFM/LastFMAuthWebView.swift,Trop/UI/Integrations/LastFM/LastFMAuthWebView.swift,
+Trop/LastFM/LastFMDefaults.swift,Trop/Core/Integrations/LastFM/LastFMDefaults.swift,
+Trop/LastFM/LastFMIntegration.swift,Trop/Core/Integrations/LastFM/LastFMIntegration.swift,
+Trop/LastFM/LastFMService.swift,Trop/Core/Integrations/LastFM/LastFMService.swift,
+Trop/LastFM/LastFMTokenStore.swift,Trop/Core/Integrations/LastFM/LastFMTokenStore.swift,
+Trop/Library/ActiveDownloadRow.swift,Trop/UI/Downloads/ActiveDownloadRow.swift,
+Trop/Library/DownloadsView.swift,Trop/UI/Downloads/DownloadsView.swift,
+Trop/Library/LibraryDownloadCard.swift,Trop/UI/Downloads/LibraryDownloadCard.swift,card sits in Library
+Trop/Library/LibraryShortcuts.swift,Trop/UI/Library/LibraryShortcuts.swift,
+Trop/Library/LibraryView.swift,Trop/UI/Library/LibraryView.swift,
+Trop/ListenBrainz/ListenBrainz.swift,Trop/Core/Integrations/ListenBrainz/ListenBrainz.swift,
+Trop/ListenBrainz/ListenBrainzDefaults.swift,Trop/Core/Integrations/ListenBrainz/ListenBrainzDefaults.swift,
+Trop/ListenBrainz/ListenBrainzService.swift,Trop/Core/Integrations/ListenBrainz/ListenBrainzService.swift,
+Trop/ListenBrainz/ListenBrainzSettingsView.swift,Trop/UI/Integrations/ListenBrainz/ListenBrainzSettingsView.swift,
+Trop/ListenTogether/ListenTogether.swift,Trop/Core/Together/ListenTogether.swift,
+Trop/ListenTogether/ListenTogetherConnection.swift,Trop/Core/Together/ListenTogetherConnection.swift,
+Trop/ListenTogether/ListenTogetherProtocol.swift,Trop/Core/Together/ListenTogetherProtocol.swift,
+Trop/ListenTogether/ListenTogetherView.swift,Trop/UI/Together/ListenTogetherView.swift,
+Trop/Networking/Models/HomePage.swift,Trop/Core/Network/HomePage.swift,
+Trop/Networking/Models/HomePageParser.swift,Trop/Core/Network/HomePageParser.swift,home/explore response parser
+Trop/Networking/Models/YTItem.swift,Trop/Core/Network/YTItem.swift,
+Trop/Networking/NoRedirects.swift,Trop/Core/Network/NoRedirects.swift,
+Trop/Networking/SwiftyTubeShared.swift,Trop/Core/Network/SwiftyTubeShared.swift,
+Trop/Networking/SwiftyTubeWiring.swift,Trop/Core/Network/SwiftyTubeWiring.swift,release/2.0 only
+Trop/Odesli/Odesli.swift,Trop/Core/Integrations/Odesli/Odesli.swift,
+Trop/Odesli/OdesliDefaults.swift,Trop/Core/Integrations/Odesli/OdesliDefaults.swift,
+Trop/Odesli/OdesliService.swift,Trop/Core/Integrations/Odesli/OdesliService.swift,
+Trop/Odesli/OdesliSettingsView.swift,Trop/UI/Integrations/Odesli/OdesliSettingsView.swift,
+Trop/Playback/EpisodePlaybackStore.swift,Trop/Core/Player/EpisodePlaybackStore.swift,
+Trop/Playback/PlaybackStateService.swift,Trop/Core/Player/PlaybackStateService.swift,
+Trop/Playback/YouTubeHistoryReport.swift,Trop/Core/Player/YouTubeHistoryReport.swift,reports plays to YT history
+Trop/Profile/BadgeTally.swift,Trop/Core/Recap/BadgeTally.swift,
+Trop/Profile/ProfileView.swift,Trop/UI/Account/ProfileView.swift,account page; shows Recap badges
+Trop/Profile/RecapHomeCard.swift,Trop/UI/Recap/RecapHomeCard.swift,shown on Home
+Trop/Profile/RecapService.swift,Trop/Core/Recap/RecapService.swift,
+Trop/Profile/RecapStoryView.swift,Trop/UI/Recap/RecapStoryView.swift,
+Trop/Profile/RecapTally.swift,Trop/Core/Recap/RecapTally.swift,release/2.0 only
+Trop/Search/SearchParser.swift,Trop/Core/Search/SearchParser.swift,
+Trop/Search/SearchResultsView.swift,Trop/UI/Search/SearchResultsView.swift,
+Trop/Search/SearchService.swift,Trop/Core/Search/SearchService.swift,
+Trop/Search/SearchView.swift,Trop/UI/Search/SearchView.swift,
+Trop/Search/SearchViewModel.swift,Trop/Core/Search/SearchViewModel.swift,
+Trop/Services/ArtistKindService.swift,Trop/UI/Design/ArtistKindService.swift,"split later: lookup half -> Core/Detail, as desktop"
+Trop/Services/CommentsService.swift,Trop/Core/Comments/CommentsService.swift,
+Trop/Services/DownloadCovers.swift,Trop/Core/Downloads/DownloadCovers.swift,
+Trop/Services/DownloadFiles.swift,Trop/Core/Downloads/DownloadFiles.swift,release/2.0 only
+Trop/Services/DownloadManager.swift,Trop/Core/Downloads/DownloadManager.swift,
+Trop/Services/DownloadedCollections.swift,Trop/Core/Downloads/DownloadedCollections.swift,
+Trop/Services/LibraryPages.swift,Trop/Core/Library/LibraryPages.swift,
+Trop/Services/LikeStore.swift,Trop/Core/Library/LikeStore.swift,
+Trop/Services/LocalSong.swift,Trop/Core/Downloads/LocalSong.swift,songs from Files; read everywhere; release/2.0 only
+Trop/Services/PersonalizationService.swift,Trop/Core/Home/PersonalizationService.swift,builds home sections
+Trop/Services/PlaylistCollaborators.swift,Trop/Core/Library/PlaylistCollaborators.swift,
+Trop/Services/PlaylistCoverUploader.swift,Trop/Core/Library/PlaylistCoverUploader.swift,
+Trop/Services/PlaylistReattach.swift,Trop/Core/Library/PlaylistReattach.swift,
+Trop/Services/PlaylistRemoval.swift,Trop/Core/Library/PlaylistRemoval.swift,
+Trop/Services/PlaylistReorder.swift,Trop/Core/Library/PlaylistReorder.swift,
+Trop/Services/PlaylistSongEdits.swift,Trop/Core/Library/PlaylistSongEdits.swift,
+Trop/Services/PlaylistUpload.swift,Trop/Core/Library/PlaylistUpload.swift,
+Trop/Services/RadioOptions.swift,Trop/Core/Player/RadioOptions.swift,
+Trop/Services/RadioParser.swift,Trop/Core/Player/RadioParser.swift,release/2.0 only
+Trop/Services/SignedInnerTube.swift,Trop/Core/Network/SignedInnerTube.swift,
+Trop/Services/SongFiles.swift,Trop/UI/Downloads/SongFiles.swift,split later
+Trop/Services/SyncBridge.swift,Trop/Core/Library/SyncBridge.swift,"YT library sync wiring, not Woof Cloud"
+Trop/Services/TropLibraryStore.swift,Trop/Core/Library/TropLibraryStore.swift,YT library sync store; could be Data
+Trop/Services/WidgetSync.swift,Trop/Core/Platform/WidgetSync.swift,
+Trop/Settings/AppUpdater.swift,Trop/UI/Settings/AppUpdater.swift,split later
+Trop/Settings/AppVersion.swift,Trop/UI/Settings/AppVersion.swift,
+Trop/Settings/AppearanceSettingsView.swift,Trop/UI/Settings/AppearanceSettingsView.swift,
+Trop/Settings/ContentSettingsView.swift,Trop/UI/Settings/ContentSettingsView.swift,
+Trop/Settings/DiagnosticsView.swift,Trop/UI/Settings/DiagnosticsView.swift,
+Trop/Settings/DiscordSettingsView.swift,Trop/UI/Integrations/Discord/DiscordSettingsView.swift,
+Trop/Settings/DownloadSettingsView.swift,Trop/UI/Settings/DownloadSettingsView.swift,
+Trop/Settings/EqualizerView.swift,Trop/UI/Settings/EqualizerView.swift,settings page for player EQ
+Trop/Settings/IntegrationsSettingsView.swift,Trop/UI/Settings/IntegrationsSettingsView.swift,
+Trop/Settings/LastFMSettingsView.swift,Trop/UI/Integrations/LastFM/LastFMSettingsView.swift,
+Trop/Settings/LyricsProviderOrderView.swift,Trop/UI/Settings/LyricsProviderOrderView.swift,settings page for lyrics
+Trop/Settings/LyricsSettingsView.swift,Trop/UI/Settings/LyricsSettingsView.swift,settings page for lyrics
+Trop/Settings/PlayerSettingsView.swift,Trop/UI/Settings/PlayerSettingsView.swift,
+Trop/Settings/ProfilePictureWebView.swift,Trop/UI/Account/ProfilePictureWebView.swift,
+Trop/Settings/SettingsComponents.swift,Trop/UI/Settings/SettingsComponents.swift,
+Trop/Settings/SettingsStore.swift,Trop/Core/Settings/SettingsStore.swift,
+Trop/Settings/SettingsView.swift,Trop/UI/Settings/SettingsView.swift,
+Trop/Sync/PlaySync.swift,Trop/Core/Sync/PlaySync.swift,release/2.0 only
+Trop/Sync/PlayWeek.swift,Trop/Core/Sync/PlayWeek.swift,release/2.0 only
+Trop/Sync/PupTag.swift,Trop/UI/Sync/PupTag.swift,
+Trop/Sync/SettingsSync.swift,Trop/Core/Sync/SettingsSync.swift,
+Trop/Sync/SyncAccount.swift,Trop/Core/Sync/SyncAccount.swift,
+Trop/Sync/SyncBlob.swift,Trop/Core/Sync/SyncBlob.swift,release/2.0 only
+Trop/Sync/SyncSettingsView.swift,Trop/UI/Sync/SyncSettingsView.swift,
+Trop/Sync/SyncState.swift,Trop/Core/Sync/SyncState.swift,
+Trop/Sync/SyncedSetting.swift,Trop/Core/Sync/SyncedSetting.swift,
+Trop/Sync/WelcomeView.swift,Trop/UI/App/WelcomeView.swift,onboarding
+Trop/TropApp.swift,Trop/UI/App/TropApp.swift,
+Trop/Utilities/Alignment+App.swift,Trop/Core/Utilities/Alignment+App.swift,"SwiftUI type ext, draws nothing"
+Trop/Utilities/AppIntents.swift,Trop/UI/App/AppIntents.swift,app intents; no view
+Trop/Utilities/ArtworkLoader.swift,Trop/Core/Utilities/ArtworkLoader.swift,
+Trop/Utilities/Connectivity.swift,Trop/Core/Network/Connectivity.swift,
+Trop/Utilities/CoverPalette.swift,Trop/Core/Utilities/CoverPalette.swift,helper of UIImage+ColorExtraction; release/2.0 only
+Trop/Utilities/Error+Cancellation.swift,Trop/Core/Utilities/Error+Cancellation.swift,
+Trop/Utilities/Haptics.swift,Trop/Core/Platform/Haptics.swift,
+Trop/Utilities/LetterboxBounds.swift,Trop/Core/Utilities/LetterboxBounds.swift,helper of UIImage+ColorExtraction; release/2.0 only
+Trop/Utilities/Log.swift,Trop/Core/Utilities/Log.swift,
+Trop/Utilities/LoggedTask.swift,Trop/Core/Utilities/LoggedTask.swift,
+Trop/Utilities/MusicLink.swift,Trop/Core/Utilities/MusicLink.swift,link parsing is logic; same as desktop
+Trop/Utilities/MusicLinkOpener.swift,Trop/UI/App/MusicLinkOpener.swift,deep links; no view
+Trop/Utilities/Notifications+App.swift,Trop/Core/Utilities/Notifications+App.swift,
+Trop/Utilities/QuickActions.swift,Trop/UI/App/QuickActions.swift,quick actions; no view
+Trop/Utilities/Share.swift,Trop/UI/Platform/Share.swift,share sheet
+Trop/Utilities/ShazamLink.swift,Trop/Core/Integrations/Shazam/ShazamLink.swift,
+Trop/Utilities/SongTitle.swift,Trop/Core/Utilities/SongTitle.swift,
+Trop/Utilities/String+App.swift,Trop/Core/Utilities/String+App.swift,
+Trop/Utilities/UIImage+ColorExtraction.swift,Trop/Core/Utilities/UIImage+ColorExtraction.swift,"artwork colours, draws nothing"
+Trop/Utilities/VideoMatch.swift,Trop/Core/Player/VideoMatch.swift,
+Trop/Utilities/View+App.swift,Trop/UI/Design/View+App.swift,

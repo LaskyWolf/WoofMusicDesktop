@@ -12,7 +12,7 @@ use iced::{
     Background, Border, Color, Degrees, Element, Length, Padding, Pixels, Point, Rectangle, Shadow,
     Size, Subscription, Vector, window,
 };
-use trop::networking::models::yt_item::SongItem;
+use trop::network::models::yt_item::SongItem;
 
 use crate::services::Artwork;
 use crate::{Message, theme, ui};

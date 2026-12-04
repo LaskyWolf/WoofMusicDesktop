@@ -4,9 +4,9 @@
 use ::image::{DynamicImage, ImageDecoder, imageops};
 use iced::widget::{column, container, image, mouse_area, opaque, row, slider, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Point, Rectangle, Size, Vector, mouse};
-use trop::services::playlist_cover_uploader::PlaylistCoverUploader;
+use trop::library::playlist_cover_uploader::PlaylistCoverUploader;
 
-use crate::downloads::{hint, icon_button};
+use crate::downloads::downloads::{hint, icon_button};
 use crate::frame::frame;
 use crate::playlist_edit::{self, pill};
 use crate::{Message, theme, ui};

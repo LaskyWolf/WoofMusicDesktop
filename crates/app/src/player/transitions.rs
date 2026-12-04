@@ -1,4 +1,4 @@
-//! Swift `Crossfade`'s player half: runs the transitions `trop::audio::crossfade`
+//! Swift `Crossfade`'s player half: runs the transitions `trop::player::crossfade`
 //! decides on, on the player's two decks. The app calls `tick` with the
 //! playing song; near its end the next song starts on the spare deck and the
 //! two are mixed, then `take_promoted` tells the app the decks swapped.
@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use iced::task::Handle;
-use trop::audio::crossfade::{
+use trop::player::crossfade::{
     self, Action, BeatMix, Crossfade, Deck, Effect, Finish, HEAD_SECONDS, NowPlayingState, Phase,
     Plan, SPEED_EASE_SECONDS, TAIL_SECONDS, TransitionSettings, fmt,
 };
-use trop::audio::player_controller::player_controller::{MpvDeck, PlayerController};
-use trop::audio::track_analyzer::{self, TrackAnalysis};
+use trop::player::player_controller::{MpvDeck, PlayerController};
+use trop::player::track_analyzer::{self, TrackAnalysis};
 
 use crate::Message;
 use crate::services::Services;
@@ -348,7 +348,7 @@ async fn beat_mix(
     apply(&beat.start_effects(strength), outgoing, incoming);
     // A tape stop slows the outgoing deck from its own speed, pitch and all;
     // the guard puts both back however the mix ends, even cut short.
-    let _tape = (beat.style() == trop::audio::mix_planner::Style::TapeStop)
+    let _tape = (beat.style() == trop::player::mix_planner::Style::TapeStop)
         .then(|| TapeGuard::new(outgoing));
     let base_speed = _tape.as_ref().map_or(1.0, |tape| tape.speed);
     if let Some((bar, repeats)) = &beat.loop_bar {

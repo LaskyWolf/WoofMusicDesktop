@@ -10,12 +10,12 @@ use swiftytube::networking::http_client::{HttpResponse, Session};
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
 use swiftytube::sync::library_sync_models::{SyncPlaylist, SyncPlaylistEntry};
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
-use trop::database::database_service::DatabaseService;
-use trop::services::playlist_collaborators::PlaylistCollaborators;
-use trop::services::playlist_cover_uploader::PlaylistCoverUploader;
-use trop::services::playlist_removal::PlaylistRemoval;
-use trop::services::playlist_song_edits::PlaylistSongEdits;
-use trop::services::sync_bridge::SyncBridge;
+use trop::data::database_service::DatabaseService;
+use trop::library::playlist_collaborators::PlaylistCollaborators;
+use trop::library::playlist_cover_uploader::PlaylistCoverUploader;
+use trop::library::playlist_removal::PlaylistRemoval;
+use trop::library::playlist_song_edits::PlaylistSongEdits;
+use trop::library::sync_bridge::SyncBridge;
 
 type Sent = Arc<Mutex<Vec<(String, Value)>>>;
 

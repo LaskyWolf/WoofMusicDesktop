@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
-use trop::database::database_service::DatabaseService;
-use trop::networking::models::yt_item::SongItem;
-use trop::playback::playback_state_service::{PlayRecord, PlaybackStateService, save};
+use trop::data::database_service::DatabaseService;
+use trop::network::models::yt_item::SongItem;
+use trop::player::playback_state_service::{PlayRecord, PlaybackStateService, save};
 
 fn secs(start: Instant, s: u64) -> Instant {
     start + Duration::from_secs(s)

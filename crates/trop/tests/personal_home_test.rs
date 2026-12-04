@@ -7,16 +7,16 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::{fixture, fixture_client};
-use trop::database::database_service::DatabaseService;
-use trop::database::entities::album_entity::AlbumEntity;
-use trop::database::entities::artist_entity::ArtistEntity;
-use trop::database::entities::event::Event;
-use trop::database::entities::song_entity::SongEntity;
+use trop::data::database_service::DatabaseService;
+use trop::data::entities::album_entity::AlbumEntity;
+use trop::data::entities::artist_entity::ArtistEntity;
+use trop::data::entities::event::Event;
+use trop::data::entities::song_entity::SongEntity;
 use trop::home::home_view_model::{HomeViewModel, SavedHome};
 use trop::home::mixes::{self, MixKind};
-use trop::networking::models::home_page::HomeSection;
-use trop::networking::models::yt_item::YTItem;
-use trop::services::personalization_service as personalization;
+use trop::home::personalization_service as personalization;
+use trop::network::models::home_page::HomeSection;
+use trop::network::models::yt_item::YTItem;
 
 const DAY: Duration = Duration::from_secs(86_400);
 

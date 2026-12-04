@@ -9,8 +9,8 @@ use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
 use trop::detail::playlist_detail_parser::PlaylistDetailParser;
 use trop::explore::explore_view_model::ExploreViewModel;
 use trop::home::home_view_model::HomeViewModel;
-use trop::networking::models::home_page::HomeSection;
-use trop::networking::models::yt_item::YTItem;
+use trop::network::models::home_page::HomeSection;
+use trop::network::models::yt_item::YTItem;
 use trop::search::search_parser::SearchParser;
 use trop::search::search_service::SearchService;
 

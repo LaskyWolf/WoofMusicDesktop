@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use swiftytube::networking::http_client::{HttpResponse, Session};
-use trop::odesli::odesli::{Odesli, OdesliConnectError};
-use trop::odesli::odesli_service::{OdesliError, OdesliService};
+use trop::integrations::odesli::odesli::{Odesli, OdesliConnectError};
+use trop::integrations::odesli::odesli_service::{OdesliError, OdesliService};
 use trop::utilities::music_link::MusicLink;
 
 fn fixture(name: &str) -> Vec<u8> {

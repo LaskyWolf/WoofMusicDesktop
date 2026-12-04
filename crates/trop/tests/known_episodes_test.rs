@@ -1,6 +1,6 @@
-use trop::database::database_service::DatabaseService;
-use trop::networking::models::yt_item::EpisodeItem;
-use trop::playback::episode_playback_store::sync_known_episodes;
+use trop::data::database_service::DatabaseService;
+use trop::network::models::yt_item::EpisodeItem;
+use trop::player::episode_playback_store::sync_known_episodes;
 
 fn episode(id: &str) -> EpisodeItem {
     EpisodeItem {

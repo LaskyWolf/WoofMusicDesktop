@@ -1,13 +1,13 @@
 //! The copy of a playlist's page kept in the database: `persist` and
 //! `localInfo` of `Trop/Detail/PlaylistDetailView.swift`.
 
-use crate::database::database_service::{ConflictResolution, DatabaseService};
-use crate::database::entities::playlist_entity::PlaylistEntity;
-use crate::database::entities::playlist_song_map::PlaylistSongMap;
-use crate::database::entities::song_entity::SongEntity;
+use crate::data::database_service::{ConflictResolution, DatabaseService};
+use crate::data::entities::playlist_entity::PlaylistEntity;
+use crate::data::entities::playlist_song_map::PlaylistSongMap;
+use crate::data::entities::song_entity::SongEntity;
 use crate::detail::detail_models::PlaylistDetailInfo;
-use crate::networking::models::yt_item::SongItem;
-use crate::services::personalization_service::song_item;
+use crate::home::personalization_service::song_item;
+use crate::network::models::yt_item::SongItem;
 
 /// Saves the songs, so they can be searched for and the playlist opens offline.
 pub fn save(db: &DatabaseService, info: &PlaylistDetailInfo) -> rusqlite::Result<()> {

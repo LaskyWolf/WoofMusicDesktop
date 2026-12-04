@@ -14,10 +14,10 @@ use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Subscription, Task,
     Vector,
 };
-use trop::audio::lyrics::lyrics_manager::LyricSearchResult;
-use trop::audio::lyrics::lyrics_view;
-use trop::audio::lyrics::providers::lyrics_provider::LyricsParsing;
-use trop::networking::models::yt_item::SongItem;
+use trop::network::models::yt_item::SongItem;
+use trop::player::lyrics::lyrics_manager::LyricSearchResult;
+use trop::player::lyrics::lyrics_view;
+use trop::player::lyrics::providers::lyrics_provider::LyricsParsing;
 use trop::settings::settings_store::SettingsStore;
 use trop::utilities::ui_image_color_extraction::{FALLBACK_COLORS, Rgb};
 
@@ -418,7 +418,7 @@ impl State {
                         "https://www.google.com/search",
                         [("q", q.trim())],
                     ) {
-                        crate::comments::open_link(url.as_str());
+                        crate::comments::comments::open_link(url.as_str());
                     }
                 }
                 Task::none()
@@ -1099,9 +1099,9 @@ fn result_row(result: &LyricSearchResult, expanded: Option<u64>) -> Element<'_, 
     }
     let chevron = button(ui::icon(
         if open {
-            crate::comments::icons::CHEVRON_UP
+            crate::comments::comments::icons::CHEVRON_UP
         } else {
-            crate::comments::icons::CHEVRON_DOWN
+            crate::comments::comments::icons::CHEVRON_DOWN
         },
         16.0,
     ))

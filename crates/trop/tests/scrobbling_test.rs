@@ -9,13 +9,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use swiftytube::networking::http_client::{HttpResponse, Session};
-use trop::last_fm::last_fm_defaults::{LastFMDefaults, LastFMSettings};
-use trop::last_fm::last_fm_integration::{LastFMIntegration, PlayingSong};
-use trop::last_fm::last_fm_service::{LastFMError, LastFMService};
-use trop::last_fm::last_fm_token_store::LastFMTokenStore;
-use trop::listen_brainz::listen_brainz::ListenBrainz;
-use trop::listen_brainz::listen_brainz_defaults::ListenBrainzSettings;
-use trop::listen_brainz::listen_brainz_service::{ListenBrainzError, ListenBrainzService};
+use trop::integrations::last_fm::last_fm_defaults::{LastFMDefaults, LastFMSettings};
+use trop::integrations::last_fm::last_fm_integration::{LastFMIntegration, PlayingSong};
+use trop::integrations::last_fm::last_fm_service::{LastFMError, LastFMService};
+use trop::integrations::last_fm::last_fm_token_store::LastFMTokenStore;
+use trop::integrations::listen_brainz::listen_brainz::ListenBrainz;
+use trop::integrations::listen_brainz::listen_brainz_defaults::ListenBrainzSettings;
+use trop::integrations::listen_brainz::listen_brainz_service::{
+    ListenBrainzError, ListenBrainzService,
+};
 
 fn fixture(path: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../fixtures/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()

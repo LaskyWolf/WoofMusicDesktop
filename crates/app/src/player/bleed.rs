@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use iced::advanced::image::{Handle, Id};
 use iced::widget::shader::{self, Viewport};
 use iced::{Element, Event, Length, Rectangle, mouse, wgpu, window};
-use trop::audio::music_video_picture::Frames;
+use trop::player::music_video_picture::Frames;
 
 use crate::glide;
 

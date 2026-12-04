@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use super::activity_store::{ActivityItem, ActivityJson};
 use super::release_match::ReleaseMatch;
-use crate::database::database_service::DatabaseService;
-use crate::services::library_pages::LibraryPages;
+use crate::data::database_service::DatabaseService;
+use crate::library::library_pages::LibraryPages;
 use crate::utilities::song_title::SongTitle;
 
 pub struct ReleaseFeed;

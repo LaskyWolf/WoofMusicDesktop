@@ -15,12 +15,12 @@ use swiftytube::networking::inner_tube_client::{InnerTubeClient, SearchArgs};
 use swiftytube::networking::inner_tube_decode::{InnerTubeDecode, JsonDict, as_dict, as_dict_list};
 use swiftytube::networking::inner_tube_error::InnerTubeError;
 
-use crate::database::database_service::DatabaseService;
-use crate::database::entities::album_entity::AlbumEntity;
-use crate::database::entities::artist_entity::ArtistEntity;
-use crate::database::entities::playlist_entity::PlaylistEntity;
-use crate::database::entities::song_entity::SongEntity;
-use crate::networking::models::yt_item::{
+use crate::data::database_service::DatabaseService;
+use crate::data::entities::album_entity::AlbumEntity;
+use crate::data::entities::artist_entity::ArtistEntity;
+use crate::data::entities::playlist_entity::PlaylistEntity;
+use crate::data::entities::song_entity::SongEntity;
+use crate::network::models::yt_item::{
     AlbumItem, ArtistItem, PlaylistItem, SongItem, YTArtist, YTItem,
 };
 use crate::search::search_parser::{SearchSection, responsive_items};

@@ -18,11 +18,11 @@ use swiftytube::sync::library_sync_models::{
 use swiftytube::sync::library_sync_service::LibrarySyncService;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use swiftytube::sync::mutation_service::MutationService;
-use trop::database::database_service::DatabaseService;
-use trop::database::entities::song_entity::SongEntity;
-use trop::services::library_pages::LibraryPages;
-use trop::services::sync_bridge::SyncBridge;
-use trop::services::trop_library_store::TropLibraryStore;
+use trop::data::database_service::DatabaseService;
+use trop::data::entities::song_entity::SongEntity;
+use trop::library::library_pages::LibraryPages;
+use trop::library::sync_bridge::SyncBridge;
+use trop::library::trop_library_store::TropLibraryStore;
 
 // MARK: - Helpers
 

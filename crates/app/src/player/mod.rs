@@ -6,13 +6,17 @@ pub(crate) mod equalizer;
 pub(crate) mod follow;
 pub(crate) mod looks;
 pub(crate) mod lyrics;
-pub(crate) mod media_controls;
+pub(crate) mod marquee;
 pub(crate) mod now_playing;
+mod panels;
+pub(crate) mod share_card;
 pub(crate) mod skip_glyph;
 pub(crate) mod sleep_glow;
 pub(crate) mod speed_dial;
 pub(crate) mod transitions;
+mod transport;
 pub(crate) mod videos;
+pub(crate) mod virtual_list;
 
 use std::time::Duration;
 
@@ -23,17 +27,15 @@ use iced::widget::{
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Task,
 };
-use trop::audio::player_controller::player_controller::State as PlayState;
-use trop::networking::models::yt_item::SongItem;
+use trop::network::models::yt_item::SongItem;
+use trop::player::player_controller::State as PlayState;
 use trop::settings::settings_store::{LyricsAlignment, PlayerStyle};
 
 use crate::devices::devices_button;
 use crate::dock::Panel;
 use crate::frame::{self, at, between, frame};
 use crate::glide::Glide;
-use crate::{
-    App, Load, Message, Session, downloads, icons, marquee, song_menu, theme, title_bar, ui,
-};
+use crate::{App, Load, Message, Session, downloads, icons, song_menu, theme, title_bar, ui};
 use crate::{PlaybackSpeed, transport_button, transport_content};
 
 /// The panel growing to the whole window, and back.
@@ -1225,7 +1227,7 @@ impl App {
             head = head.push(self.lyrics_extras.more_button());
         }
         if t < 1.0 {
-            head = head.push(downloads::hint(
+            head = head.push(downloads::downloads::hint(
                 button(
                     container(ui::icon(crate::shell::icons::EXPAND, 20.0).opacity(1.0_f32 - t))
                         .center(40.0),
@@ -1375,7 +1377,7 @@ fn queue_button<'a>(
     message: Option<Message>,
 ) -> Element<'a, Message> {
     let state = if is_on { "on" } else { "off" };
-    downloads::hint(
+    downloads::downloads::hint(
         button(
             container(ui::icon(glyph, 18.0).opacity(if is_on { 1.0_f32 } else { 0.7 }))
                 .center(36.0),

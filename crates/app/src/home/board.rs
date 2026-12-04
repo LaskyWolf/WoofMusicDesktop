@@ -15,8 +15,8 @@ use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Task,
     Vector,
 };
-use trop::networking::models::home_page::{ExploreSection, ExploreSectionKind, HomeSection};
-use trop::networking::models::yt_item::{SongItem, YTItem};
+use trop::network::models::home_page::{ExploreSection, ExploreSectionKind, HomeSection};
+use trop::network::models::yt_item::{SongItem, YTItem};
 
 use crate::dock::{Panel, fill};
 use crate::frame::{at, between};
@@ -937,7 +937,7 @@ impl App {
         stack![
             face,
             opaque(shield),
-            container(crate::downloads::hint(
+            container(crate::downloads::downloads::hint(
                 remove_button(tile),
                 format!("Remove {}", TILES[tile as usize].2)
             ))

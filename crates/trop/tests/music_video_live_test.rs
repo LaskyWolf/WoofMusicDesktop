@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use swiftytube::auth::auth_state::AuthState;
 use swiftytube::core::swiftytube_config::SwiftyTubeConfig;
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
-use trop::audio::music_video_picture::{MusicVideoPicture, VideoStream};
-use trop::audio::music_videos::MusicVideos;
-use trop::networking::models::yt_item::{SongItem, YTArtist};
+use trop::network::models::yt_item::{SongItem, YTArtist};
+use trop::player::music_video_picture::{MusicVideoPicture, VideoStream};
+use trop::player::music_videos::MusicVideos;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs network and libmpv"]
@@ -61,7 +61,7 @@ async fn finds_a_video_and_its_picture_follows_the_sound() {
             std::thread::sleep(Duration::from_millis(500));
         }
         assert!(picture.is_ready());
-        let is_drawn = |frame: &trop::audio::music_video_picture::Frame| {
+        let is_drawn = |frame: &trop::player::music_video_picture::Frame| {
             frame.pixels().iter().any(|byte| *byte > 32)
         };
         assert!(picture.frames.latest(is_drawn));

@@ -18,12 +18,12 @@ use swiftytube::networking::inner_tube_decode::JsonDict;
 use swiftytube::networking::inner_tube_error::InnerTubeError;
 
 use super::mixes::{self, Mix};
-use crate::database::database_service::DatabaseService;
-use crate::services::personalization_service as personalization;
+use crate::data::database_service::DatabaseService;
+use crate::home::personalization_service as personalization;
 
-use crate::networking::models::home_page::{HomePage, HomePageChip, HomePageSection, HomeSection};
-use crate::networking::models::home_page_parser::HomePageParser;
-use crate::networking::models::yt_item::YTItem;
+use crate::network::models::home_page::{HomePage, HomePageChip, HomePageSection, HomeSection};
+use crate::network::models::home_page_parser::HomePageParser;
+use crate::network::models::yt_item::YTItem;
 
 /// Lowercased fragments of YouTube shelf titles Home doesn't show.
 /// "daily discover" only matches YouTube's shelf: the app's own

@@ -8,7 +8,7 @@ pub(crate) mod board;
 pub(crate) mod crate_covers;
 pub(crate) mod crate_dig;
 pub(crate) mod feeds;
-pub(crate) mod releases;
+pub(crate) mod offline;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -25,21 +25,21 @@ use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Point,
     Radians, Rectangle, Rotation, Size, Subscription, Task, Vector,
 };
-use trop::audio::player_controller::player_controller::State as PlayState;
 use trop::detail::detail_models::PodcastDetailInfo;
 use trop::home::mixes::Mix;
-use trop::networking::models::home_page::{HomePageChip, HomeSection};
-use trop::networking::models::yt_item::{EpisodeItem, PodcastItem, SongItem, YTItem};
-use trop::services::personalization_service::RadioOptions;
+use trop::home::personalization_service::RadioOptions;
+use trop::network::connectivity::Connectivity;
+use trop::network::models::home_page::{HomePageChip, HomeSection};
+use trop::network::models::yt_item::{EpisodeItem, PodcastItem, SongItem, YTItem};
+use trop::player::player_controller::State as PlayState;
 use trop::settings::settings_store::QuickPicksSize;
-use trop::utilities::connectivity::Connectivity;
 
 use crate::frame::{at, between, frame};
 use crate::glide::Glide;
 use crate::services::{HomeFeed, QUICK_PICKS_COUNT, Services};
 use crate::ui::{self, Covers};
 use crate::woof_look::blend;
-use crate::{App, Detail, Load, Message, Route, collections, theme, tiles};
+use crate::{App, Detail, Load, Message, Route, collections, releases, theme, tiles};
 
 /// Home's state in the app.
 pub struct Home {
@@ -761,7 +761,7 @@ pub(crate) fn quick_pick<'a>(
         border: Border::default().rounded(iced::border::bottom(8)),
         ..container::Style::default()
     });
-    let is_playable = crate::downloads::is_playable(song);
+    let is_playable = crate::downloads::downloads::is_playable(song);
     let card = stack![
         art(
             covers,
@@ -772,7 +772,7 @@ pub(crate) fn quick_pick<'a>(
         ),
         container(caption).align_bottom(side),
     ];
-    let is_saved = crate::downloads::is_saved(&song.video_id);
+    let is_saved = crate::downloads::downloads::is_saved(&song.video_id);
     let card = ui::marked(card, side, is_saved, is_pinned);
     crate::song_menu::on_right_click(
         ui::clickable(
@@ -964,7 +964,7 @@ fn keep_fan<'a>(
         let (mut cover, around) = keep_cover(covers, item, place.width, lift, tilt, opacity);
         if spread {
             let open = ui::clickable(cover, ui::open(item, &songs), 0.0);
-            let named = crate::downloads::hint(open, item.title().to_owned());
+            let named = crate::downloads::downloads::hint(open, item.title().to_owned());
             cover = ui::item_menu(item, named);
         }
         fan = fan.push(at(around + (place.position() - Point::ORIGIN), cover));

@@ -3,12 +3,12 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use trop::audio::crossfade::{
+use trop::player::crossfade::{
     self, Action, BeatMix, Crossfade, Deck, Finish, NowPlayingState, Phase, Plan,
     TransitionSettings,
 };
-use trop::audio::mix_planner::{self, Cues, Mix, Style};
-use trop::audio::track_analyzer::{self, Key, SAMPLE_RATE, TrackAnalysis, VOCAL_THRESHOLD};
+use trop::player::mix_planner::{self, Cues, Mix, Style};
+use trop::player::track_analyzer::{self, Key, SAMPLE_RATE, TrackAnalysis, VOCAL_THRESHOLD};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
@@ -1237,7 +1237,7 @@ fn ffmpeg_decode_args_and_samples() {
 fn transition_settings_save_with_swift_keys() {
     let dir = std::env::temp_dir().join(format!("woof-transitions-{}", std::process::id()));
     let path = dir.join("transition_defaults.json");
-    let settings = trop::audio::crossfade::TransitionSettings {
+    let settings = trop::player::crossfade::TransitionSettings {
         auto_mix_enabled: true,
         crossfade_seconds: 9.0,
         ..Default::default()
@@ -1246,13 +1246,13 @@ fn transition_settings_save_with_swift_keys() {
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains("\"settings.autoMixEnabled\":true"));
     assert_eq!(
-        trop::audio::crossfade::TransitionSettings::load(&path),
+        trop::player::crossfade::TransitionSettings::load(&path),
         settings
     );
     // A missing file reads as the defaults.
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
-        trop::audio::crossfade::TransitionSettings::load(&path),
+        trop::player::crossfade::TransitionSettings::load(&path),
         Default::default()
     );
 }

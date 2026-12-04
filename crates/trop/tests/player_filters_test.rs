@@ -1,6 +1,4 @@
-use trop::audio::player_controller::player_controller::{
-    effects_graph, filter_chain, normalization_gain,
-};
+use trop::player::player_controller::{effects_graph, filter_chain, normalization_gain};
 
 const REVERB: &str = "[verb]volume@verbsend=0,aecho=0.7:0.7:13|19|29|37:0.5|0.4|0.3|0.2,aecho=0:0.6:41|67|97|131|173|223|281|353|439|547|677|839:0.6|0.5|0.42|0.35|0.29|0.24|0.2|0.17|0.14|0.12|0.1|0.08[wet]";
 
@@ -48,7 +46,7 @@ fn equalizer_goes_last_like_swift() {
 
 #[test]
 fn equalizer_gains_out_of_range_are_clamped() {
-    let filter = trop::audio::equalizer::filter(&[99.0, -99.0, f64::NAN, 0.0]).unwrap();
+    let filter = trop::player::equalizer::filter(&[99.0, -99.0, f64::NAN, 0.0]).unwrap();
     assert!(filter.contains("entry(60.0000,12.0000)"), "{filter}");
     assert!(filter.contains("entry(120.0000,-12.0000)"), "{filter}");
     assert!(filter.contains("entry(250.0000,0.0000)"), "{filter}");

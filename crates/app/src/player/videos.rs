@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use iced::widget::{container, text};
 use iced::{Background, Border, Color, Element, Length, Padding, Task};
-use trop::audio::music_video_picture::{MusicVideoPicture, VideoStream};
-use trop::audio::music_videos::{Found, MusicVideos};
-use trop::audio::player_controller::player_controller::State as PlayState;
-use trop::networking::models::yt_item::SongItem;
+use trop::network::connectivity::Connectivity;
+use trop::network::models::yt_item::SongItem;
+use trop::player::music_video_picture::{MusicVideoPicture, VideoStream};
+use trop::player::music_videos::{Found, MusicVideos};
+use trop::player::player_controller::State as PlayState;
 use trop::settings::settings_store::PlayerStyle;
-use trop::utilities::connectivity::Connectivity;
 
 use crate::services::Services;
 use crate::{App, Message, bleed, theme};
@@ -428,7 +428,7 @@ impl Services {
         song_id: String,
         video_id: String,
     ) -> Option<Option<f64>> {
-        use trop::audio::track_analyzer::{SAMPLE_RATE, version_offset};
+        use trop::player::track_analyzer::{SAMPLE_RATE, version_offset};
         let (song, video) = iced::futures::join!(
             self.clone().resolve(song_id),
             self.clone().resolve(video_id)

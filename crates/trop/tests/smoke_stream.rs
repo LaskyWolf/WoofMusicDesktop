@@ -20,7 +20,7 @@ use swiftytube::streaming::stream_fallback::{StreamFallback, StreamResolveReques
 use swiftytube::streaming::stream_resolver::{
     StreamResolveOptions, StreamResolveProviders, StreamResolver,
 };
-use trop::audio::player_controller::player_controller::{PlayerController, State};
+use trop::player::player_controller::{PlayerController, State};
 
 /// The first `count` distinct `videoId`s in the Home fixture.
 fn home_video_ids(count: usize) -> Vec<String> {

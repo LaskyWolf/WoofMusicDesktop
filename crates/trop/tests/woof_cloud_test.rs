@@ -11,18 +11,18 @@ use futures_util::StreamExt;
 use keyring_core::{Entry, Error, mock};
 use serde_json::{Value, json};
 use swiftytube::streaming::playback_quality::AudioQuality;
-use trop::audio::crossfade::TransitionSettings;
-use trop::audio::now_playing::PlayerDefaults;
-use trop::database::database_service::DatabaseService;
-use trop::devices::{self, Body, Event, Songs};
-use trop::history::history_view_model::HistoryViewModel;
-use trop::networking::models::yt_item::SongItem;
-use trop::playback::playback_state_service::{self, PlayRecord};
-use trop::settings::play_sync;
-use trop::settings::saved_session::{self, SavedSession};
+use trop::data::database_service::DatabaseService;
+use trop::library::history_view_model::HistoryViewModel;
+use trop::network::models::yt_item::SongItem;
+use trop::player::crossfade::TransitionSettings;
+use trop::player::now_playing::PlayerDefaults;
+use trop::player::playback_state_service::{self, PlayRecord};
 use trop::settings::settings_store::SettingsStore;
-use trop::settings::settings_sync::{Entries, SyncState, SyncedSettings};
-use trop::settings::woof_cloud::{CodeStore, SyncCode, SyncError, WoofCloud};
+use trop::sync::devices::{self, Body, Event, Songs};
+use trop::sync::play_sync;
+use trop::sync::saved_session::{self, SavedSession};
+use trop::sync::settings_sync::{Entries, SyncState, SyncedSettings};
+use trop::sync::woof_cloud::{CodeStore, SyncCode, SyncError, WoofCloud};
 
 const BLOB: &str = "woofmusic.settings";
 
@@ -740,7 +740,7 @@ async fn devices_move_music_through_the_real_worker() {
         panic!("nothing was asked");
     };
     assert_eq!((&asked.id, &asked.body), (&take, &Body::Take {}));
-    let mut queue = trop::audio::now_playing::Queue::default();
+    let mut queue = trop::player::now_playing::Queue::default();
     let songs = ["a", "b"].map(|id| SongItem {
         video_id: id.into(),
         title: format!("Sòng {id} 🐶"),

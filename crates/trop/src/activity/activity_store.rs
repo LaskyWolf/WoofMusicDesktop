@@ -11,8 +11,8 @@ use serde_json::{Map, Value};
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
 
 use super::release_match::ReleaseMatch;
-use crate::database::entities::song_entity::SongEntity;
-use crate::networking::models::yt_item::SongItem;
+use crate::data::entities::song_entity::SongEntity;
+use crate::network::models::yt_item::SongItem;
 
 /// One entry of Activity: a new release from a followed artist.
 #[derive(Clone, Debug, PartialEq)]

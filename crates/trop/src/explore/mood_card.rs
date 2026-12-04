@@ -2,7 +2,7 @@
 // families for Explore's chips. The tile view, its SF Symbols and colors are
 // UI and are not translated.
 
-use crate::networking::models::home_page::MoodItem;
+use crate::network::models::home_page::MoodItem;
 
 /// One chip in Explore: a family with two or more genres, or a single mood.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,0 +1,240 @@
+old,new,note
+crates/app/src/components/comments.rs,crates/app/src/comments/comments.rs,
+crates/app/src/components/dock.rs,crates/app/src/app/dock.rs,"tab shell: tabs, mini player, Search, Board"
+crates/app/src/components/frame.rs,crates/app/src/design/frame.rs,
+crates/app/src/components/glide.rs,crates/app/src/design/glide.rs,
+crates/app/src/components/kinetic.rs,crates/app/src/design/kinetic.rs,
+crates/app/src/components/marquee.rs,crates/app/src/player/marquee.rs,only the player uses it
+crates/app/src/components/mod.rs,crates/app/src/design/mod.rs,
+crates/app/src/components/picture.rs,crates/app/src/design/picture.rs,
+crates/app/src/components/popover.rs,crates/app/src/design/popover.rs,
+crates/app/src/components/press.rs,crates/app/src/design/press.rs,
+crates/app/src/components/shell.rs,crates/app/src/app/shell.rs,top bar around every page
+crates/app/src/components/song_menu.rs,crates/app/src/design/song_menu.rs,close: used by 2+ features; actions are library/player
+crates/app/src/components/tab_glyphs.rs,crates/app/src/app/tab_glyphs.rs,only the dock's tabs use it
+crates/app/src/components/theme.rs,crates/app/src/design/theme.rs,
+crates/app/src/components/tiles.rs,crates/app/src/design/tiles.rs,
+crates/app/src/components/title_bar.rs,crates/app/src/app/title_bar.rs,close: window chrome; could be platform
+crates/app/src/components/ui.rs,crates/app/src/design/ui.rs,
+crates/app/src/components/virtual_list.rs,crates/app/src/player/virtual_list.rs,"close: generic, but only the queue uses it"
+crates/app/src/components/woof_look.rs,crates/app/src/design/woof_look.rs,
+crates/app/src/components/zoom.rs,crates/app/src/design/zoom.rs,
+crates/app/src/desktop_entry.rs,crates/app/src/platform/desktop_entry.rs,
+crates/app/src/devices/mod.rs,crates/app/src/sync/devices/mod.rs,close: could be together; kept as subfolder
+crates/app/src/graphics/backdrop.rs,crates/app/src/design/backdrop.rs,"close: OS blur (KWin, Mica); could be platform"
+crates/app/src/graphics/corners.rs,crates/app/src/design/corners.rs,close: window corners on Linux; could be platform
+crates/app/src/graphics/fade.rs,crates/app/src/design/fade.rs,
+crates/app/src/graphics/glass.rs,crates/app/src/design/glass.rs,
+crates/app/src/graphics/liquid.rs,crates/app/src/design/liquid.rs,only the dock uses it; motion kept in design
+crates/app/src/graphics/mod.rs,crates/app/src/design/mod.rs,graphics merges into design/mod.rs
+crates/app/src/graphics/wash.rs,crates/app/src/design/wash.rs,
+crates/app/src/home/board.rs,crates/app/src/home/board.rs,
+crates/app/src/home/crate_covers.rs,crates/app/src/home/crate_covers.rs,
+crates/app/src/home/crate_dig.rs,crates/app/src/home/crate_dig.rs,
+crates/app/src/home/feeds.rs,crates/app/src/home/feeds.rs,split later: History half belongs to library
+crates/app/src/home/mod.rs,crates/app/src/home/mod.rs,
+crates/app/src/home/releases.rs,crates/app/src/explore/releases.rs,close: Explore's New Releases shelf; Home reuses its colours
+crates/app/src/library/collections.rs,crates/app/src/detail/collections.rs,close: detail page actions and card menus; could stay library
+crates/app/src/library/cover_crop.rs,crates/app/src/library/cover_crop.rs,
+crates/app/src/library/downloads.rs,crates/app/src/downloads/downloads.rs,
+crates/app/src/library/mod.rs,crates/app/src/library/mod.rs,
+crates/app/src/library/offline.rs,crates/app/src/home/offline.rs,Home while offline; close: downloads
+crates/app/src/library/pages.rs,crates/app/src/detail/pages.rs,"split later: also Explore, mood and Library pages"
+crates/app/src/library/playlist_edit.rs,crates/app/src/library/playlist_edit.rs,
+crates/app/src/links.rs,crates/app/src/app/links.rs,deep links; close: platform (OS hands over the link)
+crates/app/src/main.rs,crates/app/src/main.rs,
+crates/app/src/menu_actions.rs,crates/app/src/app/menu_actions.rs,"close: song menu's actions; logic, so not design"
+crates/app/src/messages/accounts.rs,crates/app/src/account/accounts.rs,
+crates/app/src/messages/features.rs,crates/app/src/app/features.rs,"split later: profile, feeds, together, lyrics, transitions"
+crates/app/src/messages/library.rs,crates/app/src/library/library.rs,"split later: also account, home, explore, detail loads"
+crates/app/src/messages/likes.rs,crates/app/src/library/likes.rs,split later: radio handlers belong to player
+crates/app/src/messages/links.rs,crates/app/src/search/links.rs,split later: search plus open-link/connection; app/links.rs name taken
+crates/app/src/messages/menus.rs,crates/app/src/app/menus.rs,"split later: window, title bar, song menus, speed dial"
+crates/app/src/messages/mod.rs,crates/app/src/app/mod.rs,messages dissolves; module list moves to app/mod.rs
+crates/app/src/messages/navigation.rs,crates/app/src/app/navigation.rs,split later: sign-in/out belongs to account
+crates/app/src/messages/now_playing.rs,crates/app/src/app/now_playing.rs,split later: player handlers; player/now_playing.rs name taken
+crates/app/src/messages/panels.rs,crates/app/src/player/panels.rs,"split later: board, search focus, moods too"
+crates/app/src/messages/tick.rs,crates/app/src/app/tick.rs,"split later: tick, dismiss, settings"
+crates/app/src/messages/transport.rs,crates/app/src/player/transport.rs,
+crates/app/src/player/bleed.rs,crates/app/src/player/bleed.rs,
+crates/app/src/player/equalizer.rs,crates/app/src/player/equalizer.rs,
+crates/app/src/player/follow.rs,crates/app/src/player/follow.rs,
+crates/app/src/player/looks.rs,crates/app/src/player/looks.rs,
+crates/app/src/player/lyrics.rs,crates/app/src/player/lyrics.rs,
+crates/app/src/player/media_controls.rs,crates/app/src/platform/media_controls.rs,MPRIS/SMTC/Now Playing
+crates/app/src/player/mod.rs,crates/app/src/player/mod.rs,
+crates/app/src/player/now_playing.rs,crates/app/src/player/now_playing.rs,
+crates/app/src/player/skip_glyph.rs,crates/app/src/player/skip_glyph.rs,
+crates/app/src/player/sleep_glow.rs,crates/app/src/player/sleep_glow.rs,
+crates/app/src/player/speed_dial.rs,crates/app/src/player/speed_dial.rs,
+crates/app/src/player/transitions.rs,crates/app/src/player/transitions.rs,
+crates/app/src/player/videos.rs,crates/app/src/player/videos.rs,
+crates/app/src/profile/badge_art.rs,crates/app/src/recap/badge_art.rs,
+crates/app/src/profile/mod.rs,crates/app/src/recap/mod.rs,split later: profile page's account part belongs to account
+crates/app/src/profile/pup.rs,crates/app/src/design/pup.rs,"used by welcome, home, library, recap, sync"
+crates/app/src/profile/share_card.rs,crates/app/src/player/share_card.rs,close: iOS Audio/Lyrics/ShareCardStudio; song menu opens it too
+crates/app/src/profile/stickers.rs,crates/app/src/design/stickers.rs,"used by welcome, home, library, recap"
+crates/app/src/search/mod.rs,crates/app/src/search/mod.rs,
+crates/app/src/services.rs,crates/app/src/app/services.rs,"close: no drawing, but in the UI crate; YouTube/libmpv glue"
+crates/app/src/settings/appearance.rs,crates/app/src/settings/appearance.rs,
+crates/app/src/settings/diagnostics_page.rs,crates/app/src/settings/diagnostics_page.rs,
+crates/app/src/settings/integrations.rs,crates/app/src/integrations/integrations.rs,"worker for all four services, so integrations root"
+crates/app/src/settings/integrations_page.rs,crates/app/src/integrations/integrations_page.rs,close: Settings section; could stay settings
+crates/app/src/settings/login.rs,crates/app/src/account/login.rs,
+crates/app/src/settings/mod.rs,crates/app/src/settings/mod.rs,
+crates/app/src/settings/problems.rs,crates/app/src/settings/problems.rs,
+crates/app/src/settings/sync.rs,crates/app/src/sync/sync.rs,
+crates/app/src/settings/updater.rs,crates/app/src/settings/updater.rs,
+crates/app/src/settings/updates_page.rs,crates/app/src/settings/updates_page.rs,
+crates/app/src/settings/widgets.rs,crates/app/src/settings/widgets.rs,
+crates/app/src/startup.rs,crates/app/src/app/startup.rs,
+crates/app/src/subscriptions.rs,crates/app/src/app/subscriptions.rs,
+crates/app/src/together/mod.rs,crates/app/src/together/mod.rs,
+crates/app/src/welcome.rs,crates/app/src/app/welcome.rs,
+crates/app/src/window_view.rs,crates/app/src/app/window_view.rs,
+crates/trop/src/activity/activity_store.rs,crates/trop/src/activity/activity_store.rs,shared feature Activity
+crates/trop/src/activity/mod.rs,crates/trop/src/activity/mod.rs,shared feature Activity
+crates/trop/src/activity/release_feed.rs,crates/trop/src/activity/release_feed.rs,shared feature Activity
+crates/trop/src/activity/release_match.rs,crates/trop/src/activity/release_match.rs,shared feature Activity
+crates/trop/src/audio/crossfade.rs,crates/trop/src/player/crossfade.rs,
+crates/trop/src/audio/equalizer.rs,crates/trop/src/player/equalizer.rs,
+crates/trop/src/audio/lyrics/lyrics_manager.rs,crates/trop/src/player/lyrics/lyrics_manager.rs,
+crates/trop/src/audio/lyrics/lyrics_service.rs,crates/trop/src/player/lyrics/lyrics_service.rs,
+crates/trop/src/audio/lyrics/lyrics_view.rs,crates/trop/src/player/lyrics/lyrics_view.rs,
+crates/trop/src/audio/lyrics/mod.rs,crates/trop/src/player/lyrics/mod.rs,
+crates/trop/src/audio/lyrics/providers/genius_provider.rs,crates/trop/src/player/lyrics/providers/genius_provider.rs,
+crates/trop/src/audio/lyrics/providers/kugou_provider.rs,crates/trop/src/player/lyrics/providers/kugou_provider.rs,
+crates/trop/src/audio/lyrics/providers/lrclib_provider.rs,crates/trop/src/player/lyrics/providers/lrclib_provider.rs,
+crates/trop/src/audio/lyrics/providers/lyrics_http.rs,crates/trop/src/player/lyrics/providers/lyrics_http.rs,
+crates/trop/src/audio/lyrics/providers/lyrics_provider.rs,crates/trop/src/player/lyrics/providers/lyrics_provider.rs,
+crates/trop/src/audio/lyrics/providers/mod.rs,crates/trop/src/player/lyrics/providers/mod.rs,
+crates/trop/src/audio/lyrics/providers/musixmatch_provider.rs,crates/trop/src/player/lyrics/providers/musixmatch_provider.rs,
+crates/trop/src/audio/lyrics/providers/netease_provider.rs,crates/trop/src/player/lyrics/providers/netease_provider.rs,
+crates/trop/src/audio/lyrics/romanizer/arabic.rs,crates/trop/src/player/lyrics/romanizer/arabic.rs,
+crates/trop/src/audio/lyrics/romanizer/armenian.rs,crates/trop/src/player/lyrics/romanizer/armenian.rs,
+crates/trop/src/audio/lyrics/romanizer/chinese.rs,crates/trop/src/player/lyrics/romanizer/chinese.rs,
+crates/trop/src/audio/lyrics/romanizer/cyrillic.rs,crates/trop/src/player/lyrics/romanizer/cyrillic.rs,
+crates/trop/src/audio/lyrics/romanizer/devanagari.rs,crates/trop/src/player/lyrics/romanizer/devanagari.rs,
+crates/trop/src/audio/lyrics/romanizer/georgian.rs,crates/trop/src/player/lyrics/romanizer/georgian.rs,
+crates/trop/src/audio/lyrics/romanizer/greek.rs,crates/trop/src/player/lyrics/romanizer/greek.rs,
+crates/trop/src/audio/lyrics/romanizer/hebrew.rs,crates/trop/src/player/lyrics/romanizer/hebrew.rs,
+crates/trop/src/audio/lyrics/romanizer/japanese.rs,crates/trop/src/player/lyrics/romanizer/japanese.rs,
+crates/trop/src/audio/lyrics/romanizer/korean.rs,crates/trop/src/player/lyrics/romanizer/korean.rs,
+crates/trop/src/audio/lyrics/romanizer/lyrics_romanizer.rs,crates/trop/src/player/lyrics/romanizer/lyrics_romanizer.rs,
+crates/trop/src/audio/lyrics/romanizer/mod.rs,crates/trop/src/player/lyrics/romanizer/mod.rs,
+crates/trop/src/audio/lyrics/romanizer/thai.rs,crates/trop/src/player/lyrics/romanizer/thai.rs,
+crates/trop/src/audio/mix_planner.rs,crates/trop/src/player/mix_planner.rs,
+crates/trop/src/audio/mod.rs,crates/trop/src/player/mod.rs,audio + playback merge into player/mod.rs
+crates/trop/src/audio/music_video_picture.rs,crates/trop/src/player/music_video_picture.rs,
+crates/trop/src/audio/music_videos.rs,crates/trop/src/player/music_videos.rs,
+crates/trop/src/audio/now_playing.rs,crates/trop/src/player/now_playing.rs,
+crates/trop/src/audio/playback_speed.rs,crates/trop/src/player/playback_speed.rs,
+crates/trop/src/audio/player_controller/mod.rs,crates/trop/src/player/mod.rs,merges into player/mod.rs (player_controller flattened)
+crates/trop/src/audio/player_controller/player_controller.rs,crates/trop/src/player/player_controller.rs,flattened: player_controller/ subfolder dropped
+crates/trop/src/audio/sleep_timer.rs,crates/trop/src/player/sleep_timer.rs,
+crates/trop/src/audio/sponsor_block.rs,crates/trop/src/integrations/sponsor_block/sponsor_block.rs,SponsorBlock is listed under Integrations; close: player (skips segments)
+crates/trop/src/audio/track_analyzer.rs,crates/trop/src/player/track_analyzer.rs,
+crates/trop/src/database/database_migrations.rs,crates/trop/src/data/database_migrations.rs,
+crates/trop/src/database/database_service.rs,crates/trop/src/data/database_service.rs,
+crates/trop/src/database/entities/album_entity.rs,crates/trop/src/data/entities/album_entity.rs,
+crates/trop/src/database/entities/artist_entity.rs,crates/trop/src/data/entities/artist_entity.rs,
+crates/trop/src/database/entities/downloaded_track_entity.rs,crates/trop/src/data/entities/downloaded_track_entity.rs,
+crates/trop/src/database/entities/episode_entity.rs,crates/trop/src/data/entities/episode_entity.rs,
+crates/trop/src/database/entities/event.rs,crates/trop/src/data/entities/event.rs,
+crates/trop/src/database/entities/format_entity.rs,crates/trop/src/data/entities/format_entity.rs,
+crates/trop/src/database/entities/mod.rs,crates/trop/src/data/entities/mod.rs,
+crates/trop/src/database/entities/playlist_entity.rs,crates/trop/src/data/entities/playlist_entity.rs,
+crates/trop/src/database/entities/playlist_song_map.rs,crates/trop/src/data/entities/playlist_song_map.rs,
+crates/trop/src/database/entities/podcast_entity.rs,crates/trop/src/data/entities/podcast_entity.rs,
+crates/trop/src/database/entities/search_history_entity.rs,crates/trop/src/data/entities/search_history_entity.rs,
+crates/trop/src/database/entities/song_entity.rs,crates/trop/src/data/entities/song_entity.rs,
+crates/trop/src/database/entities/speed_dial_entry.rs,crates/trop/src/data/entities/speed_dial_entry.rs,
+crates/trop/src/database/mod.rs,crates/trop/src/data/mod.rs,
+crates/trop/src/detail/album_detail_parser.rs,crates/trop/src/detail/album_detail_parser.rs,
+crates/trop/src/detail/artist_detail_parser.rs,crates/trop/src/detail/artist_detail_parser.rs,
+crates/trop/src/detail/detail_models.rs,crates/trop/src/detail/detail_models.rs,
+crates/trop/src/detail/mod.rs,crates/trop/src/detail/mod.rs,
+crates/trop/src/detail/playlist_detail_parser.rs,crates/trop/src/detail/playlist_detail_parser.rs,
+crates/trop/src/detail/podcast_detail_parser.rs,crates/trop/src/detail/podcast_detail_parser.rs,
+crates/trop/src/detail/saved_playlist.rs,crates/trop/src/detail/saved_playlist.rs,
+crates/trop/src/devices.rs,crates/trop/src/sync/devices.rs,close: devices with the same sync code via Woof Cloud relay; could be together
+crates/trop/src/discord/discord_activity.rs,crates/trop/src/integrations/discord/discord_activity.rs,
+crates/trop/src/discord/discord_activity_builder.rs,crates/trop/src/integrations/discord/discord_activity_builder.rs,
+crates/trop/src/discord/discord_defaults.rs,crates/trop/src/integrations/discord/discord_defaults.rs,
+crates/trop/src/discord/discord_presence.rs,crates/trop/src/integrations/discord/discord_presence.rs,
+crates/trop/src/discord/discord_template_renderer.rs,crates/trop/src/integrations/discord/discord_template_renderer.rs,
+crates/trop/src/discord/mod.rs,crates/trop/src/integrations/discord/mod.rs,
+crates/trop/src/explore/explore_view_model.rs,crates/trop/src/explore/explore_view_model.rs,
+crates/trop/src/explore/mod.rs,crates/trop/src/explore/mod.rs,
+crates/trop/src/explore/mood_card.rs,crates/trop/src/explore/mood_card.rs,
+crates/trop/src/history/history_view_model.rs,crates/trop/src/library/history_view_model.rs,
+crates/trop/src/history/mod.rs,crates/trop/src/library/mod.rs,history merges into library/mod.rs
+crates/trop/src/history/shorts.rs,crates/trop/src/library/shorts.rs,
+crates/trop/src/home/crate_dig_round.rs,crates/trop/src/home/crate_dig_round.rs,
+crates/trop/src/home/home_view_model.rs,crates/trop/src/home/home_view_model.rs,
+crates/trop/src/home/mixes.rs,crates/trop/src/home/mixes.rs,
+crates/trop/src/home/mod.rs,crates/trop/src/home/mod.rs,
+crates/trop/src/last_fm/last_fm_auth_web_view.rs,crates/trop/src/integrations/last_fm/last_fm_auth_web_view.rs,
+crates/trop/src/last_fm/last_fm_defaults.rs,crates/trop/src/integrations/last_fm/last_fm_defaults.rs,
+crates/trop/src/last_fm/last_fm_integration.rs,crates/trop/src/integrations/last_fm/last_fm_integration.rs,
+crates/trop/src/last_fm/last_fm_service.rs,crates/trop/src/integrations/last_fm/last_fm_service.rs,
+crates/trop/src/last_fm/last_fm_token_store.rs,crates/trop/src/integrations/last_fm/last_fm_token_store.rs,
+crates/trop/src/last_fm/mod.rs,crates/trop/src/integrations/last_fm/mod.rs,
+crates/trop/src/lib.rs,crates/trop/src/lib.rs,
+crates/trop/src/listen_brainz/listen_brainz.rs,crates/trop/src/integrations/listen_brainz/listen_brainz.rs,
+crates/trop/src/listen_brainz/listen_brainz_defaults.rs,crates/trop/src/integrations/listen_brainz/listen_brainz_defaults.rs,
+crates/trop/src/listen_brainz/listen_brainz_service.rs,crates/trop/src/integrations/listen_brainz/listen_brainz_service.rs,
+crates/trop/src/listen_brainz/mod.rs,crates/trop/src/integrations/listen_brainz/mod.rs,
+crates/trop/src/listen_together/mod.rs,crates/trop/src/together/mod.rs,
+crates/trop/src/listen_together/protocol.rs,crates/trop/src/together/protocol.rs,
+crates/trop/src/networking/mod.rs,crates/trop/src/network/mod.rs,
+crates/trop/src/networking/models/home_page.rs,crates/trop/src/network/models/home_page.rs,close: Home response model; kept with yt_item in network
+crates/trop/src/networking/models/home_page_parser.rs,crates/trop/src/network/models/home_page_parser.rs,close: Home response parser; kept with yt_item in network
+crates/trop/src/networking/models/mod.rs,crates/trop/src/network/models/mod.rs,
+crates/trop/src/networking/models/yt_item.rs,crates/trop/src/network/models/yt_item.rs,
+crates/trop/src/odesli/mod.rs,crates/trop/src/integrations/odesli/mod.rs,
+crates/trop/src/odesli/odesli.rs,crates/trop/src/integrations/odesli/odesli.rs,
+crates/trop/src/odesli/odesli_defaults.rs,crates/trop/src/integrations/odesli/odesli_defaults.rs,
+crates/trop/src/odesli/odesli_service.rs,crates/trop/src/integrations/odesli/odesli_service.rs,
+crates/trop/src/playback/episode_playback_store.rs,crates/trop/src/player/episode_playback_store.rs,
+crates/trop/src/playback/mod.rs,crates/trop/src/player/mod.rs,audio + playback merge into player/mod.rs
+crates/trop/src/playback/playback_state_service.rs,crates/trop/src/player/playback_state_service.rs,
+crates/trop/src/playback/youtube_history_report.rs,crates/trop/src/player/youtube_history_report.rs,
+crates/trop/src/profile/badge_tally.rs,crates/trop/src/recap/badge_tally.rs,
+crates/trop/src/profile/mod.rs,crates/trop/src/recap/mod.rs,
+crates/trop/src/profile/recap_service.rs,crates/trop/src/recap/recap_service.rs,
+crates/trop/src/search/mod.rs,crates/trop/src/search/mod.rs,
+crates/trop/src/search/search_parser.rs,crates/trop/src/search/search_parser.rs,
+crates/trop/src/search/search_service.rs,crates/trop/src/search/search_service.rs,
+crates/trop/src/search/search_view_model.rs,crates/trop/src/search/search_view_model.rs,
+crates/trop/src/services/artist_kind_service.rs,crates/trop/src/detail/artist_kind_service.rs,close: artist type for artist pages; song menu also reads it
+crates/trop/src/services/comments_service.rs,crates/trop/src/comments/comments_service.rs,
+crates/trop/src/services/cover_cache.rs,crates/trop/src/data/cover_cache.rs,close: on-disk image cache; could be network
+crates/trop/src/services/download_covers.rs,crates/trop/src/downloads/download_covers.rs,
+crates/trop/src/services/download_manager.rs,crates/trop/src/downloads/download_manager.rs,
+crates/trop/src/services/downloaded_collections.rs,crates/trop/src/downloads/downloaded_collections.rs,
+crates/trop/src/services/library_pages.rs,crates/trop/src/library/library_pages.rs,
+crates/trop/src/services/mod.rs,crates/trop/src/library/mod.rs,services dissolves; its module list merges into each owner's mod.rs
+crates/trop/src/services/personalization_service.rs,crates/trop/src/home/personalization_service.rs,close: Home sections plus the radio queue (player)
+crates/trop/src/services/playlist_collaborators.rs,crates/trop/src/library/playlist_collaborators.rs,
+crates/trop/src/services/playlist_cover_uploader.rs,crates/trop/src/library/playlist_cover_uploader.rs,
+crates/trop/src/services/playlist_removal.rs,crates/trop/src/library/playlist_removal.rs,
+crates/trop/src/services/playlist_reorder.rs,crates/trop/src/library/playlist_reorder.rs,
+crates/trop/src/services/playlist_song_edits.rs,crates/trop/src/library/playlist_song_edits.rs,
+crates/trop/src/services/song_files.rs,crates/trop/src/downloads/song_files.rs,
+crates/trop/src/services/sync_bridge.rs,crates/trop/src/library/sync_bridge.rs,"close: YouTube library sync, not Woof Cloud, so not sync"
+crates/trop/src/services/trop_library_store.rs,crates/trop/src/library/trop_library_store.rs,close: library's own store; could be data
+crates/trop/src/services/video_file.rs,crates/trop/src/player/video_file.rs,close: only encodes the share card video; could be utilities
+crates/trop/src/settings/mod.rs,crates/trop/src/settings/mod.rs,
+crates/trop/src/settings/play_sync.rs,crates/trop/src/sync/play_sync.rs,
+crates/trop/src/settings/saved_session.rs,crates/trop/src/sync/saved_session.rs,"last session per sync code, used by devices"
+crates/trop/src/settings/settings_store.rs,crates/trop/src/settings/settings_store.rs,
+crates/trop/src/settings/settings_sync.rs,crates/trop/src/sync/settings_sync.rs,
+crates/trop/src/settings/woof_cloud.rs,crates/trop/src/sync/woof_cloud.rs,
+crates/trop/src/utilities/connectivity.rs,crates/trop/src/network/connectivity.rs,
+crates/trop/src/utilities/mod.rs,crates/trop/src/utilities/mod.rs,
+crates/trop/src/utilities/music_link.rs,crates/trop/src/utilities/music_link.rs,"close: link parsing used by links, search, odesli"
+crates/trop/src/utilities/song_title.rs,crates/trop/src/utilities/song_title.rs,
+crates/trop/src/utilities/string_app.rs,crates/trop/src/utilities/string_app.rs,
+crates/trop/src/utilities/ui_image_color_extraction.rs,crates/trop/src/utilities/ui_image_color_extraction.rs,"used by player, home, recap, downloads"
+crates/trop/src/utilities/video_match.rs,crates/trop/src/player/video_match.rs,close: music videos; yt_item and search_parser also use Track

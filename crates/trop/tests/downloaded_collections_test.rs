@@ -1,9 +1,9 @@
 use std::time::SystemTime;
 
-use trop::database::database_service::DatabaseService;
-use trop::database::entities::downloaded_track_entity::DownloadedTrackEntity;
-use trop::database::entities::song_entity::SongEntity;
-use trop::services::downloaded_collections::{DownloadedCollections, SavedPlaylist};
+use trop::data::database_service::DatabaseService;
+use trop::data::entities::downloaded_track_entity::DownloadedTrackEntity;
+use trop::data::entities::song_entity::SongEntity;
+use trop::downloads::downloaded_collections::{DownloadedCollections, SavedPlaylist};
 
 fn song(id: &str) -> SongEntity {
     SongEntity {

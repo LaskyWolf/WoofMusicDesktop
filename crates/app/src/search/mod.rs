@@ -5,6 +5,8 @@
 //! Recent searches, the sort and incognito are settings, saved through
 //! `settings::Message::Change`.
 
+mod links;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -13,7 +15,7 @@ use iced::font::Weight;
 use iced::widget::{Space, button, column, container, pick_list, row, stack, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding, Point, Rectangle, Size, Task};
 use trop::detail::detail_models::ArtistDetailInfo;
-use trop::networking::models::yt_item::{ArtistItem, SongItem, YTItem};
+use trop::network::models::yt_item::{ArtistItem, SongItem, YTItem};
 use trop::search::search_parser::SearchSection;
 use trop::search::search_service::Suggestions;
 use trop::search::search_view_model::{self as model, Hero, SearchSort};
@@ -1130,7 +1132,7 @@ pub fn incognito_button<'a>(on: bool, side: f32) -> Element<'a, Message> {
             theme::secondary()
         }),
     });
-    crate::downloads::hint(
+    crate::downloads::downloads::hint(
         button(container(glyph).center(side))
             .padding(0)
             .on_press(wrap(Msg::Incognito))
@@ -1180,7 +1182,7 @@ fn query_row<'a>(
     )]
     .align_y(Alignment::Center);
     if earlier {
-        line = line.push(crate::downloads::hint(
+        line = line.push(crate::downloads::downloads::hint(
             crate::transport_button(
                 crate::title_bar::icons::CLOSE,
                 14.0,
