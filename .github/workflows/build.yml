@@ -90,3 +90,27 @@ jobs:
             target/installer/*.exe
             target/installer/*.exe.sha256
           fail_on_unmatched_files: false
+
+  # The Flatpak, on v* tags and manual runs. Its own job: it builds the app
+  # again inside the GNOME SDK.
+  flatpak:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # a v* tag uploads the package to its release
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+      - run: packaging/linux/flatpak.sh
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: woofmusic-flatpak
+          path: WoofMusic-x86_64.flatpak
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: WoofMusic-x86_64.flatpak

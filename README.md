@@ -43,6 +43,11 @@ There is no release yet: [build it from source](#build-from-source). Once a rele
   chmod +x WoofMusic-x86_64.AppImage && ./WoofMusic-x86_64.AppImage
   ```
   Everything the app needs is inside the file.
+- **Linux, Flatpak** (x86_64, any distribution with Flatpak): download `WoofMusic-x86_64.flatpak`, then
+  ```bash
+  flatpak install --user WoofMusic-x86_64.flatpak
+  ```
+  Flatpak downloads the GNOME runtime from Flathub if it is missing. Start WoofMusic from the app menu.
 - **Windows 10/11** (x64): run `WoofMusic-<version>-setup.exe`. It installs for your user only, without admin rights. The sign-in window uses Microsoft Edge WebView2, which Windows 11 includes; on Windows 10 install it from <https://developer.microsoft.com/microsoft-edge/webview2/> if sign-in does not open.
 
 ### Updates
@@ -51,6 +56,7 @@ At start, the app checks the Releases page for a newer version and tells you abo
 
 - The app keeps a download only if its SHA-256 matches the `.sha256` file published with the release. Otherwise it deletes the download and shows an error.
 - **AppImage**: the new file replaces the old one. Quit and reopen the app to use it. The AppImage's folder must be writable.
+- **Flatpak**: the app can't replace itself. **Check Now** opens the Releases page: install the new file with the same command.
 - **Windows**: the new installer runs silently, closes the app and reopens it.
 - A copy built from source, or installed for all users on Windows, doesn't check at start. **Check Now** still tells you about a new version and opens the Releases page.
 - Turn off **Check for Updates at Start** in the same place to stop the check. The app then contacts GitHub only when you press **Check Now**.
@@ -90,7 +96,7 @@ cargo run -p woofmusic --release
 
 The first line downloads libmpv and makes the `mpv.lib` the linker needs. Its dot keeps the paths it sets in this window, so run it again in each new one.
 
-Packages are built by CI (`.github/workflows/build.yml`) when a `v*` tag is pushed: `packaging/linux/appimage.sh` makes the AppImage, `packaging/windows/woofmusic.iss` the installer.
+Packages are built by CI (`.github/workflows/build.yml`) when a `v*` tag is pushed: `packaging/linux/appimage.sh` makes the AppImage, `packaging/linux/flatpak.sh` the Flatpak, `packaging/windows/woofmusic.iss` the installer.
 
 ## Project structure
 
