@@ -1,0 +1,103 @@
+# The Flatpak. Build it with packaging/linux/flatpak.sh.
+#
+# The GNOME runtime has GTK, WebKitGTK 4.1 (the sign-in window) and ffmpeg.
+# mpv is not in it: libmpv is built here with only what the app uses
+# (audio, and the software renderer for music videos).
+id: com.laskywolf.woofmusic
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: woofmusic
+rename-icon: woofmusic
+
+finish-args:
+  - --share=ipc
+  # YouTube, and the socket that hands links to a running copy.
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  # Share cards save pictures and videos there.
+  - --filesystem=xdg-pictures
+  - --filesystem=xdg-videos
+  # Media keys and the player in the system's media controls.
+  - --own-name=org.mpris.MediaPlayer2.WoofMusic
+  # The sign-in session and service keys live in the system keyring.
+  - --talk-name=org.freedesktop.secrets
+  # Discord's activity: the native client, then Discord's own Flatpak.
+  - --filesystem=xdg-run/discord-ipc-0
+  - --filesystem=xdg-run/.flatpak/com.discordapp.Discord:create
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/doc
+  - /share/man
+  - '*.a'
+  - '*.la'
+
+modules:
+  - name: libass
+    config-opts:
+      - --disable-static
+    sources:
+      - type: git
+        url: https://github.com/libass/libass.git
+        tag: 0.17.5
+        commit: 4a05d8127f525943ebf45fdc6497c9e665947f0d
+
+  - name: libplacebo
+    buildsystem: meson
+    config-opts:
+      - -Dvulkan=disabled
+      - -Dopengl=disabled
+      - -Dd3d11=disabled
+      - -Ddemos=false
+      - -Dtests=false
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libplacebo.git
+        tag: v7.387.0
+        commit: 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+
+  - name: mpv
+    buildsystem: meson
+    config-opts:
+      - -Dlibmpv=true
+      - -Dcplayer=false
+      - -Dbuild-date=false
+      - -Dlua=disabled
+      - -Djavascript=disabled
+    sources:
+      - type: git
+        url: https://github.com/mpv-player/mpv.git
+        tag: v0.42.0
+        commit: b0841e8c4d156b8403dc1876c4cbd9011eb583f3
+
+  - name: woofmusic
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      # Cargo downloads the crates during the build. Flathub would need them
+      # listed as sources instead (flatpak-cargo-generator).
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/woofmusic/cargo
+        # libmpv, built above.
+        RUSTFLAGS: -L native=/app/lib
+    build-commands:
+      - cargo build --release --locked -p woofmusic
+      - install -Dm755 target/release/woofmusic /app/bin/woofmusic
+      - install -Dm644 packaging/linux/com.laskywolf.woofmusic.desktop /app/share/applications/com.laskywolf.woofmusic.desktop
+      - install -Dm644 crates/app/assets/woofmusic.svg /app/share/icons/hicolor/scalable/apps/woofmusic.svg
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .flatpak-builder
+          - .impeccable

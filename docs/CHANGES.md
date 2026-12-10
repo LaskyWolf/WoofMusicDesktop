@@ -62,6 +62,11 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-10 · Install
+- Releases include a Flatpak, `WoofMusic-x86_64.flatpak`, besides the AppImage and the Windows installer. It doesn't update itself: Check Now opens the Releases page.
+- Desktop: `packaging/linux/com.laskywolf.woofmusic.yml`, `packaging/linux/flatpak.sh`, `.github/workflows/build.yml`, `README.md`.
+- iOS: `desktop only`, Flatpak is a Linux package format.
+
 ### 2026-12-03 · AutoMix
 - AutoMix doesn't play the same style twice in a row: a style sits out the next 3 mixes while another fits.
 - Desktop: `crates/trop/src/audio/mix_planner.rs`, `crates/trop/src/audio/crossfade.rs`.

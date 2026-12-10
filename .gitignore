@@ -2,3 +2,5 @@
 *.AppImage
 /mpv
 /mpv-download
+*.flatpak
+/.flatpak-builder
