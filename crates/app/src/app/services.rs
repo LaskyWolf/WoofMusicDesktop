@@ -748,7 +748,7 @@ impl Services {
 
     /// Google sign-in in the login window, then `open_session`.
     pub async fn sign_in(self: Arc<Self>) -> Result<bool, String> {
-        match blocking(|| webview("--login", None)).await.flatten() {
+        match webview("--login", None).await {
             Some(auth) => self.open_session(auth).await,
             None => Err(NO_SESSION.to_owned()),
         }
@@ -983,9 +983,8 @@ impl Services {
             }
         }
         let current = self.client.current_auth();
-        let renewed = blocking(move || webview("--refresh", Some(&current)))
+        let renewed = webview("--refresh", Some(current))
             .await
-            .flatten()
             .ok_or("Google no longer accepts this session. Sign in again.")?;
         self.adopt(renewed).await;
         let info = self
@@ -1634,7 +1633,17 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 }
 
 /// Runs this binary in its webview mode (`login.rs`) and reads the session it prints.
-fn webview(mode: &str, input: Option<&AuthState>) -> Option<AuthState> {
+/// Waits on its own thread, not tokio's blocking pool: quitting waits for
+/// that pool, and a sign-in window can stay open for as long as it likes.
+async fn webview(mode: &'static str, input: Option<AuthState>) -> Option<AuthState> {
+    let (done, result) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(run_webview(mode, input.as_ref()));
+    });
+    result.await.ok().flatten()
+}
+
+fn run_webview(mode: &str, input: Option<&AuthState>) -> Option<AuthState> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(std::env::current_exe().ok()?)
         .arg(mode)

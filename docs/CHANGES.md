@@ -70,6 +70,11 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-13 · Quit
+- Quitting no longer hangs while a hidden sign-in refresh runs: the app stops waiting for the refresh window and closes.
+- Desktop: `crates/app/src/app/services.rs` (`webview`).
+- iOS: `desktop only`, iOS has no separate sign-in process.
+
 ### 2026-12-13 · YouTube requests
 - Renaming a playlist reaches YouTube Music: the request now sends `playlistName`.
 - The cipher configs come from Swiphie's registry, which follows YouTube's player updates; the old ZemerTeam copy may stop updating.
