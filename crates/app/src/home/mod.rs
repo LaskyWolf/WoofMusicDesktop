@@ -969,12 +969,13 @@ fn keep_fan<'a>(
         }
         fan = fan.push(at(around + (place.position() - Point::ORIGIN), cover));
     }
-    scrollable(fan)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .width(width)
-        .into()
+    crate::design::drag::drag(
+        scrollable(fan)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .width(width),
+    )
 }
 
 /// What `area` needs around its middle once it's turned by `tilt` radians.

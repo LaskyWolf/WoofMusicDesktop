@@ -156,8 +156,8 @@ impl App {
             ))
             .width(Length::Shrink);
         // A mouse wheel only turns up and down: that moves the chips sideways.
-        let chips =
-            mouse_area(chips).on_scroll(|delta| Message::Home(home::Msg::ChipsWheel(delta)));
+        let chips = mouse_area(crate::design::drag::drag(chips))
+            .on_scroll(|delta| Message::Home(home::Msg::ChipsWheel(delta)));
         stack![
             chips,
             container(crate::fade::right(CHIPS_FADE, self.wash_look())).align_right(Length::Fill),

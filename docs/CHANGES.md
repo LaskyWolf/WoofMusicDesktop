@@ -70,6 +70,11 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-13 · Sideways rows
+- Shelves, the home cover fan, library rows and the home chips scroll sideways when dragged with the mouse. A press that moves more than 6 px drags instead of opening the tile. The wheel still scrolls the page; Shift + wheel scrolls a row.
+- Desktop: `crates/app/src/design/drag.rs`, `crates/app/src/design/ui.rs` (`sideways`), `crates/app/src/home/mod.rs`, `crates/app/src/library/mod.rs`, `crates/app/src/app/shell.rs`.
+- iOS: `desktop only`, iOS rows already scroll with a finger.
+
 ### 2026-12-13 · Flatpak
 - The Flatpak builds again on the GNOME 51 SDK: libplacebo and mpv install to `/app/lib`, where mpv and the app look for them.
 - Desktop: `packaging/linux/com.laskywolf.woofmusic.yml`.
