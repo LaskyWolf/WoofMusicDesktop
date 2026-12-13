@@ -11,10 +11,12 @@ use super::player_js_fetcher::PlayerJsFetcher;
 use crate::core::swiftytube_log::SwiftyTubeLog;
 use crate::networking::http_client::{HttpClient, Session};
 
-/// Swift `Bundle.module` resource `player_configs.json`.
+/// The app-embedded `player_configs.json` to start from; the remote
+/// registry is the source.
 pub const BUNDLED_PLAYER_CONFIGS: &str = include_str!("../player_configs.json");
 
-const REMOTE_URL: &str = "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json";
+/// Swiphie's validated, live-updated player config table.
+const REMOTE_URL: &str = "https://raw.githubusercontent.com/SwiftyMedia/Swiphie/config.json/registry/player_configs.json";
 const REFRESH_TTL: f64 = 6.0 * 60.0 * 60.0;
 const FORCED_REFRESH_COOLDOWN: f64 = 5.0 * 60.0;
 
@@ -197,6 +199,9 @@ impl PlayerConfigStore {
         request
             .headers_mut()
             .insert("User-Agent", "Mozilla/5.0".parse().expect("valid header"));
+        request
+            .headers_mut()
+            .insert("Cache-Control", "no-cache".parse().expect("valid header"));
         if let Some(etag) = state.etag.as_deref().and_then(|e| e.parse().ok()) {
             request.headers_mut().insert("If-None-Match", etag);
         }

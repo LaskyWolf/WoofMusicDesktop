@@ -873,7 +873,7 @@ async fn create_rename_add_to_and_remove_from_a_playlist() {
         last_sent(&sent),
         (
             "browse/edit_playlist".into(),
-            json!({ "playlistId": id, "actions": [{ "action": "ACTION_SET_PLAYLIST_NAME", "name": "Mix 2" }] })
+            json!({ "playlistId": id, "actions": [{ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": "Mix 2" }] })
         )
     );
     assert_eq!(store.fetch_playlist(&id).unwrap().unwrap().name, "Mix 2");

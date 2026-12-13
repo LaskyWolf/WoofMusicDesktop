@@ -802,11 +802,10 @@ impl Services {
                 None => {
                     // A session from before profiles existed owns the app's
                     // current data, unless another account does.
-                    let id = auth
-                        .data_sync_id
-                        .clone()
-                        .or_else(|| info.email.clone())
-                        .unwrap_or_else(|| info.name.clone());
+                    let id = filled(auth.data_sync_id.clone())
+                        .or_else(|| filled(info.email.clone()))
+                        .or_else(|| filled(Some(info.name.clone())))
+                        .unwrap_or_else(|| format!("{:x}", std::process::id()));
                     registry.active = registry.claim(&id);
                     registry.current = Some(id.clone());
                     id
@@ -855,16 +854,15 @@ impl Services {
         let opened = blocking(move || {
             let _lock = registry_lock();
             let mut registry = Registry::load();
-            let email = info.as_ref().and_then(|info| info.email.clone());
-            let name = info
-                .as_ref()
-                .map(|info| info.name.clone())
-                .filter(|name| name != "Guest");
+            let data_sync_id = filled(auth.data_sync_id.clone());
+            let email = filled(info.as_ref().and_then(|info| info.email.clone()));
+            let name =
+                filled(info.as_ref().map(|info| info.name.clone())).filter(|name| name != "Guest");
             let seen = registry
-                .claimed(auth.data_sync_id.iter().chain(&email).map(String::as_str))
+                .claimed(data_sync_id.iter().chain(&email).map(String::as_str))
                 .map(str::to_owned);
             let id = seen
-                .or_else(|| auth.data_sync_id.clone())
+                .or_else(|| data_sync_id.clone())
                 .or(email)
                 .or_else(|| name.clone());
             let id = match id {
@@ -1514,6 +1512,12 @@ fn keyring() -> SecureAuthStore {
     SecureAuthStore::new(SecureStore::new(crate::APP_ID))
 }
 
+/// `value` unless it is empty: an empty email or name would become an
+/// empty profile id.
+fn filled(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
 /// The keyring entry of a saved account's session.
 /// `profiles.json` is loaded, changed and saved whole: one change at a time.
 // ponytail: one lock per process; two app windows can still race (the
@@ -1946,6 +1950,17 @@ impl Services {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn an_empty_email_or_name_is_no_profile_id() {
+        assert_eq!(
+            filled(Some("ada@example.com".into())).as_deref(),
+            Some("ada@example.com")
+        );
+        assert_eq!(filled(Some(String::new())), None);
+        assert_eq!(filled(Some("  ".into())), None);
+        assert_eq!(filled(None), None);
+    }
 
     #[test]
     fn library_puts_the_last_saved_first() {

@@ -648,6 +648,28 @@ impl InnerTubeClient {
 
     // MARK: - Playback tracking
 
+    /// Stats URLs come back on the `s.` host; canonicalize to this client's
+    /// service host — beacons sent to `s.` with web Origin/Referer headers
+    /// are accepted (204) but not recorded.
+    pub fn canonical_stats_url(&self, tracking_url: &str) -> String {
+        let Ok(mut url) = reqwest::Url::parse(tracking_url) else {
+            return tracking_url.to_owned();
+        };
+        let Some(service_host) = reqwest::Url::parse(self.config().service.origin())
+            .ok()
+            .and_then(|origin| origin.host_str().map(str::to_owned))
+        else {
+            return tracking_url.to_owned();
+        };
+        if !url.host_str().is_some_and(|host| host.starts_with("s.")) {
+            return tracking_url.to_owned();
+        }
+        match url.set_host(Some(&service_host)) {
+            Ok(()) => url.into(),
+            Err(_) => tracking_url.to_owned(),
+        }
+    }
+
     pub async fn register_playback(
         &self,
         tracking_url: &str,
@@ -656,9 +678,10 @@ impl InnerTubeClient {
     ) -> Result<(), InnerTubeError> {
         let config = self.config();
         let client = client.unwrap_or(config.default_client);
+        let tracking_url = self.canonical_stats_url(tracking_url);
         let Some(request) = RequestBuilder::build_playback_tracking_request(
             &config,
-            tracking_url,
+            &tracking_url,
             &client,
             &self.current_auth(),
             playlist_id,

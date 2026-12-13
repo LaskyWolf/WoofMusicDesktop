@@ -10,6 +10,9 @@ pub struct SwiftyTubeConfig {
     pub default_locale: YouTubeLocale,
     pub timeout_seconds: f64,
     pub accept_language: String,
+    /// Sent in each request's context; signed-in WEB browse of a podcast
+    /// playlist answers 400 without it.
+    pub time_zone: jiff::tz::TimeZone,
 }
 
 impl SwiftyTubeConfig {
@@ -20,6 +23,7 @@ impl SwiftyTubeConfig {
             default_locale: YouTubeLocale::default(),
             timeout_seconds: 30.0,
             accept_language: "en-US,en;q=0.9".to_string(),
+            time_zone: jiff::tz::TimeZone::system(),
         }
     }
 
