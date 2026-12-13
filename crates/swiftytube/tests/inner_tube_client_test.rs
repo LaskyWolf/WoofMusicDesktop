@@ -32,9 +32,17 @@ fn make_client(auth: AuthState, response: Vec<u8>, status: u16) -> (InnerTubeCli
         }
     });
     (
-        InnerTubeClient::with_session(SwiftyTubeConfig::music(), auth, session),
+        InnerTubeClient::with_session(music_utc(), auth, session),
         sent,
     )
+}
+
+/// `SwiftyTubeConfig::music()` with a fixed time zone, so contexts compare exactly.
+fn music_utc() -> SwiftyTubeConfig {
+    SwiftyTubeConfig {
+        time_zone: jiff::tz::TimeZone::UTC,
+        ..SwiftyTubeConfig::music()
+    }
 }
 
 fn header<'a>(request: &'a reqwest::Request, name: &str) -> Option<&'a str> {
@@ -116,7 +124,7 @@ async fn web_remix_browse_url_headers_and_context_match_swift_request_builder() 
                 "clientVersion": "1.20260707.12.00",
                 "gl": "US",
                 "hl": "en",
-                "visitorData": "VD",
+                "timeZone": "UTC", "utcOffsetMinutes": 0, "visitorData": "VD",
             },
             "request": { "internalExperimentFlags": [], "useSsl": true },
             "user": { "lockedSafetyMode": false },
@@ -293,4 +301,137 @@ async fn playlist_edits_are_sent_once_even_after_a_server_error() {
             .is_err()
     );
     assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+fn signed_in() -> AuthState {
+    AuthState {
+        cookies: BTreeMap::from([
+            ("SID".into(), "a".into()),
+            ("__Secure-1PSIDTS".into(), "old".into()),
+            ("GONE".into(), "x".into()),
+        ]),
+        sapisid: Some("S".into()),
+        visitor_data: Some("VD".into()),
+        data_sync_id: None,
+    }
+}
+
+#[tokio::test]
+async fn context_carries_the_time_zone() {
+    let (client, sent) = make_client(AuthState::guest(), b"{}".to_vec(), 200);
+    client.browse(BrowseArgs::id("FEmusic_home")).await.unwrap();
+    let context = &body(&sent.lock().unwrap()[0])["context"]["client"];
+    assert!(
+        context["timeZone"]
+            .as_str()
+            .is_some_and(|zone| !zone.is_empty())
+    );
+    assert!(context["utcOffsetMinutes"].is_i64());
+}
+
+#[tokio::test]
+async fn rotated_cookies_replace_the_old_ones_and_deleted_ones_go() {
+    let session = Session::mock(|_| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        for cookie in [
+            "__Secure-1PSIDTS=new; Path=/; Secure; HttpOnly",
+            "GONE=; Expires=Thu, 01-Jan-1970 00:00:10 GMT; Path=/",
+            "SIDCC=fresh; Max-Age=31536000",
+        ] {
+            headers.append(reqwest::header::SET_COOKIE, cookie.parse().unwrap());
+        }
+        HttpResponse {
+            status: 200,
+            headers,
+            data: b"{}".to_vec(),
+        }
+    });
+    let client = InnerTubeClient::with_session(SwiftyTubeConfig::music(), signed_in(), session);
+    client.browse(BrowseArgs::id("FEmusic_home")).await.unwrap();
+    let cookies = client.current_auth().cookies;
+    assert_eq!(cookies["__Secure-1PSIDTS"], "new");
+    assert_eq!(cookies["SIDCC"], "fresh");
+    assert_eq!(cookies["SID"], "a");
+    assert!(!cookies.contains_key("GONE"));
+}
+
+#[tokio::test]
+async fn a_refused_signed_in_session_asks_the_no_login_clients_as_a_guest() {
+    let sent: Sent = Arc::default();
+    let recorder = sent.clone();
+    let session = Session::mock(move |request| {
+        let visitor = header(&request, "X-Goog-Visitor-Id").map(str::to_owned);
+        let is_player = request.url().path().ends_with("/player");
+        recorder.lock().unwrap().push(request);
+        if is_player && visitor.as_deref() == Some("VD") {
+            return HttpResponse {
+                status: 400,
+                data: br#"{"error":{"status":"FAILED_PRECONDITION"}}"#.to_vec(),
+                ..HttpResponse::default()
+            };
+        }
+        HttpResponse {
+            status: 200,
+            data: br#"{"responseContext":{"visitorData":"GUEST"},"playabilityStatus":{"status":"OK"}}"#
+                .to_vec(),
+            ..HttpResponse::default()
+        }
+    });
+    let client = InnerTubeClient::with_session(SwiftyTubeConfig::music(), signed_in(), session);
+    let args = || PlayerArgs {
+        video_id: "v".into(),
+        client: Some(YouTubeClient::ANDROID_VR_1_65_10),
+        ..PlayerArgs::default()
+    };
+    let answer: Value = client.player_response(args()).await.unwrap();
+    assert_eq!(answer["playabilityStatus"]["status"], "OK");
+
+    // The next request goes straight to the guest.
+    sent.lock().unwrap().clear();
+    let _: Value = client.player_response(args()).await.unwrap();
+    let requests = sent.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(header(&requests[0], "X-Goog-Visitor-Id"), Some("GUEST"));
+    // The account itself is untouched.
+    assert_eq!(client.current_auth().visitor_data.as_deref(), Some("VD"));
+}
+
+#[test]
+fn stats_urls_move_from_the_s_host_to_the_service_host() {
+    let (client, _) = make_client(AuthState::guest(), b"{}".to_vec(), 200);
+    assert_eq!(
+        client.canonical_stats_url("https://s.youtube.com/api/stats/playback?docid=v&ver=1"),
+        "https://music.youtube.com/api/stats/playback?docid=v&ver=1"
+    );
+    let other = "https://www.youtube.com/api/stats/watchtime?docid=v";
+    assert_eq!(client.canonical_stats_url(other), other);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_resolves_prime_visitor_data_once() {
+    let sent: Sent = Arc::default();
+    let recorder = sent.clone();
+    let session = Session::mock(move |request| {
+        recorder.lock().unwrap().push(request);
+        // Slow enough that the second resolve starts while this one waits.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        HttpResponse {
+            status: 200,
+            data: br#"{"responseContext":{"visitorData":"VD"}}"#.to_vec(),
+            ..HttpResponse::default()
+        }
+    });
+    let client = Arc::new(InnerTubeClient::with_session(
+        music_utc(),
+        AuthState::guest(),
+        session,
+    ));
+    let prime = |client: Arc<InnerTubeClient>| {
+        tokio::spawn(async move { client.prime_visitor_data().await })
+    };
+    let (a, b) = (prime(client.clone()), prime(client.clone()));
+    a.await.unwrap();
+    b.await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert_eq!(client.current_auth().visitor_data.as_deref(), Some("VD"));
 }

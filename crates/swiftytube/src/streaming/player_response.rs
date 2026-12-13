@@ -1,7 +1,8 @@
 // Swift `Decodable` structs as serde structs. A field with the wrong JSON
 // type fails the decode, like Swift.
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 
 /// Top-level response from POST /player.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -13,6 +14,9 @@ pub struct PlayerResponse {
     pub video_details: Option<VideoDetails>,
     pub playback_tracking: Option<PlaybackTracking>,
     pub captions: Option<Captions>,
+    /// Swift decodes it leniently: a changed shape is None, not a failed decode.
+    #[serde(default, deserialize_with = "lenient")]
+    pub player_config: Option<PlayerAudioSettings>,
 }
 
 impl PlayerResponse {
@@ -23,6 +27,42 @@ impl PlayerResponse {
             .and_then(|s| s.status.as_deref())
             == Some("OK")
     }
+
+    /// How much louder than YouTube's target a stream is, in dB; the format's own figure, else the video's
+    pub fn loudness_db(&self, format: Option<&Format>) -> Option<f64> {
+        format.and_then(|f| f.loudness_db).or_else(|| {
+            self.player_config
+                .as_ref()?
+                .audio_config
+                .as_ref()?
+                .loudness_db
+        })
+    }
+}
+
+/// The audio part of `playerConfig` in a `/player` response
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerAudioSettings {
+    #[serde(default, deserialize_with = "lenient")]
+    pub audio_config: Option<AudioConfig>,
+}
+
+/// Swift `PlayerAudioSettings.AudioConfig`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioConfig {
+    /// The video's loudness against YouTube's target, in dB; positive is louder
+    pub loudness_db: Option<f64>,
+}
+
+/// Swift `try? container.decodeIfPresent`: extras playback doesn't need
+/// decode as None instead of failing the whole `/player` decode.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// Caption metadata (used to fetch timedtext without a PoToken).
@@ -139,6 +179,8 @@ pub struct Format {
     pub last_modified: Option<String>,
     pub signature_cipher: Option<String>,
     pub cipher: Option<String>,
+    /// A compressed-dynamics copy of the track (YouTube's Stable volume)
+    pub is_drc: Option<bool>,
 }
 
 impl Format {

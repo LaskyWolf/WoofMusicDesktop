@@ -1,7 +1,7 @@
 // Minimal transport. Returns raw JSON - apps parse
 // music vs. video schemas themselves.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -17,6 +17,7 @@ use crate::core::swiftytube_config::SwiftyTubeConfig;
 use crate::core::swiftytube_log::SwiftyTubeLog;
 use crate::core::youtube_client::YouTubeClient;
 use crate::core::youtube_locale::YouTubeLocale;
+use crate::streaming::client_health::RetiredClients;
 use crate::streaming::player_request_options::PlayerRequestOptions;
 
 /// `browse` arguments (Swift default parameters).
@@ -78,6 +79,12 @@ pub struct InnerTubeClient {
     config: Mutex<SwiftyTubeConfig>,
     session: Session,
     auth: Mutex<AuthState>,
+    /// Asks the no-login clients for a signed-in session that YouTube refuses them for.
+    guest_companion: Mutex<Option<Arc<InnerTubeClient>>>,
+    /// Clients YouTube retired for this connection; the stream loops skip them.
+    pub(crate) retired_clients: RetiredClients,
+    /// Held while visitor data is fetched, so concurrent resolves send one request.
+    pub(crate) visitor_prime: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,6 +106,9 @@ impl InnerTubeClient {
             config: Mutex::new(config),
             session,
             auth: Mutex::new(auth),
+            guest_companion: Mutex::new(None),
+            retired_clients: RetiredClients::default(),
+            visitor_prime: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -188,11 +198,51 @@ impl InnerTubeClient {
         &self,
         args: PlayerArgs,
     ) -> Result<T, InnerTubeError> {
-        let (body, client) = self.make_player_body(args);
-        let data = self
+        let guest = lock(&self.guest_companion).clone();
+        let (body, client) = self.make_player_body(args.clone());
+        if !client.login_supported
+            && let Some(guest) = guest
+        {
+            return Box::pin(guest.player_response(args)).await;
+        }
+        let data = match self
             .post_data("player", &body, Some(client), RetryPolicy::INNER_TUBE)
-            .await?;
+            .await
+        {
+            Err(InnerTubeError::HttpError { status_code, data })
+                if status_code == 400
+                    && !client.login_supported
+                    && self.current_auth().sapisid.is_some()
+                    && String::from_utf8_lossy(&data).contains("FAILED_PRECONDITION") =>
+            {
+                // Some signed-in sessions get "Precondition check failed" from
+                // these clients, which never use the account.
+                return self.asking_as_guest(&client, args).await;
+            }
+            result => result?,
+        };
         serde_json::from_slice(&data).map_err(|_| InnerTubeError::DecodingFailed)
+    }
+
+    /// Asks again as a guest, and keeps asking the no-login clients that way once it works.
+    async fn asking_as_guest<T: DeserializeOwned>(
+        &self,
+        client: &YouTubeClient,
+        args: PlayerArgs,
+    ) -> Result<T, InnerTubeError> {
+        SwiftyTubeLog::notice(&format!(
+            "{} refused this signed-in session; asking as a guest",
+            client.client_name
+        ));
+        let guest = Arc::new(Self::with_session(
+            self.config(),
+            AuthState::guest(),
+            self.session.clone(),
+        ));
+        let _ = Box::pin(guest.ensure_visitor_data(None, None)).await;
+        let response = Box::pin(guest.player_response(args)).await?;
+        *lock(&self.guest_companion) = Some(guest);
+        Ok(response)
     }
 
     // MARK: - Core POST
@@ -302,7 +352,7 @@ impl InnerTubeClient {
                 || {
                     // A reqwest::Request is consumed on send; retries send a copy.
                     let copy = request.try_clone().expect("JSON body is clonable bytes");
-                    Self::post_once(copy, &self.session, &request_id, endpoint)
+                    self.post_once(copy, &request_id, endpoint)
                 },
                 Self::is_retryable,
                 |attempt, error| {
@@ -316,12 +366,13 @@ impl InnerTubeClient {
     }
 
     async fn post_once(
+        &self,
         request: reqwest::Request,
-        session: &Session,
         request_id: &str,
         endpoint: &str,
     ) -> Result<Vec<u8>, InnerTubeError> {
-        let response = HttpClient::data(request, session).await?;
+        let response = HttpClient::data(request, &self.session).await?;
+        self.absorb_rotated_cookies(&response.headers);
         let status = response.status;
         let mut header_names: Vec<&str> = response.headers.keys().map(|k| k.as_str()).collect();
         header_names.sort();
@@ -345,6 +396,50 @@ impl InnerTubeClient {
             });
         }
         Ok(response.data)
+    }
+
+    /// Folds cookies the server rotated (`__Secure-*PSIDTS`, `*PSIDCC`) back
+    /// into `auth.cookies`, so the next request's Cookie header carries them.
+    /// Swift keeps a private cookie jar and copies it back the same way.
+    fn absorb_rotated_cookies(&self, headers: &reqwest::header::HeaderMap) {
+        let mut auth = None;
+        for cookie in headers
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+        {
+            let Some((name, value)) = cookie.split(';').next().and_then(|p| p.split_once('='))
+            else {
+                continue;
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let auth = auth.get_or_insert_with(|| lock(&self.auth));
+            if Self::deletes_cookie(cookie) {
+                auth.cookies.remove(name);
+            } else {
+                auth.cookies
+                    .insert(name.to_string(), value.trim().to_string());
+            }
+        }
+    }
+
+    /// A `Set-Cookie` that expires the cookie now, the way servers delete one.
+    fn deletes_cookie(header: &str) -> bool {
+        header.split(';').skip(1).any(|attribute| {
+            let Some((key, value)) = attribute.trim().split_once('=') else {
+                return false;
+            };
+            match key.to_ascii_lowercase().as_str() {
+                "max-age" => value.trim().parse::<i64>().is_ok_and(|age| age <= 0),
+                // `Thu, 01-Jan-1970 00:00:10 GMT`: RFC 2822 once the dashes are spaces.
+                "expires" => jiff::fmt::rfc2822::parse(&value.trim().replace('-', " "))
+                    .is_ok_and(|when| when.timestamp() <= jiff::Timestamp::now()),
+                _ => false,
+            }
+        })
     }
 
     fn body_diagnostics(body: &JsonDict) -> String {
@@ -412,6 +507,13 @@ impl InnerTubeClient {
         client_dict.insert("clientVersion".into(), c.client_version.into());
         client_dict.insert("gl".into(), l.gl.clone().into());
         client_dict.insert("hl".into(), l.hl.clone().into());
+        // youtube.com always sends these; signed-in WEB browse of a podcast playlist 400s without them
+        client_dict.insert(
+            "timeZone".into(),
+            config.time_zone.iana_name().unwrap_or("UTC").into(),
+        );
+        let offset = config.time_zone.to_offset(jiff::Timestamp::now());
+        client_dict.insert("utcOffsetMinutes".into(), (offset.seconds() / 60).into());
         insert_some(
             &mut client_dict,
             "visitorData",

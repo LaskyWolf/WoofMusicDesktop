@@ -279,6 +279,8 @@ pub enum SyncError {
     PlaylistCreationFailed,
     #[error("Playlist not found")]
     PlaylistNotFound,
+    #[error("Podcast playlist not found for {0}")]
+    PodcastPlaylistNotFound(String),
     #[error(transparent)]
     InnerTube(#[from] InnerTubeError),
     #[error(transparent)]

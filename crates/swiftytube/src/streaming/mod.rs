@@ -1,6 +1,7 @@
 //! `SwiftyTube/Streaming/`.
 
 pub mod client_fallback_chain;
+pub mod client_health;
 pub mod duration_cache;
 pub mod format_selector;
 pub mod playback_quality;
@@ -12,3 +13,4 @@ pub mod stream_error;
 pub mod stream_fallback;
 pub mod stream_resolver;
 pub mod video_availability;
+pub mod volume_normalization;

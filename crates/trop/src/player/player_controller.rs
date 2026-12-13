@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 
 use libmpv2::events::Event;
 use libmpv2::{Mpv, mpv_end_file_reason};
+use swiftytube::streaming::volume_normalization::VolumeNormalization;
 
 use crate::player::crossfade::{
     BASS_FILTER_LABEL, EFFECTS_LABEL, HIGH_PASS_LABEL, LOW_PASS_LABEL, fmt,
@@ -756,11 +757,13 @@ pub fn filter_chain(
     filters.join(",")
 }
 
-/// Swift's normalization gain: brings the song to -14 dB, at most 12 dB either way.
+/// The normalization gain in dB (SwiftyTube `VolumeNormalization`): `loudness`
+/// is relative to YouTube's target, so louder songs are turned down by the
+/// difference and quieter ones play as they are. None without a loudness.
 pub fn normalization_gain(loudness: Option<f64>) -> Option<f64> {
     loudness
         .filter(|l| l.is_finite())
-        .map(|l| (-14.0 - l).clamp(-12.0, 12.0))
+        .map(|l| VolumeNormalization::gain_db(Some(l)))
 }
 
 /// Swift `effectsGraph`: the song split into a dry path and two sends, mixed

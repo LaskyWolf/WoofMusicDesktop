@@ -55,8 +55,10 @@ fn equalizer_gains_out_of_range_are_clamped() {
 
 #[test]
 fn normalization_volume_goes_after_the_equalizer() {
-    assert_eq!(normalization_gain(Some(-8.5)), Some(-5.5));
-    assert_eq!(normalization_gain(Some(-40.0)), Some(12.0));
+    // Loudness is relative to YouTube's target: louder is turned down, quieter stays.
+    assert_eq!(normalization_gain(Some(5.5)), Some(-5.5));
+    assert_eq!(normalization_gain(Some(-8.5)), Some(0.0));
+    assert_eq!(normalization_gain(Some(-40.0)), Some(0.0));
     assert_eq!(normalization_gain(Some(f64::NAN)), None);
     assert_eq!(normalization_gain(None), None);
     let gains = [0.0; 10];

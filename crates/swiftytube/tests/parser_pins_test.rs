@@ -18,7 +18,7 @@ use swiftytube::networking::inner_tube_decode::JsonDict;
 use swiftytube::networking::inner_tube_error::InnerTubeError;
 use swiftytube::sync::artist_credits::{ArtistCredit, ArtistCredits};
 use swiftytube::sync::library_browse_parser::LibraryBrowseParser;
-use swiftytube::sync::library_sync_models::{SyncAlbum, SyncPodcast};
+use swiftytube::sync::library_sync_models::{SyncAlbum, SyncError, SyncPodcast};
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use swiftytube::sync::mutation_service::MutationService;
 use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
@@ -306,7 +306,7 @@ async fn save_album_rolls_back_when_youtube_refuses() {
 
 fn stored_podcast() -> SyncPodcast {
     SyncPodcast {
-        id: "MPSP_x".into(),
+        id: "MPSPPLx".into(),
         name: "Old".into(),
         thumbnail_url: Some("t0".into()),
         subscribed_at: None,
@@ -318,61 +318,70 @@ async fn subscribe_podcast_routes_by_feedback_token() {
     let (service, store, sent, _) = mutations(false);
     store.save_podcast(&stored_podcast()).unwrap();
     service
-        .subscribe_podcast("MPSP_x", "", Some("t1"), Some("UCc"), None)
+        .subscribe_podcast("MPSPPLx", "", Some("t1"), Some("UCc"), None)
         .await
         .unwrap();
-    let saved = store.fetch_podcast("MPSP_x").unwrap().unwrap();
+    let saved = store.fetch_podcast("MPSPPLx").unwrap().unwrap();
     assert!(saved.subscribed_at.is_some());
     assert_eq!(
         (saved.name.as_str(), saved.thumbnail_url.as_deref()),
         ("Old", Some("t1"))
     );
-    assert_eq!(endpoints(&sent), ["subscription/subscribe"]);
+    assert_eq!(endpoints(&sent), ["like/like"]);
 
+    // An empty token counts as none.
     service
-        .subscribe_podcast("MPSP_y", "New", None, None, Some(""))
+        .subscribe_podcast("MPSPLy", "New", None, None, Some(""))
         .await
         .unwrap();
-    assert_eq!(store.fetch_podcast("MPSP_y").unwrap().unwrap().name, "New");
-    assert_eq!(endpoints(&sent).len(), 1);
+    assert_eq!(store.fetch_podcast("MPSPLy").unwrap().unwrap().name, "New");
+    assert_eq!(endpoints(&sent), ["like/like", "like/like"]);
 
     service
-        .subscribe_podcast("MPSP_y", "New", None, None, Some("FT"))
+        .subscribe_podcast("MPSPLy", "New", None, None, Some("FT"))
         .await
         .unwrap();
     assert_eq!(endpoints(&sent).last().unwrap(), "feedback");
 }
 
 #[tokio::test]
-async fn subscribe_podcast_rolls_back_when_feedback_fails() {
-    let (service, store, _, fail) = mutations(true);
-    service
+async fn subscribe_podcast_without_a_playlist_fails_after_a_browse() {
+    let (service, store, sent, _) = mutations(false);
+    let result = service
         .subscribe_podcast("MPSP_n", "N", None, None, None)
-        .await
-        .unwrap();
+        .await;
+    assert!(matches!(
+        result,
+        Err(SyncError::PodcastPlaylistNotFound(id)) if id == "MPSP_n"
+    ));
+    assert_eq!(endpoints(&sent), ["browse"]);
+    assert!(store.snapshot().podcasts.contains_key("MPSP_n"));
+}
+
+#[tokio::test]
+async fn subscribe_podcast_rolls_back_when_youtube_refuses() {
+    let (service, store, _, _) = mutations(true);
     store.save_podcast(&stored_podcast()).unwrap();
     let result = service
-        .subscribe_podcast("MPSP_x", "New", None, None, Some("FT"))
+        .subscribe_podcast("MPSPPLx", "New", None, None, Some("FT"))
         .await;
     assert!(result.is_err());
     assert_eq!(
-        store.fetch_podcast("MPSP_x").unwrap(),
+        store.fetch_podcast("MPSPPLx").unwrap(),
         Some(stored_podcast())
     );
     let result = service
-        .subscribe_podcast("MPSP_z", "Z", None, None, Some("FT"))
+        .subscribe_podcast("MPSPPLz", "Z", None, None, None)
         .await;
     assert!(result.is_err());
     assert_eq!(
         store
-            .fetch_podcast("MPSP_z")
+            .fetch_podcast("MPSPPLz")
             .unwrap()
             .unwrap()
             .subscribed_at,
         None
     );
-    fail.store(false, Ordering::SeqCst);
-    assert!(store.snapshot().podcasts.contains_key("MPSP_n"));
 }
 
 // MARK: - Cipher

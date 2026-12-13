@@ -34,7 +34,7 @@ impl PlaylistEditAction {
                 json!({ "action": "ACTION_REMOVE_VIDEO", "setVideoId": set_video_id })
             }
             Self::RenamePlaylist { name } => {
-                json!({ "action": "ACTION_SET_PLAYLIST_NAME", "name": name })
+                json!({ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": name })
             }
         };
         match value {

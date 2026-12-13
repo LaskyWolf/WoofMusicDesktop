@@ -214,7 +214,6 @@ impl<'a> ContainerReader<'a> {
             self.start = pos + "</div>".len();
         }
         self.depth -= 1;
-        // Swift's slice also keeps "</div" of the closing tag.
         if self.depth == 0 {
             self.text.push_str(&self.html[self.start..pos]);
         }
