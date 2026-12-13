@@ -70,6 +70,11 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-13 · Flatpak
+- The Flatpak builds again on the GNOME 51 SDK: libplacebo and mpv install to `/app/lib`, where mpv and the app look for them.
+- Desktop: `packaging/linux/com.laskywolf.woofmusic.yml`.
+- iOS: `desktop only`, packaging for Linux.
+
 ### 2026-12-13 · Quit
 - Quitting no longer hangs while a hidden sign-in refresh runs: the app stops waiting for the refresh window and closes.
 - Desktop: `crates/app/src/app/services.rs` (`webview`).
