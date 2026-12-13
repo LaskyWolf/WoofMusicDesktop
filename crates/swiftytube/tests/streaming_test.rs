@@ -468,3 +468,199 @@ async fn resolve_video_splits_video_and_audio_without_muxed_formats() {
         .unwrap_err();
     assert!(matches!(error, StreamError::NoSuitableFormat), "{error:?}");
 }
+
+#[test]
+fn audio_selection_skips_stable_volume_copies() {
+    let audio = |itag: i64, bitrate: i64, is_drc: Option<bool>| Format {
+        itag: Some(itag),
+        bitrate: Some(bitrate),
+        mime_type: Some("audio/mp4; codecs=\"mp4a.40.2\"".into()),
+        audio_quality: Some("AUDIO_QUALITY_MEDIUM".into()),
+        url: Some("u".into()),
+        is_drc,
+        ..Format::default()
+    };
+    let formats = [audio(140, 128_000, None), audio(1140, 160_000, Some(true))];
+    let best = FormatSelector::best_audio_format(&formats, AudioQuality::Auto).unwrap();
+    assert_eq!(best.itag, Some(140));
+    let download = FormatSelector::best_download_format(&formats, DownloadQuality::High, 96_000);
+    assert_eq!(download.unwrap().itag, Some(140));
+    // Only Stable volume copies: they are still played.
+    let only_drc = [audio(1140, 160_000, Some(true))];
+    let best = FormatSelector::best_audio_format(&only_drc, AudioQuality::Auto).unwrap();
+    assert_eq!(best.itag, Some(1140));
+}
+
+#[test]
+fn loudness_falls_back_to_the_videos_audio_config() {
+    let response: PlayerResponse = serde_json::from_str(
+        r#"{"playerConfig":{"audioConfig":{"loudnessDb":3.5}},
+            "streamingData":{"adaptiveFormats":[{"itag":140},{"itag":251,"loudnessDb":-2.0}]}}"#,
+    )
+    .unwrap();
+    let formats = response
+        .streaming_data
+        .as_ref()
+        .unwrap()
+        .adaptive_formats
+        .as_ref()
+        .unwrap();
+    assert_eq!(response.loudness_db(Some(&formats[0])), Some(3.5));
+    assert_eq!(response.loudness_db(Some(&formats[1])), Some(-2.0));
+    assert_eq!(response.loudness_db(None), Some(3.5));
+
+    // A changed shape drops the extra instead of failing the decode.
+    let odd: PlayerResponse =
+        serde_json::from_str(r#"{"playerConfig":{"audioConfig":"loud"}}"#).unwrap();
+    assert_eq!(odd.loudness_db(None), None);
+}
+
+#[test]
+fn volume_normalization_only_turns_louder_streams_down() {
+    use swiftytube::streaming::volume_normalization::VolumeNormalization;
+    assert_eq!(VolumeNormalization::gain_db(Some(6.0)), -6.0);
+    assert_eq!(VolumeNormalization::gain_db(Some(-4.0)), 0.0);
+    assert_eq!(VolumeNormalization::gain_db(Some(f64::INFINITY)), 0.0);
+    assert_eq!(VolumeNormalization::gain_db(None), 0.0);
+    assert!((VolumeNormalization::volume(Some(20.0)) - 0.1).abs() < 1e-12);
+    assert_eq!(VolumeNormalization::volume(None), 1.0);
+}
+
+#[test]
+fn tail_range_covers_the_last_kib_of_long_streams() {
+    assert_eq!(
+        StreamResolver::tail_range("https://x/videoplayback?itag=251&clen=3000000", 1_100_000),
+        Some("bytes=2998976-2999999".into())
+    );
+    assert_eq!(
+        StreamResolver::tail_range("https://x/videoplayback?clen=1000", 1_100_000),
+        None
+    );
+    assert_eq!(
+        StreamResolver::tail_range("https://x/videoplayback", 1_100_000),
+        None
+    );
+}
+
+#[test]
+fn chain_progress_skips_direct_clients_after_a_rate_limit_and_retired_ones() {
+    use swiftytube::streaming::client_health::{ChainProgress, RetiredClients, UnplayableKind};
+    use swiftytube::streaming::stream_error::StreamError;
+
+    assert_eq!(
+        UnplayableKind::from_reason("This content isn\u{2019}t available, try again later."),
+        UnplayableKind::RateLimited
+    );
+    assert_eq!(
+        UnplayableKind::from_reason(
+            "YouTube is no longer supported in this application or device."
+        ),
+        UnplayableKind::ClientRetired
+    );
+    assert_eq!(
+        UnplayableKind::from_reason("Video unavailable"),
+        UnplayableKind::Other
+    );
+    assert_eq!(
+        UnplayableKind::from_error(&StreamError::NoStreams),
+        UnplayableKind::Other
+    );
+
+    let retired = RetiredClients::default();
+    let mut progress = ChainProgress::new(&retired);
+    let unplayable = |reason: &str| StreamError::Unplayable {
+        reason: reason.into(),
+    };
+    progress.note(
+        &unplayable("YouTube is no longer supported in this application or device."),
+        &YouTubeClient::TV_HTML5,
+    );
+    assert!(progress.should_skip(&YouTubeClient::TV_HTML5));
+    assert!(!progress.should_skip(&YouTubeClient::IOS));
+    // Retired for every later resolve too.
+    assert!(ChainProgress::new(&retired).should_skip(&YouTubeClient::TV_HTML5));
+
+    progress.note(
+        &unplayable("This content isn't available, try again later."),
+        &YouTubeClient::VISION_OS,
+    );
+    assert!(progress.should_skip(&YouTubeClient::IOS));
+    assert!(!progress.should_skip(&YouTubeClient::WEB_REMIX));
+    // The rate limit lasts one resolve.
+    assert!(!ChainProgress::new(&retired).should_skip(&YouTubeClient::IOS));
+}
+
+#[tokio::test]
+async fn resolve_first_valid_primes_visitor_data_and_stops_direct_clients_when_rate_limited() {
+    use std::sync::{Arc, Mutex};
+    use swiftytube::streaming::client_fallback_chain::FallbackClient;
+    use swiftytube::streaming::stream_error::StreamError;
+    use swiftytube::streaming::stream_fallback::{FallbackPolicy, StreamResolveRequest};
+
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = asked.clone();
+    let session = Session::mock(move |request| {
+        let endpoint = request.url().path().rsplit('/').next().unwrap().to_string();
+        let body: serde_json::Value = request
+            .body()
+            .and_then(|b| b.as_bytes())
+            .map(|b| serde_json::from_slice(b).unwrap())
+            .unwrap_or_default();
+        let client = body["context"]["client"]["clientName"]
+            .as_str()
+            .unwrap_or("?")
+            .to_string();
+        sink.lock().unwrap().push(format!("{endpoint}:{client}"));
+        let data = if endpoint == "player" {
+            r#"{"playabilityStatus":{"status":"UNPLAYABLE","reason":"This content isn’t available, try again later."}}"#
+        } else {
+            r#"{"responseContext":{"visitorData":"visitor"}}"#
+        };
+        HttpResponse {
+            status: 200,
+            data: data.as_bytes().to_vec(),
+            ..HttpResponse::default()
+        }
+    });
+    let inner_tube =
+        InnerTubeClient::with_session(SwiftyTubeConfig::music(), AuthState::guest(), session);
+    let request = StreamResolveRequest {
+        video_id: "rateLimited".into(),
+        chain: vec![
+            FallbackClient::new(YouTubeClient::VISION_OS, false),
+            FallbackClient::new(YouTubeClient::ANDROID_VR_1_65_10, false),
+            FallbackClient::new(YouTubeClient::WEB_REMIX, true),
+        ],
+        options: StreamResolveOptions::default(),
+        policy: FallbackPolicy {
+            validate_streams: false,
+            expired_cache_fallback: false,
+            ..FallbackPolicy::PLAYBACK
+        },
+    };
+    let error = StreamFallback::resolve_first_valid(
+        &request,
+        &inner_tube,
+        &StreamCache::default(),
+        &StreamResolveProviders::none(),
+    )
+    .await
+    .unwrap_err();
+
+    // One guide call brings visitor data before the first direct client.
+    // VISIONOS tolerates the non-OK status but has no formats, so it reports
+    // the rate limit, and ANDROID_VR is never asked.
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(
+        asked,
+        ["guide:WEB_REMIX", "player:VISIONOS", "player:WEB_REMIX"]
+    );
+    assert_eq!(
+        inner_tube.current_auth().visitor_data.as_deref(),
+        Some("visitor")
+    );
+    assert!(
+        matches!(&error, StreamError::Unplayable { reason } if reason.contains("try again later")),
+        "{error:?}"
+    );
+}

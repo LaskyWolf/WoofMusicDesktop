@@ -15,6 +15,10 @@ Entry format:
 
 One line per change, grouped by component. Tick it and add the iOS commit once it's ported.
 
+### Playback
+
+- [ ] 2026-12-13: Audio Normalization reads YouTube's loudness as relative to its target: only louder songs are turned down, by the difference (`min(0, -loudness)`); quieter ones play as they are. Swift file: `Trop/Audio/PlayerController/PlayerController.swift` (use SwiftyTube `VolumeNormalization.gainDb`).
+
 ### Music videos
 
 - [ ] 2026-12-03: Reject a video whose audio doesn't line up with its song's. Swift files: `Trop/Utilities/VideoMatch.swift`, `Trop/Audio/MusicVideos.swift`, `Trop/Audio/TrackAnalyzer.swift`.
@@ -61,6 +65,14 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - [ ] 2026-11-19 (`e5d6817`): Log Out must stay logged out even if deleting the Keychain key fails: set `cachedSessionKey` and `cachedUsername` to `""` in `clear()`, not `nil`. Swift file: `Trop/LastFM/LastFMTokenStore.swift`.
 
 ## Log
+
+### 2026-12-13 · Playback
+- Audio Normalization only turns songs down: a song louder than YouTube's target plays quieter by the difference, a quieter one plays as is. Songs whose format has no loudness use the video's.
+- Songs no longer pick YouTube's "Stable volume" copy of the audio.
+- Signed out, songs start faster when YouTube rate-limits the session or retires a client: the other direct clients are skipped. Visitor data is fetched before the first direct client.
+- Signed out, a web stream that would stop after its first MB is rejected before it plays.
+- Desktop: `crates/swiftytube/src/streaming/` (`client_health.rs`, `volume_normalization.rs`, `format_selector.rs`, `player_response.rs`, `stream_fallback.rs`, `stream_resolver.rs`, `client_fallback_chain.rs`), `crates/swiftytube/src/networking/inner_tube_client_actions.rs`, `crates/trop/src/player/player_controller.rs`.
+- iOS: `port` for normalization (see **To port**); the streaming fixes come with SwiftyTube v0.1.5.
 
 ### 2026-12-10 · Install
 - Releases include a Flatpak, `WoofMusic-x86_64.flatpak`, besides the AppImage and the Windows installer. It doesn't update itself: Check Now opens the Releases page.

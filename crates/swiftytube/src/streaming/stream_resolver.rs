@@ -106,9 +106,13 @@ impl StreamResolver {
             })
             .await?;
 
-        Self::check_playability(&response, &client)?;
+        let tolerated_reason = Self::check_playability(&response, &client)?;
         let Some(streaming_data) = &response.streaming_data else {
-            return Err(StreamError::NoStreams);
+            // Nothing to try after all: report YouTube's reason so the
+            // fallback loop can tell a rate limit from a missing format.
+            return Err(tolerated_reason.map_or(StreamError::NoStreams, |reason| {
+                StreamError::Unplayable { reason }
+            }));
         };
 
         let adaptive_formats = streaming_data
@@ -219,7 +223,7 @@ impl StreamResolver {
             muxed_stream_url,
             muxed_width: muxed_format.and_then(|f| f.width),
             muxed_height: muxed_format.and_then(|f| f.height),
-            loudness_db: format.loudness_db,
+            loudness_db: response.loudness_db(Some(format)),
         };
         SwiftyTubeLog::debug(&format!(
             "musicVideoType={}",
@@ -245,11 +249,11 @@ impl StreamResolver {
     }
 
     /// Fails unless the video is playable; clients that skip validation try
-    /// the formats of a non-OK response anyway.
+    /// the formats of a non-OK response anyway, and get its reason back.
     fn check_playability(
         response: &PlayerResponse,
         client: &YouTubeClient,
-    ) -> Result<(), StreamError> {
+    ) -> Result<Option<String>, StreamError> {
         let Some(playability_status) = &response.playability_status else {
             return Err(StreamError::Unplayable {
                 reason: "No playability status in response".into(),
@@ -258,7 +262,7 @@ impl StreamResolver {
         let status = playability_status.status.as_deref();
         if status == Some("OK") {
             SwiftyTubeLog::debug("Playable: status=OK");
-            return Ok(());
+            return Ok(None);
         }
         let reason = playability_status.reason.as_deref().unwrap_or("Unknown");
         // Tolerate non-OK clients that still return formats.
@@ -275,7 +279,7 @@ impl StreamResolver {
             "Status={} ({reason}) - attempting formats anyway",
             status.unwrap_or("?")
         ));
-        Ok(())
+        Ok(Some(reason.to_string()))
     }
 
     /// The format to play: the caller's preferred one when still offered,
@@ -390,10 +394,11 @@ impl StreamResolver {
         format!("{url}{separator}pot={}", Self::encode_query_value(pot))
     }
 
-    /// 1 KiB Range GET check.
+    /// 1 KiB Range GET check. `range`: Swift default `bytes=0-1023`.
     pub async fn validate_stream(
         url: &str,
         session: &Session,
+        range: &str,
         on_stream_rejection: Option<&Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>>,
     ) -> bool {
         let Ok(url) = reqwest::Url::parse(url) else {
@@ -404,7 +409,7 @@ impl StreamResolver {
         let mut request = reqwest::Request::new(reqwest::Method::GET, url);
         request
             .headers_mut()
-            .insert("Range", "bytes=0-1023".parse().expect("valid header"));
+            .insert("Range", range.parse().expect("valid header"));
 
         let response =
             match tokio::time::timeout(Duration::from_secs(5), HttpClient::data(request, session))
@@ -433,6 +438,23 @@ impl StreamResolver {
             on_stream_rejection().await;
         }
         valid
+    }
+
+    /// Range covering the last KiB of a stream longer than about 1 MB, or
+    /// None for shorter streams. Signed out, googlevideo serves a web-client
+    /// URL past roughly the first MB only when it accepts the GVS PoToken,
+    /// and mpv's open-ended first request (`bytes=0-`) gets 403 otherwise,
+    /// so a `bytes=0-1023` check alone passes URLs that will not play.
+    /// `minimum_length`: Swift default 1_100_000.
+    pub fn tail_range(url: &str, minimum_length: i64) -> Option<String> {
+        let url = reqwest::Url::parse(url).ok()?;
+        let clen: i64 = url
+            .query_pairs()
+            .find(|(name, _)| name == "clen")?
+            .1
+            .parse()
+            .ok()?;
+        (clen > minimum_length).then(|| format!("bytes={}-{}", clen - 1024, clen - 1))
     }
 }
 

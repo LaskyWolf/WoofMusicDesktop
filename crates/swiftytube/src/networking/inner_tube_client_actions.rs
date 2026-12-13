@@ -71,6 +71,28 @@ impl InnerTubeClient {
         Ok(())
     }
 
+    /// Playback-grade visitor data for a client that has none, via the
+    /// `guide` endpoint (about 150 ms) and the home browse if that comes
+    /// back without one. `visitor_id` is not enough: VISIONOS still returns
+    /// no streams with the visitor data it hands out. No-op once set;
+    /// failures are ignored.
+    // ponytail: Swift shares one in-flight call between concurrent callers
+    // (`visitorPrimeTask`); that needs a field on `InnerTubeClient`. Here two
+    // concurrent first resolves each send the request.
+    pub async fn prime_visitor_data(&self) {
+        if self.current_auth().visitor_data.is_some() {
+            return;
+        }
+        let mut body = JsonDict::new();
+        body.insert("context".into(), self.context_dict(None, None));
+        let _ = self
+            .post("guide", body, None, RetryPolicy::SINGLE_ATTEMPT)
+            .await;
+        if self.current_auth().visitor_data.is_none() {
+            let _ = self.ensure_visitor_data(None, None).await;
+        }
+    }
+
     pub async fn fetch_duration(&self, video_id: &str) -> Result<i64, InnerTubeError> {
         let response: PlayerResponse = self
             .player_response(PlayerArgs {

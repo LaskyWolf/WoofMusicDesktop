@@ -51,3 +51,9 @@ impl ClientFallbackChain {
         Self::preferred()
     }
 }
+
+/// Swift `[FallbackClient].needsVisitorData`: a direct (non-web) client is in
+/// the chain; those return no streams for a guest without visitor data.
+pub fn needs_visitor_data(chain: &[FallbackClient]) -> bool {
+    chain.iter().any(|entry| !entry.client.use_web_po_tokens)
+}

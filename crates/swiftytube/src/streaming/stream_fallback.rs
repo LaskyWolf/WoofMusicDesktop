@@ -1,4 +1,5 @@
-use super::client_fallback_chain::{ClientFallbackChain, FallbackClient};
+use super::client_fallback_chain::{ClientFallbackChain, FallbackClient, needs_visitor_data};
+use super::client_health::{ChainProgress, RetiredClients};
 use super::format_selector::FormatSelector;
 use super::playback_quality::VideoQuality;
 use super::playback_result::PlaybackResult;
@@ -123,10 +124,22 @@ impl StreamFallback {
         // Spawn it ahead when a real PoToken generator exists.
         let mut minted: Option<Option<PoTokenResult>> = None;
 
+        // Direct clients need visitor data: VISIONOS returns no streams
+        // without it and its replies never carry one, so an unprimed guest
+        // would fall through to WEB_REMIX on every song.
+        if needs_visitor_data(&request.chain) {
+            inner_tube.prime_visitor_data().await;
+        }
+        let is_guest = inner_tube.current_auth().sapisid.is_none();
+
         let mut last_error = None;
         let mut non_aac_fallback: Option<PlaybackResult> = None;
+        let mut progress = ChainProgress::new(RetiredClients::shared());
 
         for entry in &request.chain {
+            if progress.should_skip(&entry.client) {
+                continue;
+            }
             let options = Self::entry_options(request, entry, providers, &mut minted).await;
             let result = match StreamResolver::resolve(
                 &request.video_id,
@@ -140,12 +153,13 @@ impl StreamFallback {
                 Ok(result) => result,
                 Err(error) => {
                     SwiftyTubeLog::error(&format!("{} failed: {error}", entry.client.client_name));
+                    progress.note(&error, &entry.client);
                     last_error = Some(error);
                     continue;
                 }
             };
 
-            if !Self::passes_validation(request, entry, &result, providers).await {
+            if !Self::passes_validation(request, entry, &result, providers, is_guest).await {
                 last_error = Some(StreamError::ValidationFailed(result.client_name));
                 continue;
             }
@@ -187,19 +201,43 @@ impl StreamFallback {
     }
 
     /// Whether the stream URL answers a range request, when the policy and
-    /// the client ask for validation.
+    /// the client ask for validation. Signed out, a web client that skips
+    /// validation still gets its last KiB checked (`tail_range`).
     async fn passes_validation(
         request: &StreamResolveRequest,
         entry: &FallbackClient,
         result: &PlaybackResult,
         providers: &StreamResolveProviders,
+        is_guest: bool,
     ) -> bool {
-        if !request.policy.validate_streams || entry.skip_validation {
+        if !request.policy.validate_streams {
             return true;
+        }
+        if entry.skip_validation {
+            let tail = StreamResolver::tail_range(&result.stream_url, 1_100_000);
+            let Some(tail) = tail.filter(|_| is_guest && entry.client.use_web_po_tokens) else {
+                return true;
+            };
+            // Not a cipher failure, so no on_stream_rejection.
+            let valid = StreamResolver::validate_stream(
+                &result.stream_url,
+                &Session::shared(),
+                &tail,
+                None,
+            )
+            .await;
+            if !valid {
+                SwiftyTubeLog::notice(&format!(
+                    "{} stream stops after the first MB signed out (PoToken not accepted)",
+                    result.client_name
+                ));
+            }
+            return valid;
         }
         let valid = StreamResolver::validate_stream(
             &result.stream_url,
             &Session::shared(),
+            "bytes=0-1023",
             providers.on_stream_rejection.as_ref(),
         )
         .await;
@@ -268,8 +306,15 @@ impl StreamFallback {
         providers: &StreamResolveProviders,
     ) -> Result<VideoStream, StreamError> {
         let mut last_error = None;
+        let mut progress = ChainProgress::new(RetiredClients::shared());
+        if needs_visitor_data(&request.chain) {
+            inner_tube.prime_visitor_data().await;
+        }
 
         for entry in &request.chain {
+            if progress.should_skip(&entry.client) {
+                continue;
+            }
             match Self::resolve_video_with(request, entry, inner_tube, providers).await {
                 Ok(Some(stream)) => return Ok(stream),
                 Ok(None) => {}
@@ -278,6 +323,7 @@ impl StreamFallback {
                         "Video resolution failed for {}: {error}",
                         entry.client.client_name
                     ));
+                    progress.note(&error, &entry.client);
                     last_error = Some(error);
                 }
             }
@@ -310,10 +356,10 @@ impl StreamFallback {
             })
             .await?;
 
+        check_video_playability(&response)?;
         let Some(streaming_data) = &response.streaming_data else {
             return Err(StreamError::NoStreams);
         };
-        check_video_playability(&response)?;
 
         // Keep HLS as a fallback. VOD responses can expose both an
         // HLS manifest and direct formats; direct URLs start much

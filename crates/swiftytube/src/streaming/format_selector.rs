@@ -41,6 +41,17 @@ impl FormatSelector {
         Some(audio_formats)
     }
 
+    /// Skips Stable volume copies; falls back to the original.
+    /// The audio-track (language) half of Swift `formats(_:for:)` is not ported.
+    pub fn formats(formats: Vec<&Format>) -> Vec<&Format> {
+        let plain: Vec<&Format> = formats
+            .iter()
+            .filter(|f| f.is_drc != Some(true))
+            .copied()
+            .collect();
+        if plain.is_empty() { formats } else { plain }
+    }
+
     /// Prefers H.264 (avc/mp4) for compatibility, falling back to the full pool.
     pub fn h264_preferred_pool<'a>(formats: Vec<&'a Format>, kind: &str) -> Vec<&'a Format> {
         let h264: Vec<&Format> = formats
@@ -70,7 +81,7 @@ impl FormatSelector {
             return None;
         }
 
-        let mut audio_formats = Self::audio_bearing_formats(formats)?;
+        let mut audio_formats = Self::formats(Self::audio_bearing_formats(formats)?);
 
         if preference != AudioQuality::Auto {
             let tier = Self::quality_tier(preference);
@@ -146,7 +157,7 @@ impl FormatSelector {
             return None;
         }
 
-        let pool = Self::download_pool(Self::audio_bearing_formats(formats)?);
+        let pool = Self::download_pool(Self::formats(Self::audio_bearing_formats(formats)?));
         let selected = if download_quality == DownloadQuality::Standard {
             Self::standard_download(pool, standard_target_bitrate)
         } else {
