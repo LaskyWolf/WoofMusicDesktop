@@ -207,12 +207,13 @@ pub fn shelf<'a>(
 
 /// Content that scrolls sideways, its scrollbar hidden (Swift `showsIndicators: false`).
 pub fn sideways<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    scrollable(content)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .width(Length::Shrink)
-        .into()
+    crate::design::drag::drag(
+        scrollable(content)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .width(Length::Shrink),
+    )
 }
 
 pub fn section_title<'a>(title: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {

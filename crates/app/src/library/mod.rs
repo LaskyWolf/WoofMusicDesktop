@@ -496,7 +496,10 @@ impl App {
                 .on_scroll(move |view| send(Msg::Scrolled(kind, view.absolute_offset().x)))
                 .width(Length::Fill);
             return content
-                .push(container(tiles).padding(past_sides.top(HEADING_GAP)))
+                .push(
+                    container(crate::design::drag::drag(tiles))
+                        .padding(past_sides.top(HEADING_GAP)),
+                )
                 .into();
         };
         let is_list = self.settings.prefs.library_layout == LibraryLayout::List;
