@@ -406,3 +406,32 @@ fn stats_urls_move_from_the_s_host_to_the_service_host() {
     let other = "https://www.youtube.com/api/stats/watchtime?docid=v";
     assert_eq!(client.canonical_stats_url(other), other);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_resolves_prime_visitor_data_once() {
+    let sent: Sent = Arc::default();
+    let recorder = sent.clone();
+    let session = Session::mock(move |request| {
+        recorder.lock().unwrap().push(request);
+        // Slow enough that the second resolve starts while this one waits.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        HttpResponse {
+            status: 200,
+            data: br#"{"responseContext":{"visitorData":"VD"}}"#.to_vec(),
+            ..HttpResponse::default()
+        }
+    });
+    let client = Arc::new(InnerTubeClient::with_session(
+        music_utc(),
+        AuthState::guest(),
+        session,
+    ));
+    let prime = |client: Arc<InnerTubeClient>| {
+        tokio::spawn(async move { client.prime_visitor_data().await })
+    };
+    let (a, b) = (prime(client.clone()), prime(client.clone()));
+    a.await.unwrap();
+    b.await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert_eq!(client.current_auth().visitor_data.as_deref(), Some("VD"));
+}

@@ -17,6 +17,7 @@ use crate::core::swiftytube_config::SwiftyTubeConfig;
 use crate::core::swiftytube_log::SwiftyTubeLog;
 use crate::core::youtube_client::YouTubeClient;
 use crate::core::youtube_locale::YouTubeLocale;
+use crate::streaming::client_health::RetiredClients;
 use crate::streaming::player_request_options::PlayerRequestOptions;
 
 /// `browse` arguments (Swift default parameters).
@@ -80,6 +81,10 @@ pub struct InnerTubeClient {
     auth: Mutex<AuthState>,
     /// Asks the no-login clients for a signed-in session that YouTube refuses them for.
     guest_companion: Mutex<Option<Arc<InnerTubeClient>>>,
+    /// Clients YouTube retired for this connection; the stream loops skip them.
+    pub(crate) retired_clients: RetiredClients,
+    /// Held while visitor data is fetched, so concurrent resolves send one request.
+    pub(crate) visitor_prime: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -102,6 +107,8 @@ impl InnerTubeClient {
             session,
             auth: Mutex::new(auth),
             guest_companion: Mutex::new(None),
+            retired_clients: RetiredClients::default(),
+            visitor_prime: tokio::sync::Mutex::new(()),
         }
     }
 

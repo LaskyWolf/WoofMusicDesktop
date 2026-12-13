@@ -75,11 +75,13 @@ impl InnerTubeClient {
     /// `guide` endpoint (about 150 ms) and the home browse if that comes
     /// back without one. `visitor_id` is not enough: VISIONOS still returns
     /// no streams with the visitor data it hands out. No-op once set;
-    /// failures are ignored.
-    // ponytail: Swift shares one in-flight call between concurrent callers
-    // (`visitorPrimeTask`); that needs a field on `InnerTubeClient`. Here two
-    // concurrent first resolves each send the request.
+    /// failures are ignored. Concurrent callers wait for the first one's
+    /// request instead of sending their own (Swift `visitorPrimeTask`).
     pub async fn prime_visitor_data(&self) {
+        if self.current_auth().visitor_data.is_some() {
+            return;
+        }
+        let _priming = self.visitor_prime.lock().await;
         if self.current_auth().visitor_data.is_some() {
             return;
         }

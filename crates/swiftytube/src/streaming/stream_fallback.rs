@@ -1,5 +1,5 @@
 use super::client_fallback_chain::{ClientFallbackChain, FallbackClient, needs_visitor_data};
-use super::client_health::{ChainProgress, RetiredClients};
+use super::client_health::ChainProgress;
 use super::format_selector::FormatSelector;
 use super::playback_quality::VideoQuality;
 use super::playback_result::PlaybackResult;
@@ -134,7 +134,7 @@ impl StreamFallback {
 
         let mut last_error = None;
         let mut non_aac_fallback: Option<PlaybackResult> = None;
-        let mut progress = ChainProgress::new(RetiredClients::shared());
+        let mut progress = ChainProgress::new(&inner_tube.retired_clients);
 
         for entry in &request.chain {
             if progress.should_skip(&entry.client) {
@@ -306,7 +306,7 @@ impl StreamFallback {
         providers: &StreamResolveProviders,
     ) -> Result<VideoStream, StreamError> {
         let mut last_error = None;
-        let mut progress = ChainProgress::new(RetiredClients::shared());
+        let mut progress = ChainProgress::new(&inner_tube.retired_clients);
         if needs_visitor_data(&request.chain) {
             inner_tube.prime_visitor_data().await;
         }

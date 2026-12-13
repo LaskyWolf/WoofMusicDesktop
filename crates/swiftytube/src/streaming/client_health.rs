@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 
 use super::stream_error::StreamError;
 use crate::core::swiftytube_log::SwiftyTubeLog;
@@ -41,21 +41,13 @@ impl UnplayableKind {
 }
 
 /// Clients YouTube has said it no longer serves. The fallback loops skip
-/// them for the rest of the process instead of asking on every song.
+/// them for the rest of the connection instead of asking on every song.
 #[derive(Debug, Default)]
 pub struct RetiredClients {
     clients: Mutex<HashSet<YouTubeClient>>,
 }
 
 impl RetiredClients {
-    /// Swift keeps one per `InnerTubeClient` (`innerTube.retiredClients`);
-    /// the Rust `InnerTubeClient` has no such field yet, so the loops share
-    /// this one for the process.
-    pub fn shared() -> &'static RetiredClients {
-        static SHARED: LazyLock<RetiredClients> = LazyLock::new(RetiredClients::default);
-        &SHARED
-    }
-
     pub fn contains(&self, client: &YouTubeClient) -> bool {
         self.lock().contains(client)
     }
