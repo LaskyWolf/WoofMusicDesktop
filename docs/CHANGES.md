@@ -64,6 +64,10 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 - [ ] 2026-11-19 (`e5d6817`): Log Out must stay logged out even if deleting the Keychain key fails: set `cachedSessionKey` and `cachedUsername` to `""` in `clear()`, not `nil`. Swift file: `Trop/LastFM/LastFMTokenStore.swift`.
 
+### Library sync
+
+- [ ] 2026-12-13: Songs saved without details get their title, artist, artwork and length again, and subscribing to a podcast saves it on YouTube Music too. Update the SwiftyTube package from 0.0.9 (`81d42f7`) to 0.1.5 or later: its `MutationService` reads song details from `/player` (`YouTubeMusicWatchParser`) and rates the show's `PL…` playlist for podcast subscribe. Files: `Package.resolved`, `Trop.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
+
 ## Log
 
 ### 2026-12-13 · Playback
@@ -73,6 +77,12 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - Signed out, a web stream that would stop after its first MB is rejected before it plays.
 - Desktop: `crates/swiftytube/src/streaming/` (`client_health.rs`, `volume_normalization.rs`, `format_selector.rs`, `player_response.rs`, `stream_fallback.rs`, `stream_resolver.rs`, `client_fallback_chain.rs`), `crates/swiftytube/src/networking/inner_tube_client_actions.rs`, `crates/trop/src/player/player_controller.rs`.
 - iOS: `port` for normalization (see **To port**); the streaming fixes come with SwiftyTube v0.1.5.
+
+### 2026-12-13 · Library sync
+- Songs the library lists without details (repaired at start, or liked and added from elsewhere) get their title, artist, artwork and length again: they are read from `/player`, as `/next` no longer carries them.
+- Subscribing to or unsubscribing from a podcast is saved on YouTube Music: the app rates the show's `PL…` playlist instead of calling the channel subscription endpoint, which YouTube refused.
+- Desktop: `crates/swiftytube/src/sync/youtube_music_watch_parser.rs`, `crates/swiftytube/src/sync/mutation_service.rs`, `crates/swiftytube/src/sync/library_sync_models.rs`.
+- iOS: `port` (update the SwiftyTube package).
 
 ### 2026-12-10 · Install
 - Releases include a Flatpak, `WoofMusic-x86_64.flatpak`, besides the AppImage and the Windows installer. It doesn't update itself: Check Now opens the Releases page.

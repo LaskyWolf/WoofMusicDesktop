@@ -1,4 +1,4 @@
-// SwiftyTube/Sync/MutationService.swift. Each mutation writes the store
+// SwiftyTube/Music/Sync/MutationService.swift. Each mutation writes the store
 // first, then calls YouTube Music, and rolls the store back if that fails.
 
 use std::collections::HashSet;
@@ -12,11 +12,11 @@ use super::library_sync_models::{
     SongMetadata, SyncAlbum, SyncError, SyncPlaylist, SyncPlaylistEntry, SyncPodcast, SyncSong,
 };
 use super::library_sync_store::LibrarySyncStore;
+use super::youtube_music_watch_parser::YouTubeMusicWatchParser;
 use crate::core::swiftytube_log::SwiftyTubeLog;
-use crate::networking::inner_tube_client::{BrowseArgs, InnerTubeClient, NextArgs};
-use crate::networking::inner_tube_decode::{InnerTubeDecode, JsonDict, as_dict, as_string};
+use crate::networking::inner_tube_client::{BrowseArgs, InnerTubeClient, PlayerArgs};
+use crate::networking::inner_tube_decode::{InnerTubeDecode, JsonDict, as_string};
 use crate::networking::inner_tube_error::InnerTubeError;
-use crate::networking::inner_tube_json::InnerTubeJSON;
 use crate::networking::playlist_edits::{OptimisticMutation, PlaylistEditAction};
 
 #[derive(Default)]
@@ -58,7 +58,7 @@ impl MutationService {
         }
     }
 
-    /// The stored song, or a skeleton filled from `next` metadata.
+    /// The stored song, or a skeleton filled from `player` metadata.
     async fn stored_or_enriched(
         &self,
         video_id: &str,
@@ -80,50 +80,21 @@ impl MutationService {
     ) -> Result<Option<SongMetadata>, InnerTubeError> {
         let json = self
             .client
-            .next(NextArgs {
-                video_id: Some(video_id.to_string()),
-                ..NextArgs::default()
+            .player(PlayerArgs {
+                video_id: video_id.to_string(),
+                ..PlayerArgs::default()
             })
             .await?;
-        Ok(Self::song_metadata(&json))
-    }
-
-    /// Title, owner, artwork and length from a `next` response.
-    pub fn song_metadata(json: &JsonDict) -> Option<SongMetadata> {
-        let first_tab = InnerTubeDecode::array(
-            &[
-                "contents",
-                "singleColumnMusicWatchNextResultsRenderer",
-                "tabbedRenderer",
-                "watchNextTabbedResultsRenderer",
-                "tabs",
-            ],
-            json,
-        )?
-        .into_iter()
-        .next()?;
-        let results = InnerTubeDecode::dict(&["tabRenderer", "content", "results"], first_tab)?;
-        let primary = as_dict(results.get("primaryInfoRenderer"))?;
-
-        let title = InnerTubeJSON::runs_text(as_dict(primary.get("title"))).unwrap_or_default();
-        let byline =
-            InnerTubeDecode::dict(&["secondaryInfoRenderer", "videoOwnerRenderer"], results);
-        let artist_name = InnerTubeJSON::raw_runs(byline.and_then(|b| as_dict(b.get("title"))))
-            .first()
-            .and_then(|run| as_string(run.get("text")))
-            .map(str::to_string);
-        let thumbnails = InnerTubeDecode::array(&["thumbnail", "thumbnails"], primary);
-        let thumbnail_url = InnerTubeJSON::last_thumbnail_url(thumbnails.as_deref());
-        let duration = as_string(primary.get("lengthSeconds"))
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        Some(SongMetadata {
-            title,
-            artist_name,
-            thumbnail_url,
-            duration,
+        let Some(info) = YouTubeMusicWatchParser::watch(&json) else {
+            return Ok(None);
+        };
+        Ok(Some(SongMetadata {
+            title: info.title,
+            artist_name: info.artist_name,
+            thumbnail_url: info.thumbnail_url,
+            duration: info.duration_seconds,
             album_name: None,
-        })
+        }))
     }
 
     /// Fills up to 10 songs the store references but has no row for, at most
@@ -566,59 +537,118 @@ impl MutationService {
         .await
     }
 
-    // MARK: - Album playlist resolution
+    // MARK: - Playlist resolution (albums / podcasts)
+
+    /// First `likeEndpoint.target.playlistId` found anywhere in the JSON.
+    /// Album detail pages target `OLAK…` playlists; podcast shows target the
+    /// show's `PL…` playlist. Episodes use `videoId` targets, so they are
+    /// skipped naturally.
+    pub fn like_endpoint_playlist_id(json: &JsonDict) -> Option<String> {
+        let mut stack: Vec<&Value> = json.values().collect();
+        if let Some(pid) = InnerTubeDecode::string(&["likeEndpoint", "target", "playlistId"], json)
+            && !pid.is_empty()
+        {
+            return Some(pid.to_string());
+        }
+        while let Some(node) = stack.pop() {
+            match node {
+                Value::Object(dict) => {
+                    if let Some(pid) =
+                        InnerTubeDecode::string(&["likeEndpoint", "target", "playlistId"], dict)
+                        && !pid.is_empty()
+                    {
+                        return Some(pid.to_string());
+                    }
+                    stack.extend(dict.values());
+                }
+                Value::Array(list) => stack.extend(list),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The playlist id in the page's canonical/applink URLs (`?list=…`).
+    pub fn canonical_playlist_id(json: &JsonDict) -> Option<String> {
+        let renderer = InnerTubeDecode::dict(&["microformat", "microformatDataRenderer"], json)?;
+        let base = Url::parse("https://music.youtube.com/").ok()?;
+        [
+            "urlCanonical",
+            "urlApplinksWeb",
+            "urlApplinksIos",
+            "urlApplinksAndroid",
+        ]
+        .iter()
+        .find_map(|key| {
+            let url = base.join(as_string(renderer.get(*key))?).ok()?;
+            url.query_pairs()
+                .find(|(name, _)| name == "list")
+                .map(|(_, value)| value.into_owned())
+                .filter(|list| !list.is_empty())
+        })
+    }
 
     async fn album_playlist_id(&self, browse_id: &str) -> Result<Option<String>, SyncError> {
         let json = self.client.browse(BrowseArgs::id(browse_id)).await?;
         Ok(Self::album_playlist_id_in(&json))
     }
 
-    /// The album's `OLAK…` playlist: the first `likeEndpoint.target.playlistId`
-    /// anywhere in the page, else the `list` query of `microformat`'s canonical URL.
+    /// The album's `OLAK…` playlist from its browse page: the first like
+    /// endpoint's, else the canonical URL's.
     pub fn album_playlist_id_in(json: &JsonDict) -> Option<String> {
-        fn walk(dict: &JsonDict) -> Option<&str> {
-            if let Some(pid) =
-                InnerTubeDecode::string(&["likeEndpoint", "target", "playlistId"], dict)
-                && pid.starts_with("OLAK")
-            {
-                return Some(pid);
-            }
-            dict.values().find_map(walk_value)
+        if let Some(pid) = Self::like_endpoint_playlist_id(json)
+            && pid.starts_with("OLAK")
+        {
+            return Some(pid);
         }
-        fn walk_value(value: &Value) -> Option<&str> {
-            match value {
-                Value::Object(dict) => walk(dict),
-                Value::Array(list) => list.iter().find_map(walk_value),
-                _ => None,
-            }
-        }
-        if let Some(found) = walk(json) {
-            return Some(found.to_string());
-        }
-        let url = InnerTubeDecode::string(
-            &["microformat", "microformatDataRenderer", "urlCanonical"],
-            json,
-        )?;
-        let url = Url::parse("https://music.youtube.com/")
-            .ok()?
-            .join(url)
-            .ok()?;
-        url.query_pairs()
-            .find(|(name, _)| name == "list")
-            .map(|(_, value)| value.into_owned())
-            .filter(|list| list.starts_with("OLAK"))
+        Self::canonical_playlist_id(json).filter(|pid| pid.starts_with("OLAK"))
     }
 
     // MARK: - Podcasts
 
-    /// Without a feedback token the remote subscribe is best-effort through
-    /// the channel endpoint. Swift defaults: every optional is `None`.
+    /// Podcast subscribe = rating the show's backing playlist. The browse id
+    /// embeds it (`MPSP` + `PL…`); `subscription/subscribe` rejects show ids
+    /// with 400 INVALID_ARGUMENT.
+    pub fn podcast_playlist_id_from_browse_id(browse_id: &str) -> Option<String> {
+        let remainder = browse_id.strip_prefix("MPSP")?;
+        if remainder.starts_with("PL") {
+            return Some(remainder.to_string());
+        }
+        if remainder.starts_with('L') {
+            return Some(format!("P{remainder}"));
+        }
+        None
+    }
+
+    /// Fallback for non-canonical browse ids: read the show's save-toggle
+    /// `likeEndpoint` or canonical playlist URL from a browse response.
+    pub fn podcast_playlist_id_in(json: &JsonDict) -> Option<String> {
+        if let Some(pid) = Self::like_endpoint_playlist_id(json)
+            && pid.starts_with("PL")
+        {
+            return Some(pid);
+        }
+        Self::canonical_playlist_id(json).filter(|pid| pid.starts_with("PL"))
+    }
+
+    async fn podcast_playlist_id(&self, browse_id: &str) -> Result<Option<String>, SyncError> {
+        if let Some(direct) = Self::podcast_playlist_id_from_browse_id(browse_id) {
+            return Ok(Some(direct));
+        }
+        let json = self.client.browse(BrowseArgs::id(browse_id)).await?;
+        Ok(Self::podcast_playlist_id_in(&json))
+    }
+
+    /// With a feedback token the remote subscribe goes through `feedback`;
+    /// without one it rates the show's `PL…` playlist. `channel_id` is unused:
+    /// podcasts are library playlists, not channel subscriptions.
+    /// Swift defaults: every optional is `None`.
     pub async fn subscribe_podcast(
         &self,
         browse_id: &str,
         name: &str,
         thumbnail_url: Option<&str>,
-        channel_id: Option<&str>,
+        _channel_id: Option<&str>,
         feedback_token: Option<&str>,
     ) -> Result<(), SyncError> {
         let original = self.store.fetch_podcast(browse_id)?;
@@ -632,21 +662,25 @@ impl MutationService {
             },
         );
         self.store.save_podcast(&podcast)?;
-        let Some(token) = feedback_token else {
-            let channel = channel_id.unwrap_or(browse_id);
-            if !channel.is_empty() {
-                // Podcast channels share the subscription endpoint.
-                let _ = self.client.subscribe(channel, None, None).await;
-            }
-            return Ok(());
-        };
-        if token.is_empty() {
-            return Ok(());
+        if let Some(token) = feedback_token.filter(|t| !t.is_empty()) {
+            return OptimisticMutation::attempting_remote(
+                async {
+                    self.client
+                        .feedback(&[token.to_string()], None, None)
+                        .await?;
+                    Ok(())
+                },
+                async { self.restore_podcast(browse_id, original.as_ref()) },
+            )
+            .await;
         }
+        let Some(playlist_id) = self.podcast_playlist_id(browse_id).await? else {
+            return Err(SyncError::PodcastPlaylistNotFound(browse_id.to_string()));
+        };
         OptimisticMutation::attempting_remote(
             async {
                 self.client
-                    .feedback(&[token.to_string()], None, None)
+                    .rate_playlist(&playlist_id, "LIKE", None, None)
                     .await?;
                 Ok(())
             },
@@ -681,11 +715,12 @@ impl MutationService {
         }
     }
 
+    /// Same routing as `subscribe_podcast`; rates the playlist `INDIFFERENT`.
     /// Swift defaults: `channel_id`/`feedback_token: None`.
     pub async fn unsubscribe_podcast(
         &self,
         browse_id: &str,
-        channel_id: Option<&str>,
+        _channel_id: Option<&str>,
         feedback_token: Option<&str>,
     ) -> Result<(), SyncError> {
         let original = self.store.fetch_podcast(browse_id)?;
@@ -693,28 +728,34 @@ impl MutationService {
             existing.subscribed_at = None;
             self.store.save_podcast(&existing)?;
         }
-        let Some(token) = feedback_token else {
-            let channel = channel_id.unwrap_or(browse_id);
-            if !channel.is_empty() {
-                let _ = self.client.unsubscribe(channel, None, None).await;
+        let restore = async {
+            if let Some(original) = &original {
+                let _ = self.store.save_podcast(original);
             }
-            return Ok(());
         };
-        if token.is_empty() {
-            return Ok(());
+        if let Some(token) = feedback_token.filter(|t| !t.is_empty()) {
+            return OptimisticMutation::attempting_remote(
+                async {
+                    self.client
+                        .feedback(&[token.to_string()], None, None)
+                        .await?;
+                    Ok(())
+                },
+                restore,
+            )
+            .await;
         }
+        let Some(playlist_id) = self.podcast_playlist_id(browse_id).await? else {
+            return Err(SyncError::PodcastPlaylistNotFound(browse_id.to_string()));
+        };
         OptimisticMutation::attempting_remote(
             async {
                 self.client
-                    .feedback(&[token.to_string()], None, None)
+                    .rate_playlist(&playlist_id, "INDIFFERENT", None, None)
                     .await?;
                 Ok(())
             },
-            async {
-                if let Some(original) = &original {
-                    let _ = self.store.save_podcast(original);
-                }
-            },
+            restore,
         )
         .await
     }

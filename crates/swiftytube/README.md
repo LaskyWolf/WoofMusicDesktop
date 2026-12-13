@@ -65,6 +65,8 @@ Not yet, each in its own folder when its milestone starts:
 
 `LibraryBrowseParser::extract_continuation_token` differs from Swift on purpose: it also finds the token of a shelf outside an `itemSectionRenderer`, and one in a grid's last item. Without them the sync takes the first page for the whole library and removes the rest. Keep this when updating.
 
+SwiftyTube now keeps its files in `Shared/`, `Music/` and `YouTube/`. This crate keeps the older folders: `Music/Sync/` and `Music/Parsers/` files go in `src/sync/` (`YouTubeMusicWatchParser.swift` → `youtube_music_watch_parser.rs`).
+
 From `YouTube/`, `CommentModels` and `CommentsParser` are translated. The Report flow (`reportParams`, `CommentsParser+Report`) is left out, as WoofMusic has no Report item.
 
 ## Tests

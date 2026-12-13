@@ -25,6 +25,9 @@ use swiftytube::sync::library_sync_service::LibrarySyncService;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use swiftytube::sync::mutation_service::MutationService;
 use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
+use swiftytube::sync::youtube_music_watch_parser::{
+    YouTubeMusicWatchInfo, YouTubeMusicWatchParser,
+};
 
 mod support;
 use support::MemoryLibrarySyncStore;
@@ -979,6 +982,190 @@ fn album_playlist_id_comes_from_the_like_endpoint_or_the_canonical_url() {
         MutationService::album_playlist_id_in(&JsonDict::new()),
         None
     );
+}
+
+// MARK: - Song metadata from /player (YouTubeMusicWatchParserTests.swift)
+
+#[test]
+fn player_response_yields_song_info() {
+    let json = dict(json!({
+        "videoDetails": {
+            "videoId": "v1",
+            "title": "Song Title",
+            "author": "The Artist",
+            "channelId": "UCartist",
+            "lengthSeconds": "213",
+            "thumbnail": { "thumbnails": [
+                { "url": "small", "width": 1, "height": 1 },
+                { "url": "large", "width": 1200, "height": 1200 },
+            ] },
+        },
+        "microformat": { "playerMicroformatRenderer": { "ownerChannelName": "Fallback Name" } },
+    }));
+    assert_eq!(
+        YouTubeMusicWatchParser::watch(&json),
+        Some(YouTubeMusicWatchInfo {
+            title: "Song Title".into(),
+            artist_name: Some("The Artist".into()),
+            artist_browse_id: Some("UCartist".into()),
+            thumbnail_url: Some("large".into()),
+            duration_seconds: 213,
+        })
+    );
+}
+
+#[test]
+fn watch_parser_falls_back_to_microformat_author_and_thumbnail() {
+    let json = dict(json!({
+        "videoDetails": { "videoId": "v2", "title": "T", "lengthSeconds": "10" },
+        "microformat": { "playerMicroformatRenderer": {
+            "ownerChannelName": "Micro Artist",
+            "thumbnail": { "thumbnails": [{ "url": "micro" }] },
+        } },
+    }));
+    let info = YouTubeMusicWatchParser::watch(&json).unwrap();
+    assert_eq!(info.artist_name.as_deref(), Some("Micro Artist"));
+    assert_eq!(info.thumbnail_url.as_deref(), Some("micro"));
+}
+
+#[test]
+fn watch_parser_rejects_non_player_responses() {
+    assert_eq!(YouTubeMusicWatchParser::watch(&JsonDict::new()), None);
+    assert_eq!(
+        YouTubeMusicWatchParser::watch(&dict(json!({ "contents": {} }))),
+        None
+    );
+    assert_eq!(
+        YouTubeMusicWatchParser::watch(&dict(json!({ "videoDetails": { "lengthSeconds": "5" } }))),
+        None
+    );
+}
+
+#[tokio::test]
+async fn orphan_repair_reads_song_metadata_from_player() {
+    let (client, sent) = fake_client(|endpoint, body| {
+        if endpoint == "player" && body["videoId"] == "orphan00001" {
+            return Some(json!({ "videoDetails": {
+                "title": "Found", "author": "Artist", "lengthSeconds": "61",
+            } }));
+        }
+        Some(json!({}))
+    });
+    let store = open_store();
+    store
+        .insert_map_ignoring_conflicts(&SyncPlaylistEntry {
+            playlist_id: "PLx".into(),
+            song_id: "orphan00001".into(),
+            position: 0,
+            set_video_id: None,
+        })
+        .unwrap();
+    MutationService::new(client, store.clone())
+        .repair_orphan_songs()
+        .await;
+    assert_eq!(last_sent(&sent).0, "player");
+    let song = store.fetch_song("orphan00001").unwrap().unwrap();
+    assert_eq!(
+        (
+            song.title.as_str(),
+            song.artist_name.as_deref(),
+            song.duration
+        ),
+        ("Found", Some("Artist"), 61)
+    );
+}
+
+// MARK: - Podcasts (PodcastSubscriptionTests.swift)
+
+const REST_IS_HISTORY: &str = "MPSPPLEbAHi3fZpuEyBOPtr158TY-FW7P1l4Fg";
+const REST_IS_HISTORY_PLAYLIST: &str = "PLEbAHi3fZpuEyBOPtr158TY-FW7P1l4Fg";
+
+#[test]
+fn mpsp_show_id_converts_to_the_backing_pl_playlist_id() {
+    let convert = MutationService::podcast_playlist_id_from_browse_id;
+    assert_eq!(
+        convert(REST_IS_HISTORY).as_deref(),
+        Some(REST_IS_HISTORY_PLAYLIST)
+    );
+    assert_eq!(
+        convert("MPSPPLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T").as_deref(),
+        Some("PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T")
+    );
+    assert_eq!(
+        convert("MPSPLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T").as_deref(),
+        Some("PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T")
+    );
+    assert_eq!(convert("PLfoo"), None);
+    assert_eq!(convert("MPSPfoo"), None);
+}
+
+#[test]
+fn podcast_playlist_id_comes_from_the_save_toggle_or_the_canonical_url() {
+    let header = dict(
+        json!({ "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{
+        "tabRenderer": { "content": { "sectionListRenderer": { "contents": [{
+            "musicResponsiveHeaderRenderer": {
+                "title": { "runs": [{ "text": "The Joe Rogan Experience" }] },
+                "buttons": [{ "menuRenderer": { "items": [{ "toggleMenuServiceItemRenderer": {
+                    "isToggled": false,
+                    "toggledServiceEndpoint": { "likeEndpoint": {
+                        "status": "INDIFFERENT",
+                        "target": { "playlistId": "PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T" },
+                    } },
+                } }] } }],
+            },
+        }] } } },
+    }] } } }),
+    );
+    assert_eq!(
+        MutationService::podcast_playlist_id_in(&header).as_deref(),
+        Some("PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T")
+    );
+    let canonical = dict(json!({ "microformat": { "microformatDataRenderer": {
+        "urlCanonical": "https://music.youtube.com/playlist?list=PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T",
+    } } }));
+    assert_eq!(
+        MutationService::podcast_playlist_id_in(&canonical).as_deref(),
+        Some("PLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T")
+    );
+    let songs = dict(
+        json!({ "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{
+        "tabRenderer": { "content": { "sectionListRenderer": { "contents": [{
+            "musicShelfRenderer": { "contents": [{ "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": "dQw4w9WgXcQ" },
+            } }] },
+        }] } } },
+    }] } } }),
+    );
+    assert_eq!(MutationService::podcast_playlist_id_in(&songs), None);
+}
+
+#[tokio::test]
+async fn subscribe_and_unsubscribe_podcast_rate_the_show_playlist() {
+    let (mutations, _, sent) = mutation_service(Arc::default());
+    mutations
+        .subscribe_podcast(REST_IS_HISTORY, "The Rest Is History", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        last_sent(&sent),
+        (
+            "like/like".into(),
+            json!({ "target": { "playlistId": REST_IS_HISTORY_PLAYLIST } })
+        )
+    );
+    mutations
+        .unsubscribe_podcast(REST_IS_HISTORY, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        last_sent(&sent),
+        (
+            "like/removelike".into(),
+            json!({ "target": { "playlistId": REST_IS_HISTORY_PLAYLIST } })
+        )
+    );
+    assert_eq!(sent.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

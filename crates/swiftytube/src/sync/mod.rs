@@ -9,3 +9,4 @@ pub mod library_sync_store;
 pub mod mutation_service;
 pub mod playlist_detail_service;
 pub mod regional_charts;
+pub mod youtube_music_watch_parser;
