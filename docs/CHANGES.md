@@ -70,6 +70,17 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-13 · YouTube requests
+- Renaming a playlist reaches YouTube Music: the request now sends `playlistName`.
+- The cipher configs come from Swiphie's registry, which follows YouTube's player updates; the old ZemerTeam copy may stop updating.
+- Requests carry the computer's time zone, which signed-in podcast pages need.
+- When YouTube refuses a signed-in session on a no-login client, the app asks again as a guest and keeps doing so.
+- The cookies YouTube refreshes during a session are kept, so later requests stay signed in.
+- Play history reports go to the music host: YouTube accepted them on `s.youtube.com` but didn't record them.
+- A sign-in with an empty email or name no longer gets an empty profile id.
+- Desktop: `crates/swiftytube/src/networking/` (`inner_tube_client.rs`, `inner_tube_client_actions.rs`, `playlist_edits.rs`), `crates/swiftytube/src/cipher/player_config_store.rs`, `crates/swiftytube/src/core/swiftytube_config.rs`, `crates/app/src/app/services.rs`.
+- iOS: `ported` for the profile id (iOS `feaa2fa`); the rest comes with SwiftyTube 0.1.5 (see **Library sync** under **To port**).
+
 ### 2026-12-13 · Playback
 - Audio Normalization only turns songs down: a song louder than YouTube's target plays quieter by the difference, a quieter one plays as is. Songs whose format has no loudness use the video's.
 - Songs no longer pick YouTube's "Stable volume" copy of the audio.

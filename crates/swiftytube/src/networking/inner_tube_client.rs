@@ -199,12 +199,7 @@ impl InnerTubeClient {
             return Box::pin(guest.player_response(args)).await;
         }
         let data = match self
-            .post_data(
-                "player",
-                &body,
-                Some(client),
-                RetryPolicy::INNER_TUBE,
-            )
+            .post_data("player", &body, Some(client), RetryPolicy::INNER_TUBE)
             .await
         {
             Err(InnerTubeError::HttpError { status_code, data })
