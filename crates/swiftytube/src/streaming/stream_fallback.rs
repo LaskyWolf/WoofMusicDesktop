@@ -140,29 +140,23 @@ impl StreamFallback {
             if progress.should_skip(&entry.client) {
                 continue;
             }
-            let options = Self::entry_options(request, entry, providers, &mut minted).await;
-            let result = match StreamResolver::resolve(
-                &request.video_id,
-                entry.client,
+            let tried = Self::try_client(
+                request,
+                entry,
                 inner_tube,
-                &options,
                 providers,
+                &mut minted,
+                &mut progress,
+                is_guest,
             )
-            .await
-            {
+            .await;
+            let result = match tried {
                 Ok(result) => result,
                 Err(error) => {
-                    SwiftyTubeLog::error(&format!("{} failed: {error}", entry.client.client_name));
-                    progress.note(&error, &entry.client);
                     last_error = Some(error);
                     continue;
                 }
             };
-
-            if !Self::passes_validation(request, entry, &result, providers, is_guest).await {
-                last_error = Some(StreamError::ValidationFailed(result.client_name));
-                continue;
-            }
             let Some(result) =
                 Self::aac_or_set_aside(request.policy, result, &mut non_aac_fallback)
             else {
@@ -175,6 +169,36 @@ impl StreamFallback {
         }
 
         Self::after_chain_failed(request, cache, non_aac_fallback, last_error)
+    }
+
+    /// One client's stream, once it passes validation. A failed request is
+    /// noted in `progress`, which may retire the client.
+    async fn try_client(
+        request: &StreamResolveRequest,
+        entry: &FallbackClient,
+        inner_tube: &InnerTubeClient,
+        providers: &StreamResolveProviders,
+        minted: &mut Option<Option<PoTokenResult>>,
+        progress: &mut ChainProgress<'_>,
+        is_guest: bool,
+    ) -> Result<PlaybackResult, StreamError> {
+        let options = Self::entry_options(request, entry, providers, minted).await;
+        let resolved = StreamResolver::resolve(
+            &request.video_id,
+            entry.client,
+            inner_tube,
+            &options,
+            providers,
+        )
+        .await;
+        let result = resolved.inspect_err(|error| {
+            SwiftyTubeLog::error(&format!("{} failed: {error}", entry.client.client_name));
+            progress.note(error, &entry.client);
+        })?;
+        if !Self::passes_validation(request, entry, &result, providers, is_guest).await {
+            return Err(StreamError::ValidationFailed(result.client_name));
+        }
+        Ok(result)
     }
 
     /// The request's options for one client, with the web PoToken when the
