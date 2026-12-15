@@ -3,6 +3,8 @@
 //! When no package installed that entry, the app writes its own to the
 //! user's data folder, as AppImage integration does. Its icon is the logo
 //! in the accent, one file per accent, so the taskbar picks up a change.
+//! The Flatpak writes one too, to the host's data folder, starting the
+//! Flatpak: the entry it exports has the fixed logo.
 
 use std::path::{Path, PathBuf};
 
@@ -12,27 +14,33 @@ const ICON: &[u8] = include_bytes!("../../assets/woofmusic.svg");
 /// Writes the entry and the icon in `accent` unless an installed one
 /// exists. Failing only costs the icon, so errors go to the log.
 pub fn ensure(accent: iced::Color) {
-    let Some(home) = dirs::data_dir() else {
+    let Some(home) = data_dir() else {
         return;
     };
     let name = format!("{}.desktop", crate::APP_ID);
     let own = home.join("applications").join(&name);
-    if installed(&name, &own) {
+    let flatpak = in_flatpak();
+    if !flatpak && installed(&name, &own) {
         return;
     }
-    // An AppImage runs from a temporary mount: start the image itself.
-    let exe = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok());
-    let Some(exe) = exe else {
-        return;
+    let exec = if flatpak {
+        format!("flatpak run {}", crate::APP_ID)
+    } else {
+        // An AppImage runs from a temporary mount: start the image itself.
+        let exe = std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok());
+        let Some(exe) = exe else {
+            return;
+        };
+        format!("\"{}\"", exe.display())
     };
     let [r, g, b, _] = accent.into_rgba8();
     let hex = format!("{r:02X}{g:02X}{b:02X}");
     // A new name, not a rewritten file: the taskbar caches icons by name and
     // reloads them when the entry changes.
     let name = format!("woofmusic-{}", hex.to_lowercase());
-    let entry = entry(&exe, &name);
+    let entry = entry(&exec, &name);
     if std::fs::read_to_string(&own).is_ok_and(|old| old == entry) {
         return;
     }
@@ -44,6 +52,9 @@ pub fn ensure(accent: iced::Color) {
         log::warn!("The desktop entry could not be written: {error}");
         return;
     }
+    // A cache made before this icon existed hides it, and the taskbar shows
+    // a blank one. Without the cache, the folder is read as it is.
+    let _ = std::fs::remove_file(home.join("icons/hicolor/icon-theme.cache"));
     // The other accents' icons.
     for old in std::fs::read_dir(&icons).into_iter().flatten().flatten() {
         let file = old.file_name();
@@ -67,7 +78,7 @@ pub fn name_the_sound() {
         .filter(|dirs| !dirs.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
     // The user's own entry first: it's the one the taskbar uses too.
-    let dirs = dirs::data_dir()
+    let dirs = data_dir()
         .into_iter()
         .chain(system.split(':').map(PathBuf::from));
     let icon = dirs
@@ -102,6 +113,21 @@ fn icon_in(entry: &str) -> Option<String> {
     plain.then(|| icon.to_owned())
 }
 
+fn in_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
+/// The user's data folder on the host. Inside the Flatpak, `dirs` gives the
+/// app's private one, which the desktop never reads.
+fn data_dir() -> Option<PathBuf> {
+    if !in_flatpak() {
+        return dirs::data_dir();
+    }
+    std::env::var_os("HOST_XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".local/share")))
+}
+
 /// A package's entry in a system data folder; ours in the user's is rewritten.
 fn installed(name: &str, own: &Path) -> bool {
     let dirs = std::env::var("XDG_DATA_DIRS")
@@ -113,13 +139,13 @@ fn installed(name: &str, own: &Path) -> bool {
         .any(|path| path != own && path.exists())
 }
 
-/// The packaged entry, starting this executable, with the icon `icon`.
-fn entry(exe: &Path, icon: &str) -> String {
+/// The packaged entry, starting `exec`, with the icon `icon`.
+fn entry(exec: &str, icon: &str) -> String {
     DESKTOP
         .lines()
         .map(|line| {
             if let Some(args) = line.strip_prefix("Exec=woofmusic") {
-                format!("Exec=\"{}\"{args}", exe.display())
+                format!("Exec={exec}{args}")
             } else if line.starts_with("Icon=") {
                 format!("Icon={icon}")
             } else {
@@ -131,11 +157,17 @@ fn entry(exe: &Path, icon: &str) -> String {
         + "\n"
 }
 
+/// Writes a new file and renames it over `path`. KDE notices a changed entry
+/// only when its folder changes, and a rewrite in place leaves the folder as
+/// it was: the taskbar would keep the old icon's name and show a blank one.
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, bytes)
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    std::fs::write(&new, bytes)?;
+    std::fs::rename(&new, path)
 }
 
 #[cfg(test)]
@@ -144,10 +176,12 @@ mod tests {
 
     #[test]
     fn the_entry_starts_this_executable() {
-        let entry = entry(Path::new("/opt/woof music/woofmusic"), "woofmusic-45bfb3");
-        assert!(entry.contains("\nExec=\"/opt/woof music/woofmusic\" %u\n"));
-        assert!(entry.contains("\nIcon=woofmusic-45bfb3\n"));
-        assert_eq!(icon_in(&entry).as_deref(), Some("woofmusic-45bfb3"));
+        let own = entry("\"/opt/woof music/woofmusic\"", "woofmusic-45bfb3");
+        assert!(own.contains("\nExec=\"/opt/woof music/woofmusic\" %u\n"));
+        let flatpak = entry("flatpak run com.laskywolf.woofmusic", "woofmusic-45bfb3");
+        assert!(flatpak.contains("\nExec=flatpak run com.laskywolf.woofmusic %u\n"));
+        assert!(own.contains("\nIcon=woofmusic-45bfb3\n"));
+        assert_eq!(icon_in(&own).as_deref(), Some("woofmusic-45bfb3"));
         // Nothing that could break the PipeWire properties gets through.
         assert_eq!(icon_in("Icon=a\" b"), None);
         assert_eq!(icon_in("Name=WoofMusic"), None);
