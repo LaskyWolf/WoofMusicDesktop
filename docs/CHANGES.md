@@ -89,6 +89,12 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-15 · App icon
+- In the Flatpak, the menu and taskbar icon follows the accent colour, as it already did for the AppImage and a self-built copy. The Flatpak writes its own launcher, which starts the Flatpak, and the icon to the user's data folder.
+- The icon no longer turns blank after an accent change when the user's icon folder has an old `icon-theme.cache`: the app deletes it, so the new icon is found.
+- Desktop: `crates/app/src/platform/desktop_entry.rs`, `packaging/linux/com.laskywolf.woofmusic.yml` (`xdg-data/applications`, `xdg-data/icons`).
+- iOS: `desktop only`: it fixes the Linux Flatpak package.
+
 ### 2026-12-15 · Stickers
 - Like buttons on song cards and in the player are the heart sticker: a grey heart when off; liking springs the coloured heart in with a small twist. Save on New albums & singles is a gold bookmark sticker. The song menu keeps its heart icon.
 - Desktop: `crates/app/src/design/vote.rs`, `crates/app/src/design/stickers.rs` (`BOOKMARK`, `handle`, `silhouette`), `crates/app/src/design/ui.rs` (`heart`), `crates/app/src/player/mod.rs` (`like_button`), `crates/app/src/explore/releases.rs` (`save_button`).

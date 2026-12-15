@@ -30,6 +30,9 @@ finish-args:
   # Discord's activity: the native client, then Discord's own Flatpak.
   - --filesystem=xdg-run/discord-ipc-0
   - --filesystem=xdg-run/.flatpak/com.discordapp.Discord:create
+  # The launcher and taskbar icon in the accent colour.
+  - --filesystem=xdg-data/applications:create
+  - --filesystem=xdg-data/icons:create
 
 cleanup:
   - /include
