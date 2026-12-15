@@ -157,11 +157,17 @@ fn entry(exec: &str, icon: &str) -> String {
         + "\n"
 }
 
+/// Writes a new file and renames it over `path`. KDE notices a changed entry
+/// only when its folder changes, and a rewrite in place leaves the folder as
+/// it was: the taskbar would keep the old icon's name and show a blank one.
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, bytes)
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    std::fs::write(&new, bytes)?;
+    std::fs::rename(&new, path)
 }
 
 #[cfg(test)]
