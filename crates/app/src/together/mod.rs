@@ -1617,7 +1617,7 @@ fn person<'a>(
 fn round<'a>(icon: &'static [u8], message: Option<Message>, strong: bool) -> Element<'a, Message> {
     let strong = strong && message.is_some();
     let tint = if strong {
-        theme::ON_ACCENT
+        theme::on_accent()
     } else {
         theme::text()
     };

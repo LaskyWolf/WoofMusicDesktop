@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use iced::font::Weight;
 use iced::widget::{
-    Space, button, column, container, mouse_area, opaque, row, slider, stack, svg, text,
+    Space, button, column, container, mouse_area, opaque, row, slider, stack, text,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Task,
@@ -1084,32 +1084,17 @@ impl App {
         .into()
     }
 
-    /// Swift `PlayerLikeButton`: a 26 pt heart, red when liked.
+    /// Swift `PlayerLikeButton`: a 26 pt heart, as WoofPlay's `VoteSticker`.
     fn like_button<'a>(&'a self, song: &'a SongItem, u: f32) -> Element<'a, Message> {
         let liked = self.liked.contains(&song.video_id);
-        let (glyph, tint) = if liked {
-            (
-                song_menu::icons::HEART_FILL,
-                Color::from_rgb8(0xFF, 0x3B, 0x30),
-            )
-        } else {
-            (song_menu::icons::HEART, theme::text())
-        };
-        button(
-            container(
-                ui::icon(glyph, 30.0 * u).style(move |_, _| svg::Style { color: Some(tint) }),
-            )
-            .center(40.0 * u),
+        crate::vote::vote(
+            crate::stickers::HEART,
+            liked,
+            26.0 * u,
+            40.0 * u,
+            theme::text().scale_alpha(0.6),
+            Message::Like(Box::new(song.clone()), !liked),
         )
-        .padding(0)
-        .on_press(Message::Like(Box::new(song.clone()), !liked))
-        .style(|_, status| button::Style {
-            background: (status == button::Status::Hovered)
-                .then_some(Background::Color(theme::hover())),
-            border: Border::default().rounded(theme::PILL),
-            ..button::Style::default()
-        })
-        .into()
     }
 
     /// The artist under the title, opening their page; an error or

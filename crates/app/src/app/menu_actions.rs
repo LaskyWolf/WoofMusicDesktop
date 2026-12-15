@@ -223,7 +223,6 @@ impl App {
             title: song.title.clone(),
             artist: ui::artists(&song.artists),
             cover: None,
-            colors: trop::utilities::ui_image_color_extraction::FALLBACK_COLORS,
             start_time: None,
             video_id: Some(song.video_id.clone()),
         };
@@ -233,7 +232,6 @@ impl App {
                 let mut content = content.clone();
                 if let Some(art) = art {
                     content.cover = Some(art.image);
-                    content.colors = art.colors;
                 }
                 Message::OpenStudio(content, false)
             }),

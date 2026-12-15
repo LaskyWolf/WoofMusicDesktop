@@ -231,9 +231,36 @@ pub const COUNTRIES: [&str; 14] = [
 
 /// Swift `AccentPreset.all` by name; the app keeps the colours. `Default` is
 /// the desktop's own and Swift's Default Blue is `Blue`.
-pub const ACCENT_NAMES: [&str; 13] = [
-    "Default", "Blue", "Red", "Orange", "Amber", "Green", "Teal", "Cyan", "Purple", "Pink",
-    "Indigo", "Lime", "Brown",
+pub const ACCENT_NAMES: [&str; 29] = [
+    "Default",
+    "Blue",
+    "Red",
+    "Orange",
+    "Amber",
+    "Green",
+    "Teal",
+    "Cyan",
+    "Purple",
+    "Pink",
+    "Indigo",
+    "Lime",
+    "Brown",
+    "Sky",
+    "Turquoise",
+    "Cobalt",
+    "Navy",
+    "Lavender",
+    "Violet",
+    "Magenta",
+    "Sakura",
+    "Rose",
+    "Crimson",
+    "Coral",
+    "Peach",
+    "Gold",
+    "Emerald",
+    "Mint",
+    "Slate",
 ];
 
 /// Swift `defaultTab`: Home, Library, Explore, Search.
@@ -248,6 +275,10 @@ pub struct SettingsStore {
     /// The name of an accent preset; the app keeps the colours.
     #[serde(rename = "settings.accentName")]
     pub accent_name: String,
+    /// How frosted the desktop's glass is, from 0 (Clear) to 1 (Tinted).
+    /// iOS follows the system's Liquid Glass setting instead, so it isn't synced.
+    #[serde(rename = "desktop.glassFrost")]
+    pub glass_frost: f64,
     #[serde(rename = "settings.libraryLayout")]
     pub library_layout: LibraryLayout,
     #[serde(rename = "settings.librarySort")]
@@ -382,6 +413,7 @@ impl Default for SettingsStore {
         Self {
             theme_mode: ThemeMode::System,
             accent_name: "Default".to_owned(),
+            glass_frost: 0.5,
             library_layout: LibraryLayout::Grid,
             library_sort: LibrarySort::Saved,
             player_style: PlayerStyle::Immersive,

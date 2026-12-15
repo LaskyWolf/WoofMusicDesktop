@@ -54,6 +54,25 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 - [ ] 2026-11-19 (`7246822`): After signing out of the last account, late Home answers must not refill its sections: bump `loadGeneration` in `handleLogout()` and check it in `loadPhase2Sections()` and `loadMoreIfNeeded`. A mix's radio must not add the same song twice. Swift files: `Trop/Home/HomeViewModel.swift`, `Trop/Home/MixesRow.swift`.
 
+### Stickers
+
+- [ ] 2026-12-15: Like is the heart sticker everywhere but the song menu: a grey heart shape when off; when liked, the coloured heart springs in from small and tilted (WoofPlay `VoteSticker`: 0.3 → 1 scale, -20° → 0°, `.spring(duration: 0.45, bounce: 0.55)`; off fades in 0.2 s). Swift files: `Shared/Stickers.swift` (add `VoteSticker` from WoofPlay `app/WoofPlay/UI/Design/Stickers.swift`), `Trop/UI/Design/SongRowView.swift` (`RowHeartButton`), `Trop/UI/Player/FullPlayerView.swift` (`PlayerLikeButton`).
+- [ ] 2026-12-15: Save on New albums & singles is a gold bookmark sticker (`BOOKMARK` art in desktop `stickers.rs`), off as a white shape at 60 %. Swift files: `Shared/Stickers.swift` (`StickerArt.bookmark`), `Trop/UI/Explore/NewReleasesSection.swift`.
+
+### Accent colours
+
+- [ ] 2026-12-15: The accent picker shows one colour per family (Teal, Blue, Purple, Pink, Red, Orange, Yellow, Green, Neutral). The family of the chosen accent opens under them with all its shades and their names. Families: desktop `theme::ACCENT_FAMILIES`. Swift file: `Trop/UI/Settings/AppearanceSettingsView.swift`.
+
+### Share card
+
+- [ ] 2026-12-15: Stickers are the stickers of the badges the account has earned, not emoji; with none earned, the tray says to earn badges in Profile. The colour palettes are 5 mixes of the accent's shades (deep, dark, accent, light, pale), not the cover's colours. Swift files: `Trop/UI/Player/Lyrics/ShareCard.swift`, `Trop/UI/Player/Lyrics/ShareCardStudio.swift`, `Trop/UI/Player/Lyrics/ShareCardLayers.swift`.
+- [ ] 2026-12-15: The studio's options sit in tabs (Look, Frame, Text, Colours, Stickers, Extras) in a bottom sheet under the card; Look and Frame show small cards instead of words. Colours picks the card's own colour (family, then shade, then one of the 5 mixes), starting on the accent and not saved. The bar is Copy ▾ (Image, Link), Save ▾ (Image, Video) and Done; ✕ in the header cancels. Swift file: `Trop/UI/Player/Lyrics/ShareCardStudio.swift`.
+- [ ] 2026-12-15: Paws is a pattern of paw stickers (white edge, shadow) in a light shade of the card colour, tilted left and right by row. The footer's 🐾 is the paw sticker. The cassette is a tape: corner screws, the cover as its label with the title on a paper strip and side "A", a window with tape on two turning reels, and the notch at the bottom. Swift files: `Shared/Stickers.swift` (`StickerArt.paw`), `Trop/UI/Player/Lyrics/ShareCardLayers.swift`.
+
+### Tab bar
+
+- [ ] 2026-12-15: Tapping a tab plays its icon's motion: Home squashes and its chimney puffs, Library's two lines drop onto the album, Explore's flame tips curl (a custom `Shape`, as SF Symbol effects can't bend it), Search swings. The motions and their SF Symbol effects are in the message sent to the iOS rebuild. Swift file: `Trop/UI/App/ContentView.swift`.
+
 ### Recap
 
 - [ ] 2026-11-19 (`35ca981`): Clamp each play's `ms` to 0…24 h in `fetchPlays`. A corrupt row makes the `Int64` sum overflow and crash. Swift file: `Trop/Profile/RecapService.swift`.
@@ -69,6 +88,33 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - [ ] 2026-12-13: Songs saved without details get their title, artist, artwork and length again, and subscribing to a podcast saves it on YouTube Music too. Update the SwiftyTube package from 0.0.9 (`81d42f7`) to 0.1.5 or later: its `MutationService` reads song details from `/player` (`YouTubeMusicWatchParser`) and rates the show's `PL…` playlist for podcast subscribe. Files: `Package.resolved`, `Trop.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
 
 ## Log
+
+### 2026-12-15 · Stickers
+- Like buttons on song cards and in the player are the heart sticker: a grey heart when off; liking springs the coloured heart in with a small twist. Save on New albums & singles is a gold bookmark sticker. The song menu keeps its heart icon.
+- Desktop: `crates/app/src/design/vote.rs`, `crates/app/src/design/stickers.rs` (`BOOKMARK`, `handle`, `silhouette`), `crates/app/src/design/ui.rs` (`heart`), `crates/app/src/player/mod.rs` (`like_button`), `crates/app/src/explore/releases.rs` (`save_button`).
+- iOS: `port`.
+
+### 2026-12-15 · Accent colours
+- 16 more accent colours from WoofMusic iOS (Sky, Turquoise, Cobalt, Navy, Lavender, Violet, Magenta, Sakura, Rose, Crimson, Coral, Peach, Gold, Emerald, Mint, Slate). The picker shows one colour per family first; picking one opens its family's shades. Text on a dark accent is white.
+- Desktop: `crates/app/src/design/theme.rs` (`ACCENTS`, `ACCENT_FAMILIES`, `on_accent`), `crates/app/src/settings/appearance.rs` (`accents`), `crates/trop/src/settings/settings_store.rs` (`ACCENT_NAMES`).
+- iOS: `port` for the picker; the colours are already there.
+
+### 2026-12-15 · Glass
+- Settings → Appearance → Glass sets how frosted the app's glass is, from Clear to Tinted. The middle is the look the app had before.
+- Desktop: `crates/app/src/design/glass.rs` (`set_frost`), `crates/app/src/settings/appearance.rs` (`glass_frost`), `crates/trop/src/settings/settings_store.rs` (`desktop.glassFrost`, not synced).
+- iOS: `desktop only`: iOS uses the system's Liquid Glass setting (Settings → Display & Brightness → Liquid Glass).
+
+### 2026-12-15 · Share card
+- Stickers are the badges the account has earned instead of emoji. Colours are shades of the card colour instead of the cover's colours.
+- The studio's options are in tabs: Look and Frame show small cards, Colours picks the card's own colour (it starts on the accent), Stickers, Extras. Copy ▾ and Save ▾ open their choices above the bar; ✕ cancels.
+- Paws is a pattern of paw stickers, the footer's paw is a sticker, and the cassette looks like a tape, with its label, screws, window and turning reels.
+- Desktop: `crates/app/src/player/share_card.rs`, `crates/app/src/app/features.rs` (`OpenStudio`), `crates/app/src/design/stickers.rs` (`PAW`, `tinted`), `crates/app/src/design/ui.rs` (`accent_picker`, shared with Settings).
+- iOS: `port`.
+
+### 2026-12-15 · Tab icons
+- Choosing a tab plays its icon's motion: Home squashes and its chimney puffs, Library's two lines drop onto the album, Explore's flame tips curl like fire.
+- Desktop: `crates/app/src/app/tab_glyphs.rs`.
+- iOS: `port`.
 
 ### 2026-12-13 · Sideways rows
 - Shelves, the home cover fan, library rows and the home chips scroll sideways when dragged with the mouse. A press that moves more than 6 px drags instead of opening the tile. The wheel still scrolls the page; Shift + wheel scrolls a row.

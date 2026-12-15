@@ -1035,7 +1035,7 @@ pub fn round_button<'a>(
 /// The 56 px accent Play button.
 fn play_button<'a>(message: Option<Message>) -> Element<'a, Message> {
     let glyph = ui::icon(crate::icons::PLAY, 24.0).style(|_, _| iced::widget::svg::Style {
-        color: Some(theme::ON_ACCENT),
+        color: Some(theme::on_accent()),
     });
     button(container(glyph).center(56))
         .padding(0)
@@ -1322,7 +1322,7 @@ pub fn pick_row<'a>(
     let mark: Element<'a, Message> = if on {
         container(
             ui::icon(icons::CHECK, 14.0).style(|_, _| iced::widget::svg::Style {
-                color: Some(theme::ON_ACCENT),
+                color: Some(theme::on_accent()),
             }),
         )
         .center(22)

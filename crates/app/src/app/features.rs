@@ -26,7 +26,26 @@ impl App {
             }
             Message::OpenStudio(content, from_lyrics) => {
                 self.studio = Some(share_card::Studio::new(content, from_lyrics));
-                Task::none()
+                // Only the badges the account has earned give their stickers.
+                let db = self.services.db.clone();
+                let time_bent = self.settings.prefs.time_bender;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            trop::recap::recap_service::lifetime_badges(
+                                &db,
+                                time_bent,
+                                &jiff::tz::TimeZone::system(),
+                            )
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    |badges| {
+                        let earned = badges.iter().filter(|b| b.is_unlocked).map(|b| b.kind);
+                        Message::Studio(share_card::Msg::Earned(earned.collect()))
+                    },
+                )
             }
             Message::Studio(message) => match (message, &mut self.studio) {
                 // Back shows the lyric picker again; Done closes it too.

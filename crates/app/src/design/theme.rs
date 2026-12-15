@@ -153,7 +153,7 @@ pub const CLOSE: Color = rgb(0xE5, 0x48, 0x4D);
 pub const CLOSE_PRESSED: Color = rgb(0xC4, 0x36, 0x3B);
 /// Swift `AccentPreset.all`, with WoofMusic teal as the default in place of
 /// Swift's Default Blue (which stays as Blue). The names are `ACCENT_NAMES`.
-pub const ACCENTS: [(&str, Color); 13] = [
+pub const ACCENTS: [(&str, Color); 29] = [
     ("Default", rgb(0x45, 0xBF, 0xB3)),
     ("Blue", Color::from_rgb(0.0, 0.48, 1.0)),
     ("Red", Color::from_rgb(0.91, 0.22, 0.22)),
@@ -167,7 +167,45 @@ pub const ACCENTS: [(&str, Color); 13] = [
     ("Indigo", Color::from_rgb(0.33, 0.40, 0.95)),
     ("Lime", Color::from_rgb(0.55, 0.75, 0.20)),
     ("Brown", Color::from_rgb(0.62, 0.43, 0.30)),
+    ("Sky", Color::from_rgb(0.08, 0.62, 0.94)),
+    ("Turquoise", Color::from_rgb(0.03, 0.57, 0.70)),
+    ("Cobalt", Color::from_rgb(0.12, 0.34, 0.88)),
+    ("Navy", Color::from_rgb(0.14, 0.25, 0.62)),
+    ("Lavender", Color::from_rgb(0.55, 0.47, 0.94)),
+    ("Violet", Color::from_rgb(0.48, 0.22, 0.92)),
+    ("Magenta", Color::from_rgb(0.78, 0.18, 0.85)),
+    ("Sakura", Color::from_rgb(0.93, 0.29, 0.60)),
+    ("Rose", Color::from_rgb(0.98, 0.18, 0.28)),
+    ("Crimson", Color::from_rgb(0.73, 0.11, 0.11)),
+    ("Coral", Color::from_rgb(0.96, 0.36, 0.30)),
+    ("Peach", Color::from_rgb(0.98, 0.56, 0.22)),
+    ("Gold", Color::from_rgb(0.85, 0.61, 0.04)),
+    ("Emerald", Color::from_rgb(0.03, 0.63, 0.43)),
+    ("Mint", Color::from_rgb(0.11, 0.73, 0.66)),
+    ("Slate", Color::from_rgb(0.38, 0.45, 0.55)),
 ];
+
+/// The accents by family, for the picker: the first of each is the one it
+/// shows before the family opens.
+pub const ACCENT_FAMILIES: [&[&str]; 9] = [
+    &["Default", "Mint", "Teal"],
+    &["Blue", "Sky", "Cyan", "Turquoise", "Cobalt", "Navy"],
+    &["Purple", "Indigo", "Lavender", "Violet", "Magenta"],
+    &["Pink", "Sakura", "Rose"],
+    &["Red", "Crimson", "Coral"],
+    &["Orange", "Peach"],
+    &["Amber", "Gold"],
+    &["Green", "Lime", "Emerald"],
+    &["Slate", "Brown"],
+];
+
+/// The colour of the accent named `name`; an unknown name is the default.
+pub fn accent_named(name: &str) -> Color {
+    ACCENTS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(ACCENTS[0].1, |(_, color)| *color)
+}
 
 /// Index into `ACCENTS` of the chosen accent.
 static ACCENT_INDEX: AtomicUsize = AtomicUsize::new(0);
@@ -177,8 +215,26 @@ pub fn accent() -> Color {
     ACCENTS[ACCENT_INDEX.load(Ordering::Relaxed)].1
 }
 
-/// Text and icons on the accent.
-pub const ON_ACCENT: Color = Color::BLACK;
+/// Text and icons on the accent: black, or white on the dark ones.
+pub fn on_accent() -> Color {
+    on(accent())
+}
+
+/// Black or white, whichever reads better on `color`.
+pub fn on(color: Color) -> Color {
+    let contrast = |a: Color| {
+        let (a, b) = (
+            a.relative_luminance() + 0.05,
+            color.relative_luminance() + 0.05,
+        );
+        a.max(b) / a.min(b)
+    };
+    if contrast(Color::BLACK) >= contrast(Color::WHITE) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
 
 /// `color` for text and icons, dark enough to read on the light pages.
 pub fn readable(color: Color) -> Color {
@@ -513,6 +569,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_accent_is_in_one_family() {
+        let mut named: Vec<&str> = ACCENT_FAMILIES.concat();
+        named.sort_unstable();
+        let mut all = ACCENTS.map(|(name, _)| name);
+        all.sort_unstable();
+        assert_eq!(named, all);
+    }
+
+    #[test]
     fn sync_knows_every_accent() {
         let names = ACCENTS.map(|(name, _)| name);
         assert_eq!(names, trop::settings::settings_store::ACCENT_NAMES);
@@ -542,7 +607,7 @@ mod tests {
         };
         let page = rgb(0xF2, 0xF2, 0xF7);
         for (name, accent) in ACCENTS {
-            assert!(contrast(ON_ACCENT, accent) >= 4.5, "text on {name}");
+            assert!(contrast(on(accent), accent) >= 4.5, "text on {name}");
             let text = crate::tiles::readable_on(accent, page);
             assert!(contrast(text, page) >= 4.5, "{name} on the page");
         }

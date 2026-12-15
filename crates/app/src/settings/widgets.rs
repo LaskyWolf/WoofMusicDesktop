@@ -157,8 +157,6 @@ pub(crate) fn pill<'a>(
         .into()
 }
 
-pub(super) const CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
-
 /// A setting with only a name and its control.
 pub(super) fn plain<'a>(
     title: impl text::IntoFragment<'a>,

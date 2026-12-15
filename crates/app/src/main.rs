@@ -25,7 +25,7 @@ pub(crate) use account::login;
 pub(crate) use app::{dock, links, services, shell, title_bar, welcome};
 pub(crate) use design::{
     backdrop, corners, fade, frame, glass, glide, kinetic, liquid, picture, popover, pup,
-    song_menu, stickers, theme, tiles, ui, wash, woof_look,
+    song_menu, stickers, theme, tiles, ui, vote, wash, woof_look,
 };
 pub(crate) use detail::{collections, pages};
 pub(crate) use explore::releases;

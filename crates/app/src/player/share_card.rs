@@ -29,11 +29,11 @@ use iced::{
 use serde::{Deserialize, Serialize};
 use trop::downloads::download_covers::LocalSong;
 use trop::player::now_playing::PlayerDefaults;
+use trop::recap::badge_tally::BadgeKind;
 use trop::settings::settings_store::write_whole;
-use trop::utilities::ui_image_color_extraction::Rgb;
 
 use crate::picture::{self, Painter};
-use crate::{Message, theme, ui};
+use crate::{Message, stickers, theme, ui};
 
 pub const WIDTH: f32 = 360.0;
 pub const HEIGHT: f32 = 640.0;
@@ -41,7 +41,6 @@ pub const HEIGHT: f32 = 640.0;
 const LOOP_SECONDS: u32 = 4;
 const PAPER: Color = Color::from_rgb(1.0, 0.98, 0.94);
 const INK: Color = Color::from_rgb(0.11, 0.08, 0.13);
-const STICKERS: [&str; 10] = ["🐾", "✨", "🎧", "🌙", "💖", "🔥", "🐶", "🐺", "⭐", "🎤"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +105,10 @@ pub struct Style {
     pub palette: usize,
     pub shows_timestamp: bool,
     pub shows_code: bool,
+    /// The colour the palettes are mixed from. Not kept: each card starts on
+    /// the app's accent.
+    #[serde(skip)]
+    pub color: Color,
 }
 
 impl Default for Style {
@@ -117,6 +120,7 @@ impl Default for Style {
             palette: 0,
             shows_timestamp: true,
             shows_code: false,
+            color: theme::accent(),
         }
     }
 }
@@ -155,7 +159,6 @@ pub struct Content {
     pub title: String,
     pub artist: String,
     pub cover: Option<image::Handle>,
-    pub colors: [Rgb; 2],
     /// Where the first picked line starts, in seconds; `None` for a song card.
     pub start_time: Option<f64>,
     pub video_id: Option<String>,
@@ -174,14 +177,24 @@ impl Content {
         }
         Some(address)
     }
+}
 
-    /// Three colours from the cover, rotated so each palette leads with a different one.
-    fn palette(&self, index: usize) -> [Color; 3] {
-        let rgb = |[r, g, b]: Rgb| Color::from_rgb(r as f32, g as f32, b as f32);
-        let (a, b) = (rgb(self.colors[0]), rgb(self.colors[1]));
-        let three = [a, b, mix(b, Color::WHITE, 0.35)];
-        let shift = index % 3;
-        [three[shift], three[(shift + 1) % 3], three[(shift + 2) % 3]]
+/// How many palettes the card offers.
+const PALETTES: usize = 5;
+
+/// Three of `accent`'s shades: deep, dark, the accent, light and pale.
+/// Each palette is a different mix of them.
+fn palette(accent: Color, index: usize) -> [Color; 3] {
+    let deep = mix(accent, Color::BLACK, 0.7);
+    let dark = mix(accent, Color::BLACK, 0.4);
+    let light = mix(accent, Color::WHITE, 0.35);
+    let pale = mix(accent, Color::WHITE, 0.75);
+    match index % PALETTES {
+        0 => [deep, accent, light],
+        1 => [dark, light, pale],
+        2 => [deep, dark, accent],
+        3 => [accent, light, pale],
+        _ => [deep, accent, pale],
     }
 }
 
@@ -197,10 +210,10 @@ fn alpha(color: Color, a: f32) -> Color {
     Color { a, ..color }
 }
 
-/// An emoji on the card, placed by the user.
+/// A badge's sticker on the card, placed by the user.
 #[derive(Clone, Debug)]
 struct Sticker {
-    emoji: &'static str,
+    badge: BadgeKind,
     /// Centre, as a fraction of the card's width and height.
     x: f32,
     y: f32,
@@ -212,10 +225,33 @@ struct Drag {
     moved: bool,
 }
 
+/// The tray's tabs; Text shows only on a lyric card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Look,
+    Frame,
+    Text,
+    Colours,
+    Stickers,
+    Extras,
+}
+
+/// The action bar's two menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Copy,
+    Save,
+}
+
 pub struct Studio {
     content: Content,
     style: Style,
+    tab: Tab,
+    menu: Option<Menu>,
     stickers: Vec<Sticker>,
+    /// The badges the account has earned, whose stickers it can use;
+    /// `None` while they're counted.
+    earned: Option<Vec<BadgeKind>>,
     drag: Option<Drag>,
     started: Instant,
     phase: f32,
@@ -245,9 +281,16 @@ pub enum Msg {
     Frame(FrameKind),
     Text(TextKind),
     Palette(usize),
+    /// The card's colour, by accent name.
+    Color(&'static str),
+    Tab(Tab),
+    /// Opens or closes a menu of the action bar.
+    Menu(Option<Menu>),
     Timestamp(bool),
     Code(bool),
-    AddSticker(&'static str),
+    AddSticker(BadgeKind),
+    /// The badges the account has earned.
+    Earned(Vec<BadgeKind>),
     ClearStickers,
     /// The button went down on this sticker.
     Grab(usize),
@@ -280,7 +323,10 @@ impl Studio {
         let mut studio = Self {
             content,
             style: Style::load(),
+            tab: Tab::Look,
+            menu: None,
             stickers: Vec::new(),
+            earned: None,
             drag: None,
             started: Instant::now(),
             phase: 0.3,
@@ -311,6 +357,7 @@ impl Studio {
             | Msg::Frame(..)
             | Msg::Text(..)
             | Msg::Palette(..)
+            | Msg::Color(..)
             | Msg::Timestamp(..)
             | Msg::Code(..)
             | Msg::Shuffle
@@ -322,6 +369,19 @@ impl Studio {
             | Msg::Resize(..)
             | Msg::Tick
             | Msg::CopyLink) => self.update_grab(message),
+            Msg::Earned(earned) => {
+                self.earned = Some(earned);
+                Task::none()
+            }
+            Msg::Tab(tab) => {
+                self.tab = tab;
+                self.menu = None;
+                Task::none()
+            }
+            Msg::Menu(menu) => {
+                self.menu = menu;
+                Task::none()
+            }
             message @ (Msg::Make(..) | Msg::Made(..) | Msg::Back | Msg::Done) => {
                 self.update_make(message)
             }
@@ -346,6 +406,10 @@ impl Studio {
                 self.style.palette = index;
                 true
             }
+            Msg::Color(name) => {
+                self.style.color = theme::accent_named(name);
+                true
+            }
             Msg::Timestamp(on) => {
                 self.style.shows_timestamp = on;
                 self.refresh_code();
@@ -363,12 +427,12 @@ impl Studio {
                 self.style.background = BACKDROPS[pick(5, 1)].0;
                 self.style.frame = FRAMES[pick(5, 2)].0;
                 self.style.text = TEXTS[pick(4, 3)].0;
-                self.style.palette = pick(3, 4);
+                self.style.palette = pick(PALETTES, 4);
                 true
             }
-            Msg::AddSticker(emoji) => {
+            Msg::AddSticker(badge) => {
                 self.stickers.push(Sticker {
-                    emoji,
+                    badge,
                     x: 0.25 + 0.5 * random(),
                     y: 0.3 + 0.4 * noise(random().to_bits() as usize, 9),
                     scale: 1.0,
@@ -432,6 +496,7 @@ impl Studio {
             }
             Msg::CopyLink => {
                 self.copied = true;
+                self.menu = None;
                 return match self.content.link(self.style.shows_timestamp) {
                     Some(link) => iced::clipboard::write(link),
                     None => Task::none(),
@@ -453,6 +518,7 @@ impl Studio {
                     return Task::none();
                 }
                 self.making = Some(output);
+                self.menu = None;
                 self.made = None;
                 self.drawn.store(0, Ordering::Relaxed);
                 let (content, style) = (self.content.clone(), self.style);
@@ -563,84 +629,177 @@ impl Studio {
         )
     }
 
+    /// The header, the tabs, the open tab's options and the action bar.
     fn tray(&self, height: f32) -> Element<'_, Message> {
-        let tray = self
-            .tray_options()
-            .push(group("Colours"))
-            .push(self.swatches())
-            .push(group("Stickers"))
-            .push(self.sticker_row())
-            .push(
+        let close = button(container(text("✕").size(15)).center(34))
+            .padding(0)
+            .on_press(Message::Studio(Msg::Back))
+            .style(round_button);
+        let header = row![
+            crate::downloads::downloads::hint(
+                close,
+                if self.from_lyrics { "Back" } else { "Cancel" }.to_owned()
+            ),
+            column![
+                text("Share card")
+                    .size(20)
+                    .font(theme::weight(Weight::Bold)),
+                text(ui::fit(&self.content.title, TRAY - 150.0, 12.0))
+                    .size(12)
+                    .color(theme::secondary()),
+            ]
+            .width(Length::Fill),
+            chip("Shuffle".into(), false, Message::Studio(Msg::Shuffle)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let options: Element<'_, Message> = match self.tab {
+            Tab::Look => self.look_tiles(),
+            Tab::Frame => self.frame_tiles(),
+            Tab::Text => chips(
+                TEXTS
+                    .iter()
+                    .map(|&(kind, label)| (label.into(), self.style.text == kind, Msg::Text(kind)))
+                    .collect(),
+            ),
+            Tab::Colours => self.colours(),
+            Tab::Stickers => column![
+                self.sticker_row(),
                 text("Drag to move, scroll to resize, click to remove.")
                     .size(11)
                     .color(theme::secondary()),
-            )
-            .push(Space::new().height(4))
-            .push(self.toggles());
+            ]
+            .spacing(8)
+            .into(),
+            Tab::Extras => self.toggles(),
+        };
         column![
-            scrollable(tray)
+            header,
+            self.tabs(),
+            scrollable(container(options).padding(iced::Padding::ZERO.top(4)))
                 .direction(theme::no_scrollbar())
                 .height(Length::Fill),
             self.actions(),
         ]
-        .spacing(8)
+        .spacing(14)
         .width(Length::Fixed(TRAY))
         .height(Length::Fixed(height))
         .into()
     }
 
-    /// The tray's title, the song, and the background, frame and text choices.
-    fn tray_options(&self) -> iced::widget::Column<'_, Message> {
+    /// The tabs this card has: Text only with lyric lines, Extras only when it
+    /// can show the time or a QR code.
+    fn tabs(&self) -> Element<'_, Message> {
+        let extras = self.content.start_time.is_some() || self.content.link(false).is_some();
+        let tabs = [
+            (Tab::Look, "Look", true),
+            (Tab::Frame, "Frame", true),
+            (Tab::Text, "Text", !self.content.lines.is_empty()),
+            (Tab::Colours, "Colours", true),
+            (Tab::Stickers, "Stickers", true),
+            (Tab::Extras, "Extras", extras),
+        ];
+        let tabs = tabs.into_iter().filter(|tab| tab.2).map(|(tab, label, _)| {
+            let on = self.tab == tab;
+            button(
+                container(text(label).size(12).font(theme::weight(Weight::Semibold)))
+                    .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([6, 2])
+            .on_press(Message::Studio(Msg::Tab(tab)))
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(match (on, status) {
+                    (true, _) => theme::pressed(),
+                    (false, button::Status::Hovered) => theme::hover(),
+                    (false, _) => Color::TRANSPARENT,
+                })),
+                border: Border::default().rounded(theme::PILL),
+                text_color: if on {
+                    theme::text()
+                } else {
+                    theme::secondary()
+                },
+                ..button::Style::default()
+            })
+            .into()
+        });
+        container(iced::widget::Row::with_children(tabs).spacing(2))
+            .padding(3)
+            .style(|_| container::Style {
+                background: Some(Background::Color(theme::hover())),
+                border: Border::default().rounded(theme::PILL),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    /// A small picture of each look in the card's colours.
+    fn look_tiles(&self) -> Element<'_, Message> {
         let style = self.style;
-        let mut tray = column![
-            row![
-                text("Style")
-                    .size(22)
-                    .font(theme::weight(Weight::Bold))
-                    .width(Length::Fill),
-                chip("Shuffle".into(), false, Message::Studio(Msg::Shuffle)),
-            ]
-            .align_y(Alignment::Center),
-            text(ui::fit(&self.content.title, TRAY, 13.0))
-                .size(13)
-                .color(theme::secondary()),
-            group("Background"),
-            chips(
-                BACKDROPS
-                    .iter()
-                    .map(|&(kind, label)| (
-                        label.into(),
-                        style.background == kind,
-                        Msg::Background(kind)
-                    ))
-                    .collect()
-            ),
-            group("Frame"),
-            chips(
-                FRAMES
-                    .iter()
-                    .map(|&(kind, label)| (label.into(), style.frame == kind, Msg::Frame(kind)))
-                    .collect()
-            ),
+        tiles(BACKDROPS.iter().map(|&(kind, label)| {
+            let look = Style {
+                background: kind,
+                ..style
+            };
+            (label, style.background == kind, Msg::Background(kind), look)
+        }))
+    }
+
+    /// A small picture of each frame on the card's look.
+    fn frame_tiles(&self) -> Element<'_, Message> {
+        let style = self.style;
+        tiles(FRAMES.iter().map(|&(kind, label)| {
+            let look = Style {
+                frame: kind,
+                ..style
+            };
+            (label, style.frame == kind, Msg::Frame(kind), look)
+        }))
+    }
+
+    /// The card's colour, then the five mixes of it.
+    fn colours(&self) -> Element<'_, Message> {
+        let mut hint = row![
+            text("Starts on your accent colour.")
+                .size(12)
+                .color(theme::secondary())
         ]
         .spacing(8)
-        .width(Length::Fixed(TRAY - 24.0));
-        if !self.content.lines.is_empty() {
-            tray = tray.push(group("Text")).push(chips(
-                TEXTS
-                    .iter()
-                    .map(|&(kind, label)| (label.into(), style.text == kind, Msg::Text(kind)))
-                    .collect(),
-            ));
+        .align_y(Alignment::Center);
+        if self.style.color != theme::accent() {
+            let accent = theme::ACCENTS
+                .iter()
+                .find(|(_, color)| *color == theme::accent())
+                .map_or("Default", |(name, _)| *name);
+            hint = hint.push(
+                button(
+                    text("Use my accent")
+                        .size(12)
+                        .font(theme::weight(Weight::Semibold))
+                        .color(theme::accent_text()),
+                )
+                .padding(0)
+                .style(|_, _| button::Style::default())
+                .on_press(Message::Studio(Msg::Color(accent))),
+            );
         }
-        tray
+        column![
+            group("Colour"),
+            ui::accent_picker(self.style.color, |name| Message::Studio(Msg::Color(name))),
+            group("Mix"),
+            self.swatches(),
+            hint,
+        ]
+        .spacing(10)
+        .into()
     }
 
     /// One round swatch per colour palette.
     fn swatches(&self) -> Element<'_, Message> {
         let style = self.style;
-        row((0..3).map(|index| {
-            let [a, b, _] = self.content.palette(index);
+        row((0..PALETTES).map(|index| {
+            let [a, b, _] = palette(style.color, index);
             let selected = style.palette == index;
             button(Space::new().width(30).height(30))
                 .padding(0)
@@ -665,16 +824,29 @@ impl Studio {
         .into()
     }
 
-    /// The sticker buttons, with Clear first once a sticker is on the card.
+    /// The stickers of the badges the account has earned, with Clear first
+    /// once a sticker is on the card.
     fn sticker_row(&self) -> Element<'_, Message> {
-        let mut stickers = STICKERS
+        let Some(earned) = &self.earned else {
+            return Space::new().height(34).into();
+        };
+        if earned.is_empty() {
+            return text("Earn badges in Profile to unlock stickers.")
+                .size(12)
+                .color(theme::secondary())
+                .into();
+        }
+        let mut stickers = earned
             .iter()
-            .map(|&emoji| {
-                button(container(text(emoji).size(18)).center(34))
-                    .padding(0)
-                    .on_press(Message::Studio(Msg::AddSticker(emoji)))
-                    .style(round_button)
-                    .into()
+            .map(|&badge| {
+                let art = crate::recap::badge_art::art(badge);
+                crate::downloads::downloads::hint(
+                    button(container(stickers::sticker(art, 26.0, 0.0)).center(40))
+                        .padding(0)
+                        .on_press(Message::Studio(Msg::AddSticker(badge)))
+                        .style(round_button),
+                    badge.name().to_owned(),
+                )
             })
             .collect::<Vec<Element<'_, Message>>>();
         if !self.stickers.is_empty() {
@@ -682,7 +854,7 @@ impl Studio {
                 0,
                 button(
                     container(text("Clear").size(12).color(theme::readable(theme::CLOSE)))
-                        .center_y(34),
+                        .center_y(40),
                 )
                 .padding([0, 10])
                 .on_press(Message::Studio(Msg::ClearStickers))
@@ -690,11 +862,22 @@ impl Studio {
                 .into(),
             );
         }
-        iced::widget::Row::with_children(stickers)
-            .spacing(4)
-            .wrap()
-            .vertical_spacing(4)
-            .into()
+        let count = text(format!(
+            "{} of {} badges earned. Earn more in Profile.",
+            earned.len(),
+            BadgeKind::ALL.len()
+        ))
+        .size(12)
+        .color(theme::secondary());
+        column![
+            iced::widget::Row::with_children(stickers)
+                .spacing(4)
+                .wrap()
+                .vertical_spacing(4),
+            count,
+        ]
+        .spacing(8)
+        .into()
     }
 
     /// The Time and QR Code switches, each shown only when the card can have it.
@@ -718,7 +901,7 @@ impl Studio {
         toggles.into()
     }
 
-    /// The status line and the save, copy, back and done buttons.
+    /// The status line, the open menu's choices and the bar: Copy, Save, Done.
     fn actions(&self) -> Element<'_, Message> {
         let make = |output| {
             let idle = self.making.is_none();
@@ -731,49 +914,68 @@ impl Studio {
                 idle
             }
         };
-        let save = row![
-            ui::accent_button(
-                label(Output::Image, "Save Image", "Saving…"),
-                None,
-                make(Output::Image),
-            ),
+        let toggle = |menu: Menu, [closed, open_label]: [&'static str; 2]| {
+            let open = self.menu == Some(menu);
             ui::pill_button(
-                label(Output::Video, "Save Video", "Saving…"),
-                make(Output::Video),
-            ),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let mut copy = row![ui::pill_button(
-            label(Output::Copy, "Copy Image", "Copying…"),
-            make(Output::Copy),
-        )]
-        .spacing(8);
-        if self.content.link(false).is_some() {
-            copy = copy.push(ui::pill_button(
-                if self.copied {
-                    "Link Copied"
-                } else {
-                    "Copy Link"
-                },
-                Message::Studio(Msg::CopyLink),
-            ));
-        }
-        column![
-            self.status(),
-            save,
-            copy,
-            row![
-                ui::pill_button(
-                    if self.from_lyrics { "Back" } else { "Cancel" },
-                    Message::Studio(Msg::Back)
-                ),
-                ui::pill_button("Done", Message::Studio(Msg::Done)),
-            ]
-            .spacing(8),
-        ]
-        .spacing(8)
-        .into()
+                if open { open_label } else { closed },
+                Message::Studio(Msg::Menu((!open).then_some(menu))),
+            )
+        };
+        let choices: Option<Element<'_, Message>> = self.menu.map(|menu| {
+            let mut choices = row![].spacing(8);
+            match menu {
+                Menu::Copy => {
+                    choices = choices.push(ui::pill_button(
+                        label(Output::Copy, "Copy Image", "Copying…"),
+                        make(Output::Copy),
+                    ));
+                    if self.content.link(false).is_some() {
+                        choices = choices
+                            .push(ui::pill_button("Copy Link", Message::Studio(Msg::CopyLink)));
+                    }
+                }
+                Menu::Save => {
+                    choices = choices
+                        .push(ui::pill_button(
+                            label(Output::Image, "Save Image", "Saving…"),
+                            make(Output::Image),
+                        ))
+                        .push(ui::pill_button(
+                            label(Output::Video, "Save Video", "Saving…"),
+                            make(Output::Video),
+                        ));
+                }
+            }
+            container(choices)
+                .padding(8)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(theme::hover())),
+                    border: Border::default().rounded(18),
+                    ..container::Style::default()
+                })
+                .into()
+        });
+        let copied = self.copied.then(|| {
+            text("The link is copied.")
+                .size(12)
+                .color(theme::secondary())
+        });
+        column![]
+            .push(self.status())
+            .push(copied)
+            .push(choices)
+            .push(
+                row![
+                    toggle(Menu::Copy, ["Copy ▾", "Copy ▴"]),
+                    toggle(Menu::Save, ["Save ▾", "Save ▴"]),
+                    Space::new().width(Length::Fill),
+                    ui::accent_button("Done", None, Some(Message::Studio(Msg::Done))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .spacing(8)
+            .into()
     }
 
     /// How far along the video is, or how the last thing made went.
@@ -821,7 +1023,119 @@ impl Studio {
     }
 }
 
-const TRAY: f32 = 300.0;
+const TRAY: f32 = 360.0;
+/// A small card in the Look and Frame tabs.
+const TILE: Size = Size::new(58.0, 103.0);
+
+/// A wrapping row of small cards with their names.
+fn tiles<'a>(
+    options: impl Iterator<Item = (&'static str, bool, Msg, Style)>,
+) -> Element<'a, Message> {
+    let tiles = options.map(|(label, on, msg, look)| {
+        let picture = paint(TILE.width, TILE.height, move |frame, size| {
+            sketch(frame, size, look);
+        });
+        let picture = container(picture)
+            .padding(2)
+            .style(move |_| container::Style {
+                border: Border::default().rounded(11).width(2).color(if on {
+                    theme::accent()
+                } else {
+                    Color::TRANSPARENT
+                }),
+                ..container::Style::default()
+            });
+        button(
+            column![
+                picture,
+                text(label)
+                    .size(11)
+                    .font(theme::weight(Weight::Semibold))
+                    .color(if on {
+                        theme::text()
+                    } else {
+                        theme::secondary()
+                    }),
+            ]
+            .spacing(5)
+            .align_x(Alignment::Center),
+        )
+        .padding(0)
+        .on_press(Message::Studio(msg))
+        .style(|_, _| button::Style::default())
+        .into()
+    });
+    iced::widget::Row::with_children(tiles)
+        .spacing(10)
+        .wrap()
+        .vertical_spacing(12)
+        .into()
+}
+
+/// A card drawn small: its look still, and its frame as a simple shape.
+fn sketch(frame: &mut Frame, size: Size, look: Style) {
+    let colors = palette(look.color, look.palette);
+    let k = size.width / WIDTH;
+    let card = Path::rounded_rectangle(Point::ORIGIN, size, 8.0.into());
+    frame.fill(&card, colors[0]);
+    frame.with_save(|frame| {
+        frame.scale(k);
+        let full = Size::new(WIDTH, HEIGHT);
+        if look.background == Backdrop::Glow {
+            for light in Light::glows(colors, 0.3) {
+                frame.fill(
+                    &Path::circle(light.center, light.radius * 0.6),
+                    alpha(light.color, 0.55),
+                );
+            }
+        }
+        backdrop(frame, full, look.background, colors, 0.3);
+        let paper = Color::from_rgb(1.0, 0.97, 0.9);
+        let dark = Color::from_rgb(0.13, 0.13, 0.15);
+        match look.frame {
+            FrameKind::Polaroid => {
+                frame.fill_rectangle(
+                    Point::new(77.0, 52.0),
+                    Size::new(206.0, 262.0),
+                    Color::WHITE,
+                );
+                frame.fill_rectangle(Point::new(88.0, 63.0), Size::new(184.0, 184.0), colors[1]);
+            }
+            FrameKind::Ticket => {
+                frame.with_save(|frame| {
+                    frame.translate(Vector::new(28.0, 200.0));
+                    frame.fill(&ticket_shape(Size::new(304.0, 142.0)), paper);
+                });
+                frame.fill_rectangle(Point::new(50.0, 216.0), Size::new(110.0, 110.0), colors[1]);
+            }
+            FrameKind::Cassette => {
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(24.0, 150.0),
+                        Size::new(312.0, 198.0),
+                        14.0.into(),
+                    ),
+                    dark,
+                );
+                frame.fill_rectangle(Point::new(46.0, 166.0), Size::new(268.0, 128.0), colors[1]);
+                frame.fill_rectangle(Point::new(46.0, 166.0), Size::new(268.0, 34.0), paper);
+                for x in [124.0, 236.0] {
+                    frame.fill(&Path::circle(Point::new(x, 246.0), 20.0), Color::WHITE);
+                }
+            }
+            FrameKind::Vinyl => {
+                frame.fill(&Path::circle(Point::new(230.0, 152.0), 100.0), dark);
+                frame.fill_rectangle(Point::new(60.0, 52.0), Size::new(200.0, 200.0), colors[1]);
+            }
+            FrameKind::Cd => {
+                let middle = Point::new(180.0, 177.0);
+                frame.fill(&Path::circle(middle, 125.0), colors[1]);
+                frame.fill(&Path::circle(middle, 19.0), alpha(Color::WHITE, 0.6));
+                frame.fill(&Path::circle(middle, 7.0), dark);
+            }
+        }
+    });
+}
 
 /// A wrapping row of choice chips.
 fn chips<'a>(options: Vec<(String, bool, Msg)>) -> Element<'a, Message> {
@@ -859,7 +1173,7 @@ fn chip<'a>(label: String, selected: bool, message: Message) -> Element<'a, Mess
             })),
             border: Border::default().rounded(crate::theme::PILL),
             text_color: if selected {
-                theme::ON_ACCENT
+                theme::on_accent()
             } else {
                 theme::text()
             },
@@ -907,7 +1221,7 @@ fn card<'a>(
     code: Option<&'a image::Handle>,
     editing: bool,
 ) -> Element<'a, Message> {
-    let colors = content.palette(style.palette);
+    let colors = palette(style.color, style.palette);
     let mut layout = column![
         Space::new().height(52),
         container(frame_view(content, style.frame, colors, phase)).center_x(Length::Fill),
@@ -922,12 +1236,14 @@ fn card<'a>(
         .start_time
         .filter(|_| style.shows_timestamp)
         .map(|start| format!("▶ {}", ui::clock(start)));
-    layout = layout.push(container(footer(timestamp, code)).padding(iced::Padding {
-        left: 24.0,
-        right: 24.0,
-        bottom: 26.0,
-        top: 16.0,
-    }));
+    layout = layout.push(
+        container(footer(timestamp, code, colors[1])).padding(iced::Padding {
+            left: 24.0,
+            right: 24.0,
+            bottom: 26.0,
+            top: 16.0,
+        }),
+    );
     let mut layers = stack![
         paint(WIDTH, HEIGHT, move |frame, size| {
             backdrop(frame, size, style.background, colors, phase);
@@ -953,7 +1269,8 @@ fn card<'a>(
 /// One sticker pinned where it sits; while editing it can be grabbed and scrolled to resize.
 fn sticker_view(index: usize, sticker: &Sticker, editing: bool) -> Element<'_, Message> {
     let side = 52.0 * sticker.scale;
-    let mut emoji: Element<'_, Message> = container(text(sticker.emoji).size(side))
+    let art = crate::recap::badge_art::art(sticker.badge);
+    let mut emoji: Element<'_, Message> = container(stickers::sticker(art, side, 0.0))
         .center(side * 1.3)
         .into();
     if editing {
@@ -975,14 +1292,26 @@ fn sticker_view(index: usize, sticker: &Sticker, editing: bool) -> Element<'_, M
         .into()
 }
 
-fn footer(timestamp: Option<String>, code: Option<&image::Handle>) -> Element<'_, Message> {
+fn footer(
+    timestamp: Option<String>,
+    code: Option<&image::Handle>,
+    paw: Color,
+) -> Element<'_, Message> {
+    let paw = iced::widget::svg(stickers::tinted(stickers::PAW, paw, 14.0, -12.0))
+        .width(14.0 * stickers::ROOM)
+        .height(14.0 * stickers::ROOM);
     let badge = container(
-        text("🐾 WOOF MUSIC")
-            .size(12)
-            .font(theme::weight(Weight::ExtraBold))
-            .color(INK),
+        row![
+            paw,
+            text("WOOF MUSIC")
+                .size(12)
+                .font(theme::weight(Weight::ExtraBold))
+                .color(INK),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center),
     )
-    .padding([6, 12])
+    .padding([4, 12])
     .style(|_| container::Style {
         background: Some(Background::Color(alpha(PAPER, 0.92))),
         border: Border::default().rounded(14),
@@ -1160,54 +1489,85 @@ fn frame_view<'a>(
             ]
             .into()
         }
-        // A tape with the title on its label and reels that turn.
+        // A tape: the cover is its label, the title on a paper strip, two
+        // reels turning in the window.
         FrameKind::Cassette => {
-            let label = container(
+            let (w, h) = (312.0, 198.0);
+            let label = Size::new(268.0, 128.0);
+            let cover: Element<'_, Message> = match &content.cover {
+                Some(cover) => image(cover.clone())
+                    .width(label.width)
+                    .height(label.height)
+                    .content_fit(iced::ContentFit::Cover)
+                    .border_radius(8)
+                    .into(),
+                None => container(Space::new())
+                    .width(label.width)
+                    .height(label.height)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Gradient(Gradient::Linear(
+                            Linear::new(Radians(2.4))
+                                .add_stop(0.0, colors[1])
+                                .add_stop(1.0, colors[0]),
+                        ))),
+                        border: Border::default().rounded(8),
+                        ..container::Style::default()
+                    })
+                    .into(),
+            };
+            let strip = container(
                 row![
-                    cover_image(content, colors, 58.0, 5.0),
-                    column![
-                        text("SIDE A")
-                            .size(10)
-                            .font(Font {
-                                weight: Weight::ExtraBold,
-                                ..Font::MONOSPACE
-                            })
-                            .color(alpha(INK, 0.55)),
-                        titles(content, 16.0, 180.0, INK, false),
-                    ]
-                    .spacing(4),
+                    text(ui::fit(&content.title, 150.0, 15.0))
+                        .size(15)
+                        .font(theme::weight(Weight::Bold))
+                        .color(INK),
+                    text(ui::fit(&content.artist, 80.0, 12.0))
+                        .size(12)
+                        .font(theme::weight(Weight::Semibold))
+                        .color(alpha(INK, 0.6)),
+                    Space::new().width(Length::Fill),
+                    text("A")
+                        .size(14)
+                        .font(theme::weight(Weight::ExtraBold))
+                        .color(INK),
                 ]
-                .spacing(12)
+                .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding(10)
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(mix(colors[2], Color::WHITE, 0.55))),
-                border: Border::default().rounded(8),
-                ..container::Style::default()
-            });
-            let reels = container(paint(52.0 * 2.0 + 44.0, 52.0, move |frame, _| {
-                for x in [26.0, 26.0 + 52.0 + 44.0] {
-                    reel(frame, Point::new(x, 26.0), phase * TAU * 2.0);
-                }
-            }))
-            .padding([8, 30])
+            .padding([0, 12])
+            .width(label.width)
+            .height(34)
+            .center_y(34)
             .style(|_| container::Style {
-                background: Some(Background::Color(alpha(Color::BLACK, 0.35))),
-                border: Border::default().rounded(40),
+                background: Some(Background::Color(PAPER)),
+                border: Border {
+                    radius: iced::border::Radius {
+                        top_left: 8.0,
+                        top_right: 8.0,
+                        bottom_right: 0.0,
+                        bottom_left: 0.0,
+                    },
+                    ..Border::default()
+                },
                 ..container::Style::default()
             });
-            container(column![label, reels].spacing(12).align_x(Alignment::Center))
-                .padding(14)
-                .width(300)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb(0.13, 0.13, 0.15))),
-                    border: Border::default().rounded(16),
-                    shadow: drop_shadow(12.0, 8.0, 0.35),
-                    ..container::Style::default()
-                })
-                .into()
+            let window = paint(176.0, 52.0, move |frame, size| {
+                tape_window(frame, size, phase)
+            });
+            container(stack![
+                paint(w, h, cassette_shell),
+                pin(cover).x(22).y(16),
+                pin(strip).x(22).y(16),
+                pin(window).x(68).y(70),
+            ])
+            .width(w)
+            .height(h)
+            .style(|_| container::Style {
+                border: Border::default().rounded(14),
+                shadow: drop_shadow(12.0, 8.0, 0.45),
+                ..container::Style::default()
+            })
+            .into()
         }
         // The record half out of its sleeve, turning once per loop.
         FrameKind::Vinyl => {
@@ -1610,21 +1970,26 @@ fn equalizer(frame: &mut Frame, full: &Path, w: f32, h: f32, colors: [Color; 3],
 }
 
 /// Paw prints drifting up two rows and right one cell per loop.
+/// Paw stickers in rows, tilted left and right, drifting down one row per loop.
 fn paws(frame: &mut Frame, full: &Path, w: f32, h: f32, colors: [Color; 3], phase: f32) {
     frame.fill(full, colors[1]);
-    let ink = alpha(Color::WHITE, 0.3);
-    let cell = 64.0;
+    let (cell, size) = (84.0, 40.0);
+    let side = size * stickers::ROOM;
+    // Two pictures for the whole card: the same SVG is drawn from iced's cache.
+    let tilted =
+        [-18.0, 18.0].map(|degrees| stickers::tinted(stickers::PAW, colors[2], size, degrees));
     let mut row = 0;
-    let mut y = -cell - phase * cell * 2.0;
+    let mut y = -cell + phase * cell;
     while y < h + cell {
-        let mut x = -cell + phase * cell + if row % 2 == 0 { 0.0 } else { cell / 2.0 };
+        let mut x = if row % 2 == 0 { 0.0 } else { cell / 2.0 };
         while x < w + cell {
-            paw(
-                frame,
-                Point::new(x, y),
-                22.0,
-                if row % 2 == 0 { -0.3 } else { 0.3 },
-                ink,
+            let bounds = Rectangle::new(
+                Point::new(x - side / 2.0, y - side / 2.0),
+                Size::new(side, side),
+            );
+            frame.draw_svg(
+                bounds,
+                iced::advanced::svg::Svg::new(tilted[row % 2].clone()),
             );
             x += cell;
         }
@@ -1676,29 +2041,6 @@ fn confetti(frame: &mut Frame, full: &Path, w: f32, h: f32, colors: [Color; 3], 
     }
 }
 
-fn paw(frame: &mut Frame, center: Point, size: f32, tilt: f32, color: Color) {
-    frame.with_save(|frame| {
-        frame.translate(Vector::new(center.x, center.y));
-        frame.rotate(Radians(tilt));
-        let oval = |cx: f32, cy: f32, rx: f32, ry: f32| {
-            Path::new(|b| {
-                b.ellipse(canvas::path::arc::Elliptical {
-                    center: Point::new(cx, cy),
-                    radii: Vector::new(rx, ry),
-                    rotation: Radians(0.0),
-                    start_angle: Radians(0.0),
-                    end_angle: Radians(TAU),
-                });
-            })
-        };
-        frame.fill(&oval(0.0, size * 0.2, size * 0.32, size * 0.25), color);
-        let toe = size * 0.2;
-        for (x, y) in [(-0.36, -0.2), (-0.13, -0.38), (0.13, -0.38), (0.36, -0.2)] {
-            frame.fill(&oval(x * size, y * size, toe / 2.0, toe * 0.575), color);
-        }
-    });
-}
-
 /// A rounded ticket with a semicircle punched out of each side.
 fn ticket_shape(size: Size) -> Path {
     let (w, h, r, notch) = (size.width, size.height, 12.0, 13.0);
@@ -1738,6 +2080,71 @@ fn ticket_shape(size: Size) -> Path {
         b.arc_to(Point::ORIGIN, Point::new(r, 0.0), r);
         b.close();
     })
+}
+
+/// The cassette's body: a dark shell, a screw in each corner and the notch
+/// at the bottom with its two holes.
+fn cassette_shell(frame: &mut Frame, size: Size) {
+    let (w, h) = (size.width, size.height);
+    frame.fill(
+        &Path::rounded_rectangle(Point::ORIGIN, size, 14.0.into()),
+        canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, h))
+            .add_stop(0.0, Color::from_rgb(0.2, 0.2, 0.23))
+            .add_stop(1.0, Color::from_rgb(0.13, 0.13, 0.15)),
+    );
+    for (x, y) in [
+        (12.0, 12.0),
+        (w - 12.0, 12.0),
+        (12.0, h - 12.0),
+        (w - 12.0, h - 12.0),
+    ] {
+        frame.fill(
+            &Path::circle(Point::new(x, y), 4.0),
+            Color::from_rgb(0.07, 0.07, 0.08),
+        );
+        frame.fill(
+            &Path::circle(Point::new(x, y), 3.0),
+            Color::from_rgb(0.47, 0.47, 0.5),
+        );
+    }
+    let (left, right, top) = (56.0, w - 56.0, h - 36.0);
+    let notch = Path::new(|b| {
+        b.move_to(Point::new(left + 18.0, top));
+        b.line_to(Point::new(right - 18.0, top));
+        b.line_to(Point::new(right, h));
+        b.line_to(Point::new(left, h));
+        b.close();
+    });
+    frame.fill(&notch, Color::from_rgb(0.11, 0.11, 0.13));
+    for x in [0.3, 0.7] {
+        let x = left + (right - left) * x;
+        frame.fill(
+            &Path::circle(Point::new(x, top + 20.0), 4.0),
+            Color::from_rgb(0.05, 0.05, 0.05),
+        );
+    }
+}
+
+/// The cassette's window: tape wound on two reels, more on the left, and the
+/// reels turning twice per loop.
+fn tape_window(frame: &mut Frame, size: Size, phase: f32) {
+    let (w, h) = (size.width, size.height);
+    frame.fill(
+        &Path::rounded_rectangle(Point::ORIGIN, size, (h / 2.0).into()),
+        Color::from_rgba(0.07, 0.07, 0.08, 0.88),
+    );
+    let tape = Color::from_rgb(0.27, 0.19, 0.14);
+    frame.fill_rectangle(Point::new(58.0, 15.0), Size::new(w - 116.0, 22.0), tape);
+    let (left, right) = (Point::new(28.0, h / 2.0), Point::new(w - 28.0, h / 2.0));
+    frame.fill(&Path::circle(left, 24.0), tape);
+    frame.fill(&Path::circle(right, 20.0), tape);
+    for middle in [left, right] {
+        frame.with_save(|frame| {
+            frame.translate(Vector::new(middle.x, middle.y));
+            frame.scale(0.7_f32);
+            reel(frame, Point::ORIGIN, phase * TAU * 2.0);
+        });
+    }
 }
 
 /// A cassette reel: a dashed ring round a hub, turned by `turn`.
@@ -1849,7 +2256,6 @@ mod tests {
             title: "Hello".into(),
             artist: "Adele".into(),
             cover: None,
-            colors: [[0.1, 0.2, 0.3], [0.9, 0.5, 0.2]],
             start_time: Some(61.7),
             video_id: Some("abc".into()),
         };
@@ -1861,9 +2267,11 @@ mod tests {
             content.link(false).as_deref(),
             Some("https://music.youtube.com/watch?v=abc")
         );
-        // Each palette leads with a different colour.
-        assert_ne!(content.palette(0)[0], content.palette(1)[0]);
-        assert_eq!(content.palette(0)[1], content.palette(2)[2]);
+        // Each palette is a different mix of the accent's shades.
+        let mixes: std::collections::HashSet<_> = (0..PALETTES)
+            .map(|i| format!("{:?}", palette(theme::accent(), i)))
+            .collect();
+        assert_eq!(mixes.len(), PALETTES);
         assert!(qr_code("https://music.youtube.com/watch?v=abc").is_some());
     }
 
@@ -1875,13 +2283,12 @@ mod tests {
             title: "Moonlit Paws".into(),
             artist: "The Pack".into(),
             cover: Some(image::Handle::from_rgba(2, 2, red.repeat(4))),
-            colors: [[0.1, 0.2, 0.7], [0.9, 0.5, 0.2]],
             start_time: Some(61.7),
             video_id: Some("abc".into()),
         };
         let code = qr_code(&content.link(true).unwrap()).unwrap();
         let stickers = [Sticker {
-            emoji: "🐶",
+            badge: BadgeKind::LoyalPup,
             x: 0.8,
             y: 0.5,
             scale: 1.5,

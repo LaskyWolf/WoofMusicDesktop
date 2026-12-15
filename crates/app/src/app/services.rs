@@ -217,6 +217,7 @@ impl Services {
         *self.lyrics.manager.settings.lock().unwrap() = settings.lyrics_settings();
         self.sync.set_options(settings.sync_options());
         crate::theme::set_accent(&settings.accent_name);
+        crate::glass::set_frost(settings.glass_frost as f32);
         crate::theme::set_mode(settings.theme_mode);
         // The taskbar icon in the accent; not from tests, which would write
         // to the real data folder.
