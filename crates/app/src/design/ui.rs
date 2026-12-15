@@ -93,6 +93,8 @@ pub type Likes<'a> = Option<&'a HashSet<String>>;
 
 /// A song card's heart, and its gap from the title and artist.
 const HEART: f32 = 30.0;
+/// The heart sticker inside it.
+const HEART_STICKER: f32 = 20.0;
 const HEART_GAP: f32 = 6.0;
 
 fn card_list<'a>(
@@ -365,27 +367,18 @@ fn card<'a>(
     item_menu(item, clickable(content, open(item, songs), TILE_PAD))
 }
 
-/// Swift `RowHeartButton`, on song cards. Its press never reaches the card.
-// Not glass: each one would blur on its own, and a page has dozens.
+/// Swift `RowHeartButton`, on song cards, as WoofPlay's `VoteSticker`. Its
+/// press never reaches the card.
 fn heart<'a>(song: &SongItem, liked: bool) -> Element<'a, Message> {
-    use crate::song_menu::icons;
-    let (glyph, color, label) = if liked {
-        (icons::HEART_FILL, theme::accent_text(), "Unlike")
-    } else {
-        (icons::HEART, theme::text(), "Like")
-    };
-    let glyph = icon(glyph, HEART * 0.55).style(move |_, _| svg::Style { color: Some(color) });
-    let heart = button(container(glyph).center(HEART))
-        .padding(0)
-        .on_press(Message::Like(Box::new(song.clone()), !liked))
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(match status {
-                button::Status::Hovered | button::Status::Pressed => theme::pressed(),
-                _ => theme::hover(),
-            })),
-            border: Border::default().rounded(theme::PILL),
-            ..button::Style::default()
-        });
+    let heart = crate::vote::vote(
+        crate::stickers::HEART,
+        liked,
+        HEART_STICKER,
+        HEART,
+        theme::missing(),
+        Message::Like(Box::new(song.clone()), !liked),
+    );
+    let label = if liked { "Unlike" } else { "Like" };
     crate::downloads::downloads::hint(heart, label.to_owned())
 }
 
@@ -1092,7 +1085,7 @@ fn chip_button<'a>(
             })),
             border: Border::default().rounded(crate::theme::PILL),
             text_color: if selected {
-                theme::ON_ACCENT
+                theme::on_accent()
             } else {
                 theme::text()
             },
@@ -1109,7 +1102,7 @@ pub fn accent_button<'a>(
     let mut content = row![].spacing(8).align_y(Alignment::Center);
     if let Some(bytes) = icon_bytes {
         content = content.push(icon(bytes, 16.0).style(|_, _| svg::Style {
-            color: Some(theme::ON_ACCENT),
+            color: Some(theme::on_accent()),
         }));
     }
     button(content.push(text(label).size(14).font(theme::weight(Weight::Bold))))
@@ -1125,7 +1118,7 @@ pub fn accent_button<'a>(
                 _ => theme::accent(),
             })),
             border: Border::default().rounded(crate::theme::PILL),
-            text_color: theme::ON_ACCENT,
+            text_color: theme::on_accent(),
             ..button::Style::default()
         })
         .into()
@@ -1237,4 +1230,103 @@ mod tests {
         assert_eq!(fit("愛してる", 39.0, 10.0), "愛して…");
         assert_eq!(fit("any", 0.0, 10.0), "…");
     }
+}
+
+/// A family's swatch, and a shade's in the open family.
+const MAIN_SWATCH: f32 = 34.0;
+const SHADE_SWATCH: f32 = 28.0;
+/// Room for a shade's name under it.
+const SHADE_WIDTH: f32 = 64.0;
+
+/// One swatch per accent family. The family of `chosen` opens under them with
+/// all its shades, so picking a family shows its shades. Settings and the
+/// share card use it.
+pub fn accent_picker<'a>(
+    chosen: Color,
+    pick: impl Fn(&'static str) -> Message,
+) -> Element<'a, Message> {
+    let family = theme::ACCENT_FAMILIES
+        .iter()
+        .find(|names| names.iter().any(|name| theme::accent_named(name) == chosen))
+        .copied();
+    let mains = theme::ACCENT_FAMILIES.iter().map(|names| {
+        let open = family == Some(*names);
+        accent_swatch(names[0], chosen, MAIN_SWATCH, open, pick(names[0]))
+    });
+    let mains = iced::widget::Row::with_children(mains)
+        .spacing(14)
+        .wrap()
+        .vertical_spacing(14);
+    let shades = family.filter(|names| names.len() > 1).map(|names| {
+        let shades = names.iter().map(|&name| {
+            column![
+                accent_swatch(name, chosen, SHADE_SWATCH, false, pick(name)),
+                text(name)
+                    .size(11)
+                    .color(if theme::accent_named(name) == chosen {
+                        theme::text()
+                    } else {
+                        theme::secondary()
+                    }),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center)
+            .width(SHADE_WIDTH)
+            .into()
+        });
+        container(iced::widget::Row::with_children(shades).spacing(6).wrap())
+            .padding([12, 10])
+            .style(|_| container::Style {
+                background: Some(Background::Color(theme::placeholder())),
+                border: Border::default().rounded(18),
+                ..container::Style::default()
+            })
+    });
+    column![mains].push(shades).spacing(14).into()
+}
+
+/// A round swatch of the accent `name`: ticked when it's `chosen`, ringed
+/// when `open` (its family is showing its shades).
+fn accent_swatch<'a>(
+    name: &'static str,
+    chosen: Color,
+    side: f32,
+    open: bool,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let color = theme::accent_named(name);
+    let mark: Element<'a, Message> = if chosen == color {
+        icon(crate::song_menu::icons::CHECK, side * 0.45)
+            .style(move |_, _| svg::Style {
+                color: Some(theme::on(color)),
+            })
+            .into()
+    } else {
+        Space::new().into()
+    };
+    let swatch = button(container(mark).center(side))
+        .padding(0)
+        .on_press(on_press)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(color)),
+            border: Border::default().rounded(theme::PILL).width(2).color(
+                if status == button::Status::Hovered {
+                    theme::text()
+                } else {
+                    Color::TRANSPARENT
+                },
+            ),
+            ..button::Style::default()
+        });
+    // The ring sits a little outside the swatch, like a selected tab.
+    container(swatch)
+        .padding(3)
+        .style(move |_| container::Style {
+            border: Border::default()
+                .rounded(theme::PILL)
+                .width(2)
+                .color(if open { color } else { Color::TRANSPARENT }),
+            ..container::Style::default()
+        })
+        .into()
 }

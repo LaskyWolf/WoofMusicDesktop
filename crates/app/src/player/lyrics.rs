@@ -19,7 +19,6 @@ use trop::player::lyrics::lyrics_manager::LyricSearchResult;
 use trop::player::lyrics::lyrics_view;
 use trop::player::lyrics::providers::lyrics_provider::LyricsParsing;
 use trop::settings::settings_store::SettingsStore;
-use trop::utilities::ui_image_color_extraction::{FALLBACK_COLORS, Rgb};
 
 use crate::services::{Artwork, Lyrics, Services};
 use crate::{theme, ui};
@@ -123,7 +122,6 @@ struct Composer {
     title: String,
     artist: String,
     cover: Option<image::Handle>,
-    colors: [Rgb; 2],
     lines: Vec<String>,
     starts: Vec<Option<f64>>,
     video_id: String,
@@ -548,7 +546,6 @@ impl State {
                     title: song.title.clone(),
                     artist: ui::artists(&song.artists),
                     cover: cx.artwork.map(|artwork| artwork.image.clone()),
-                    colors: cx.artwork.map_or(FALLBACK_COLORS, |artwork| artwork.colors),
                     lines: lines.iter().map(|line| line.text.clone()).collect(),
                     starts: lines.iter().map(|line| line.start_time).collect(),
                     video_id: song.video_id.clone(),
@@ -598,7 +595,6 @@ impl State {
                     title: composer.title.clone(),
                     artist: composer.artist.clone(),
                     cover: composer.cover.clone(),
-                    colors: composer.colors,
                     start_time: composer.picked.first().and_then(|&i| composer.starts[i]),
                     video_id: Some(composer.video_id.clone()),
                 };
@@ -972,7 +968,7 @@ fn sheet_button<'a>(label: &'a str, message: Option<Message>, strong: bool) -> E
         })),
         border: Border::default().rounded(crate::theme::PILL),
         text_color: match (strong && enabled, enabled) {
-            (true, _) => theme::ON_ACCENT,
+            (true, _) => theme::on_accent(),
             (_, true) => theme::text(),
             _ => Color {
                 a: 0.4,
@@ -1308,7 +1304,7 @@ fn picker(composer: &Composer) -> Element<'_, Msg> {
 fn pick_row(index: usize, line: &str, on: bool) -> Element<'_, Msg> {
     let mark: Element<'_, Msg> = if on {
         container(ui::icon(TICK, 16.0).style(|_, _| iced::widget::svg::Style {
-            color: Some(theme::ON_ACCENT),
+            color: Some(theme::on_accent()),
         }))
         .center(22)
         .style(|_| container::Style {

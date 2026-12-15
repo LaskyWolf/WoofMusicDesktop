@@ -22,7 +22,6 @@ use trop::network::models::yt_item::{AlbumItem, YTItem};
 use trop::utilities::ui_image_color_extraction::Rgb;
 
 use crate::share_card::{paint, sheen};
-use crate::song_menu::icons::{BOOKMARK, BOOKMARK_FILL};
 use crate::tiles::under_white;
 use crate::{App, Detail, Load, Message, PlayState, Route, icons, services, theme, ui};
 
@@ -37,6 +36,8 @@ const DISC: f32 = COVER - 4.0;
 /// How far the record comes out from behind its cover.
 const DISC_SLIDE: f32 = 20.0;
 const SAVE: f32 = 38.0;
+/// The bookmark sticker inside it.
+const SAVE_STICKER: f32 = 28.0;
 pub(crate) const PLAY: f32 = 50.0;
 /// The glow below a card has this much room.
 const GLOW: f32 = 14.0;
@@ -369,7 +370,7 @@ pub(crate) fn play_button<'a>(
             let icon = if playing { icons::PAUSE } else { icons::PLAY };
             ui::icon(icon, 18.0)
                 .style(|_, _| svg::Style {
-                    color: Some(theme::ON_ACCENT),
+                    color: Some(theme::on_accent()),
                 })
                 .into()
         };
@@ -400,7 +401,7 @@ fn spinner<'a>(side: f32) -> Element<'a, Message> {
             });
         });
         let stroke = Stroke::default()
-            .with_color(theme::ON_ACCENT)
+            .with_color(theme::on_accent())
             .with_width(2.5);
         frame.stroke(&arc, stroke);
     })
@@ -530,28 +531,14 @@ fn card_words<'a>(album: &'a AlbumItem, kind: Option<&String>) -> Element<'a, Me
 
 /// The bookmark that saves the album to the library, or removes it.
 fn save_button<'a>(saved: bool, id: &str) -> Element<'a, Message> {
-    let icon = if saved { BOOKMARK_FILL } else { BOOKMARK };
-    button(
-        container(ui::icon(icon, 17.0).style(|_, _| svg::Style {
-            color: Some(Color::WHITE),
-        }))
-        .center(SAVE),
+    crate::vote::vote(
+        crate::stickers::BOOKMARK,
+        saved,
+        SAVE_STICKER,
+        SAVE,
+        Color::WHITE.scale_alpha(0.6),
+        Message::Releases(Msg::Save(id.to_owned())),
     )
-    .padding(0)
-    .on_press(Message::Releases(Msg::Save(id.to_owned())))
-    .style(|_, status| {
-        let alpha = if status == button::Status::Hovered {
-            0.3
-        } else {
-            0.18
-        };
-        button::Style {
-            background: Some(Background::Color(Color::WHITE.scale_alpha(alpha))),
-            border: Border::default().rounded(theme::PILL),
-            ..button::Style::default()
-        }
-    })
-    .into()
 }
 
 /// Swift `VinylDisc`: the record turns, the light on it stays.

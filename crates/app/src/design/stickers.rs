@@ -203,30 +203,54 @@ pub fn draw(out: &mut String, art: Art) {
 /// A sticker that takes a little more than `size`, for its shadow. It's turned
 /// by `degrees` in the SVG: iced turns the finished picture, with rough edges.
 pub fn sticker<'a>(art: Art, size: f32, degrees: f32) -> Svg<'a> {
+    sized(handle(art, size, degrees), size)
+}
+
+/// `sticker`'s picture, for widgets that draw it themselves.
+pub fn handle(art: Art, size: f32, degrees: f32) -> svg::Handle {
+    picture(art, None, size, degrees)
+}
+
+/// `handle` with every part in `color`, still with its white edge and shadow.
+pub fn tinted(art: Art, color: iced::Color, size: f32, degrees: f32) -> svg::Handle {
+    let [r, g, b, _] = color.into_rgba8();
+    picture(art, Some(u32::from_be_bytes([0, r, g, b])), size, degrees)
+}
+
+fn picture(art: Art, color: Option<u32>, size: f32, degrees: f32) -> svg::Handle {
     let mut content = format!("<g transform=\"rotate({degrees} 50 50)\">");
-    draw(&mut content, art);
+    cut_out(&mut content, EDGE, |brush| brush.draw(art, color));
     content.push_str("</g>");
-    picture(Some((100.0 + MOBILE_MARGIN * 2.0) / size), &content, size)
+    document(
+        BOX_AREA,
+        Some((100.0 + MOBILE_MARGIN * 2.0) / size),
+        &content,
+    )
 }
 
 /// Only its shape in grey, like an empty place in a sticker album.
 pub fn missing<'a>(art: Art, size: f32) -> Svg<'a> {
+    sized(silhouette(art, theme::missing()), size)
+}
+
+/// Only the shape of `art`, all in `color`, in the same box as `handle`.
+pub fn silhouette(art: Art, color: iced::Color) -> svg::Handle {
     let mut content = String::new();
     let mut brush = Brush {
         out: &mut content,
         edge: None,
     };
-    let [r, g, b, _] = theme::missing().into_rgba8();
+    let [r, g, b, _] = color.into_rgba8();
     brush.draw(art, Some(u32::from_be_bytes([0, r, g, b])));
-    picture(None, &content, size)
+    document(BOX_AREA, None, &content)
 }
 
-fn picture<'a>(unit: Option<f32>, content: &str, size: f32) -> Svg<'a> {
-    const BOX: f32 = 100.0 + MARGIN * 2.0;
+/// The box a sticker's picture covers: the drawing and room for its edge and shadow.
+const BOX_AREA: [f32; 4] = [-MARGIN, -MARGIN, 100.0 + MARGIN * 2.0, 100.0 + MARGIN * 2.0];
+
+fn sized<'a>(handle: svg::Handle, size: f32) -> Svg<'a> {
     let side = size * ROOM;
-    svg(document([-MARGIN, -MARGIN, BOX, BOX], unit, content))
-        .width(side)
-        .height(side)
+    svg(handle).width(side).height(side)
 }
 
 pub const HEART: Art = &[
@@ -279,6 +303,27 @@ pub const DOWNLOAD: Art = &[
     line("M43 18L43 34", 0xdfd1ff, 6.5),
 ];
 
+/// A ribbon bookmark: saved to the library.
+/// Four toes and a pad: the share card's Paws look and its footer.
+pub const PAW: Art = &[
+    dot(22.0, 41.0, 11.0, 0x45bfb3),
+    dot(39.0, 22.0, 12.0, 0x45bfb3),
+    dot(61.0, 22.0, 12.0, 0x45bfb3),
+    dot(78.0, 41.0, 11.0, 0x45bfb3),
+    fill(
+        "M50 50C66 50 80 66 80 78C80 90 70 94 62 92C56 91 54 88 50 88C46 88 44 91 38 92C30 94 20 90 20 78C20 66 34 50 50 50Z",
+        0x45bfb3,
+    ),
+];
+
+pub const BOOKMARK: Art = &[
+    fill(
+        "M29 9L71 9Q80 9 80 18L80 89Q80 93 76 91L50 72L24 91Q20 93 20 89L20 18Q20 9 29 9Z",
+        0xffb020,
+    ),
+    line("M73 22L73 79", 0xe08600, 6.0),
+    line("M30 20L30 46", 0xffe7a3, 7.0),
+];
 pub const PIN: Art = &[
     line("M50 58L50 90", 0x8a93a5, 6.0),
     fill(

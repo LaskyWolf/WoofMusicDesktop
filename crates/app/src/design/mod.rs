@@ -19,6 +19,7 @@ pub(crate) mod stickers;
 pub(crate) mod theme;
 pub(crate) mod tiles;
 pub(crate) mod ui;
+pub(crate) mod vote;
 pub(crate) mod wash;
 pub(crate) mod woof_look;
 pub(crate) mod zoom;

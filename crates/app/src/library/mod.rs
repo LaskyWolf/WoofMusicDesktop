@@ -662,7 +662,7 @@ fn circle<'a>(
 ) -> Element<'a, Message> {
     let glyph = ui::icon(glyph, (side * 0.46).round()).style(move |_, _| svg::Style {
         color: Some(if is_accent {
-            theme::ON_ACCENT
+            theme::on_accent()
         } else {
             theme::text()
         }),

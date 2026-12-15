@@ -20,6 +20,11 @@ impl State {
                 group(vec![self.accents()]),
             ),
             (
+                "Glass",
+                "Clear shows more of what's behind the glass. Tinted makes it frostier and easier to read.",
+                group(vec![self.glass_frost()]),
+            ),
+            (
                 "Player",
                 "Immersive spreads the cover behind the controls. Card shows it as a square on one colour from the cover.",
                 self.player_style_group(),
@@ -45,40 +50,30 @@ impl State {
         )])
     }
 
-    /// One round swatch per accent colour, the chosen one ticked.
+    /// The accent families, with the chosen one open.
     pub(super) fn accents(&self) -> Element<'_, crate::Message> {
-        let swatches = theme::ACCENTS.iter().map(|&(name, color)| {
-            // An unknown saved name shows the default as chosen, as it is applied.
-            let chosen = theme::accent() == color;
-            let mark: Element<'_, crate::Message> = if chosen {
-                ui::icon(CHECK, 16.0).into()
-            } else {
-                Space::new().into()
-            };
-            button(container(mark).center(34))
-                .padding(0)
-                .on_press(self.set(|p| p.accent_name = name.to_owned()))
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(color)),
-                    border: Border::default()
-                        .rounded(crate::theme::PILL)
-                        .width(2)
-                        .color(if status == button::Status::Hovered {
-                            theme::text()
-                        } else {
-                            Color::TRANSPARENT
-                        }),
-                    ..button::Style::default()
-                })
-                .into()
-        });
-        container(
-            iced::widget::Row::with_children(swatches)
-                .spacing(14)
-                .wrap()
-                .vertical_spacing(14),
-        )
+        container(ui::accent_picker(theme::accent(), |name| {
+            self.set(move |p| p.accent_name = name.to_owned())
+        }))
         .padding([16, 18])
+        .into()
+    }
+
+    /// Apple's Clear and Tinted Liquid Glass, with every step between.
+    fn glass_frost(&self) -> Element<'_, crate::Message> {
+        let end = |label| text(label).size(13).color(theme::secondary());
+        row![
+            end("Clear"),
+            slider(0.0..=1.0, self.prefs.glass_frost, |frost| {
+                self.set(move |p| p.glass_frost = frost)
+            })
+            .step(0.05)
+            .style(crate::seek_style),
+            end("Tinted"),
+        ]
+        .spacing(14)
+        .padding([14, 18])
+        .align_y(Alignment::Center)
         .into()
     }
 

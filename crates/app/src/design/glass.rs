@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::widget::shader::{self, Viewport};
@@ -240,7 +240,42 @@ pub fn lens<'a, Message: 'a>(id: u64, radius: f32, lift: f32) -> Element<'a, Mes
 
 /// Glass keeps the colour of what's under it and is as see-through as the
 /// window there, as iOS 26's is; a press lights it. A lens does neither.
+/// How frosted all glass is, from 0 (Clear) to 1 (Tinted); 0.5 is the
+/// look each surface was made with. Kept as `f32` bits.
+static FROST: AtomicU32 = AtomicU32::new(0x3F00_0000);
+
+/// Sets how frosted all glass is, from Settings.
+pub fn set_frost(frost: f32) {
+    FROST.store(frost.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+/// `blur` and `tint` at `frost`: clearer glass blurs less and lets more
+/// through; frostier glass blurs more and its tint covers more, like
+/// Apple's Tinted Liquid Glass.
+fn frosted_by(frost: f32, blur: f32, tint: Color) -> (f32, Color) {
+    let blur = blur * (0.3 + 1.4 * frost);
+    let alpha = if frost < 0.5 {
+        tint.a * (0.4 + 1.2 * frost)
+    } else {
+        tint.a + (TINTED.max(tint.a) - tint.a) * (frost - 0.5) * 2.0
+    };
+    (blur, Color { a: alpha, ..tint })
+}
+
+/// The tint's alpha at the frostiest.
+const TINTED: f32 = 0.92;
+
 fn shade<'a, Message: 'a>(glass: Glass) -> Element<'a, Message> {
+    let (blur, tint) = frosted_by(
+        f32::from_bits(FROST.load(Ordering::Relaxed)),
+        glass.blur,
+        glass.tint,
+    );
+    let glass = Glass {
+        blur,
+        tint,
+        ..glass
+    };
     let glow = GLOW.get();
     BUILT.with_borrow_mut(|built| built.insert(glass.id));
     iced::widget::shader(Glass {
@@ -657,5 +692,20 @@ fn new_instance(pipeline: &Pipeline, device: &wgpu::Device, region: [u32; 4]) ->
         bind_group,
         region,
         used: true,
+    }
+}
+
+#[cfg(test)]
+mod frost_tests {
+    use super::*;
+
+    #[test]
+    fn the_middle_keeps_each_glass_as_made_and_the_ends_go_clear_and_tinted() {
+        let tint = Color::from_rgba(0.2, 0.2, 0.2, 0.5);
+        assert_eq!(frosted_by(0.5, 10.0, tint), (10.0, tint));
+        let (blur, clear) = frosted_by(0.0, 10.0, tint);
+        assert!(blur < 10.0 && clear.a < tint.a);
+        let (blur, tinted) = frosted_by(1.0, 10.0, tint);
+        assert!(blur > 10.0 && (tinted.a - TINTED).abs() < 1e-6);
     }
 }

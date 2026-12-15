@@ -1,6 +1,6 @@
-//! The tab icons' motion as a tab is chosen: Home's roof jumps and lands,
-//! Library's album and the records behind it pop in turn, Explore's flame
-//! flickers like fire. Each frame redraws the glyph as an svg with its parts
+//! The tab icons' motion as a tab is chosen: Home's house squashes and its
+//! chimney puffs, Library's two lines drop onto the album, Explore's flame
+//! tips curl like fire. Each frame redraws the glyph as an svg with its parts
 //! moved; at rest it's the glyph in `shell::icons`.
 
 use std::fmt::Write;
@@ -11,8 +11,8 @@ use crate::shell::icons;
 pub const LONGEST: f32 = FIRE;
 
 /// A frame's svg is drawn this much bigger than the glyph: the parts move
-/// past the glyph's 24 × 24 box, by up to 2 on each side.
-pub const ROOM: f32 = 28.0 / 24.0;
+/// past the glyph's 24 × 24 box, by up to 4 on each side.
+pub const ROOM: f32 = 32.0 / 24.0;
 
 /// `glyph` `t` seconds after its tab was chosen, while it moves.
 pub fn frame(glyph: &[u8], t: f32) -> Option<Vec<u8>> {
@@ -26,13 +26,13 @@ pub fn frame(glyph: &[u8], t: f32) -> Option<Vec<u8>> {
         return None;
     };
     Some(
-        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 28 28">{body}</svg>"#)
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 32 32">{body}</svg>"#)
             .into_bytes(),
     )
 }
 
 /// Where a part is at a moment, about its anchor: moved by `x`, `y`, turned
-/// `r` degrees, and stretched `sx`, `sy`.
+/// `r` degrees, stretched `sx`, `sy`, and seen at opacity `o`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Pose {
     x: f32,
@@ -40,6 +40,7 @@ struct Pose {
     r: f32,
     sx: f32,
     sy: f32,
+    o: f32,
 }
 
 const REST: Pose = Pose {
@@ -48,20 +49,21 @@ const REST: Pose = Pose {
     r: 0.0,
     sx: 1.0,
     sy: 1.0,
+    o: 1.0,
 };
 
-const fn lift(y: f32, r: f32, sx: f32) -> Pose {
-    Pose { y, r, sx, ..REST }
+/// Moved down `y` and stretched `sx`, `sy`.
+const fn squash(y: f32, sx: f32, sy: f32) -> Pose {
+    Pose { y, sx, sy, ..REST }
 }
 
-const fn grown(s: f32, y: f32) -> Pose {
-    Pose {
-        y,
-        sx: s,
-        sy: s,
-        ..REST
-    }
+/// Moved down `y` and seen at opacity `o`.
+const fn sink(y: f32, o: f32) -> Pose {
+    Pose { y, o, ..REST }
 }
+
+/// The chimney's puff, hidden at rest.
+const HIDDEN: Pose = Pose { o: 0.0, ..REST };
 
 struct Part {
     svg: &'static str,
@@ -71,69 +73,75 @@ struct Part {
     keys: &'static [(f32, Pose)],
 }
 
-/// The roof jumps, tilting, hangs, and lands with a small bounce; the house
-/// squashes as it lands.
+/// The house squashes down and springs back; a puff rises from the chimney.
 const HOME: [Part; 2] = [
     Part {
-        svg: r##"<path d="M2.6 11.4L12 3.5l9.4 7.9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="16" y="3.4" width="2.6" height="4.9" rx=".6" fill="#fff"/>"##,
-        anchor: (12.0, 11.0),
+        svg: r##"<path d="M2.6 11.4L12 3.5l9.4 7.9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="16" y="3.4" width="2.6" height="4.9" rx=".6" fill="#fff"/><path fill="#fff" fill-rule="evenodd" d="M12 7.2l6 5.05v7.25a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19.5v-7.25zM10.2 14.2h3.6v4.9h-3.6z"/>"##,
+        anchor: (12.0, 12.0),
         delay: 0.0,
         keys: &[
             (0.0, REST),
-            (0.1, lift(-3.2, -6.0, 1.06)),
-            (0.22, lift(-3.6, 3.0, 1.0)),
-            (0.34, lift(0.5, 0.0, 1.0)),
-            (0.42, lift(-0.6, 0.0, 1.0)),
+            (0.17, squash(2.0, 1.12, 0.82)),
+            (0.35, squash(-2.0, 0.95, 1.08)),
             (0.52, REST),
         ],
     },
     Part {
-        svg: r##"<path fill="#fff" fill-rule="evenodd" d="M12 7.2l6 5.05v7.25a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19.5v-7.25zM10.2 14.2h3.6v4.9h-3.6z"/>"##,
-        anchor: (12.0, 21.0),
-        delay: 0.0,
+        svg: r##"<circle cx="17.3" cy="1.5" r="1.1" fill="#fff"/>"##,
+        anchor: (17.3, 1.5),
+        delay: 0.12,
         keys: &[
-            (0.0, REST),
-            (0.28, REST),
+            (0.0, HIDDEN),
             (
-                0.34,
+                0.32,
                 Pose {
-                    sx: 1.08,
-                    sy: 0.88,
+                    y: -1.0,
+                    o: 0.9,
                     ..REST
                 },
             ),
-            (0.46, REST),
+            (
+                0.65,
+                Pose {
+                    x: 1.0,
+                    y: -5.0,
+                    sx: 1.8,
+                    sy: 1.8,
+                    o: 0.0,
+                    ..REST
+                },
+            ),
+            // Gone by now: back where it starts, unseen.
+            (0.66, HIDDEN),
         ],
     },
 ];
 
-/// One record popping: in, past its size and lifted, back.
-const POP: &[(f32, Pose)] = &[
-    (0.0, REST),
-    (0.07, grown(0.82, 0.0)),
-    (0.18, grown(1.22, -1.2)),
-    (0.32, REST),
-];
-
-/// The album pops, then each record behind it.
+/// The two lines drop onto the album one after the other; the album squashes
+/// under them and settles.
 const LIBRARY: [Part; 3] = [
     Part {
         svg: r##"<path d="M7.5 3.6h9" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>"##,
         anchor: (12.0, 3.6),
-        delay: 0.18,
-        keys: POP,
+        delay: 0.0,
+        keys: &[(0.0, REST), (0.21, sink(4.0, 0.4)), (0.42, REST)],
     },
     Part {
         svg: r##"<path d="M5.5 6.6h13" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>"##,
         anchor: (12.0, 6.6),
-        delay: 0.09,
-        keys: POP,
+        delay: 0.07,
+        keys: &[(0.0, REST), (0.21, sink(3.0, 0.5)), (0.42, REST)],
     },
     Part {
         svg: r##"<path fill="#fff" fill-rule="evenodd" d="M6.6 9.2h10.8A2.6 2.6 0 0 1 20 11.8v6.4a2.6 2.6 0 0 1-2.6 2.6H6.6A2.6 2.6 0 0 1 4 18.2v-6.4a2.6 2.6 0 0 1 2.6-2.6zm7.9 2.3l-4.3 1v3.6a1.5 1.5 0 1 0 1.2 1.5v-3.2l1.9-.5v1.6a1.5 1.5 0 1 0 1.2 1.5z"/>"##,
         anchor: (12.0, 15.0),
-        delay: 0.0,
-        keys: POP,
+        delay: 0.14,
+        keys: &[
+            (0.0, REST),
+            (0.15, squash(1.5, 1.06, 0.92)),
+            (0.31, squash(-1.0, 0.98, 1.03)),
+            (0.46, REST),
+        ],
     },
 ];
 
@@ -152,7 +160,8 @@ fn parts(parts: &[Part], t: f32) -> Option<String> {
         let (ax, ay) = part.anchor;
         let _ = write!(
             body,
-            r#"<g transform="translate({} {}) rotate({}) scale({} {}) translate({} {})">{}</g>"#,
+            r#"<g opacity="{}" transform="translate({} {}) rotate({}) scale({} {}) translate({} {})">{}</g>"#,
+            pose.o,
             ax + pose.x,
             ay + pose.y,
             pose.r,
@@ -182,11 +191,12 @@ fn through(keys: &[(f32, Pose)], time: f32) -> Pose {
         r: mix(a.r, b.r),
         sx: mix(a.sx, b.sx),
         sy: mix(a.sy, b.sy),
+        o: mix(a.o, b.o),
     }
 }
 
 /// How long the flame burns, seconds.
-const FIRE: f32 = 1.2;
+const FIRE: f32 = 0.9;
 
 /// The flame's outline and its core, as `shell::icons::EXPLORE` draws them:
 /// a start point, then cubic curves.
@@ -208,81 +218,98 @@ const CORE: [[f32; 6]; 5] = [
     [14.6, 18.0, 13.5, 19.0, 12.0, 19.0],
 ];
 
-/// A flame: where it stands, how tall it is, how fast it flickers (per
-/// second) and how far its tip swings.
-struct Flame {
-    base: f32,
-    tall: f32,
-    speed: f32,
-    swing: f32,
+/// How much each point of `OUTER` and `CORE` follows the three tips: the
+/// main tip, the side tip, the core's tip (sideways), and the reach up.
+/// Points by a tip follow it most and the base not at all, so the top curls
+/// instead of sliding; the point just before a tip overshoots it (1.15).
+type Follow = [f32; 4];
+const STILL: Follow = [0.0; 4];
+const OUTER_FOLLOW: [[Follow; 3]; 8] = [
+    [STILL; 3],
+    [STILL; 3],
+    [STILL, STILL, [0.3, 0.0, 0.0, 0.0]],
+    [
+        [0.6, 0.0, 0.0, 0.6],
+        [1.15, 0.0, 0.0, 1.15],
+        [1.0, 0.0, 0.0, 1.0],
+    ],
+    [
+        [0.8, 0.0, 0.0, 0.8],
+        [0.45, 0.0, 0.0, 0.0],
+        [0.2, 0.0, 0.0, 0.0],
+    ],
+    [
+        [0.0, 0.6, 0.0, 0.36],
+        [0.0, 1.15, 0.0, 0.69],
+        [0.0, 1.0, 0.0, 0.6],
+    ],
+    [[0.0, 0.5, 0.0, 0.0], STILL, STILL],
+    [STILL; 3],
+];
+const CORE_FOLLOW: [[Follow; 3]; 5] = [
+    [STILL; 3],
+    [STILL; 3],
+    [STILL, [0.0, 0.0, 0.6, 0.18], [0.0, 0.0, 1.0, 0.5]],
+    [[0.0, 0.0, 0.6, 0.0], STILL, STILL],
+    [STILL; 3],
+];
+
+/// Where the tips are, evenly through `FIRE`: they lick right, snap left,
+/// reach up again and settle, both tips leaning the same way.
+const TIPS: [[f32; 4]; 6] = [
+    [0.0, 0.0, 0.0, 0.0],
+    [2.6, 1.4, 1.2, 1.8],
+    [-2.4, -1.0, -1.0, 0.8],
+    [1.6, 1.1, 0.8, 1.4],
+    [-0.8, -0.4, -0.4, 0.4],
+    [0.0, 0.0, 0.0, 0.0],
+];
+
+/// The tips `t` seconds in, easing smoothly from one key to the next.
+fn tips(t: f32) -> [f32; 4] {
+    let step = FIRE / (TIPS.len() - 1) as f32;
+    let at = (t / step).clamp(0.0, (TIPS.len() - 1) as f32);
+    let index = (at as usize).min(TIPS.len() - 2);
+    let k = at - index as f32;
+    let k = k * k * (3.0 - 2.0 * k);
+    std::array::from_fn(|n| TIPS[index][n] + (TIPS[index + 1][n] - TIPS[index][n]) * k)
 }
 
-/// How strongly the fire burns at `t`: up at once, dying down by `FIRE`.
-fn burning(t: f32) -> f32 {
-    if !(0.0..FIRE).contains(&t) {
-        return 0.0;
-    }
-    let smooth = |t: f32| {
-        let t = t.clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-    smooth(t / 0.06) * (1.0 - smooth((t - 0.35) / (FIRE - 0.35)))
-}
-
-impl Flame {
-    /// A point moved by the fire: a wave climbs the flame, so the higher a
-    /// point, the further it swings and the later; the flame licks up and
-    /// breathes in at its foot.
-    fn burn(&self, (x, y): (f32, f32), t: f32) -> (f32, f32) {
-        use std::f32::consts::TAU;
-        let e = burning(t);
-        let h = ((self.base - y) / self.tall).clamp(0.0, 1.0);
-        let w = TAU * self.speed * t;
-        // The tip goes left first.
-        let sway = -(w - 2.4 * h).sin() - 0.35 * (2.3 * w + 1.1 - 3.0 * h).sin();
-        let lick = 0.5 + 0.5 * (1.7 * w - 1.5).sin();
-        let breathe = 1.0 - 0.06 * e * (2.9 * w).sin() * (1.0 - h);
-        (
-            12.0 + (x - 12.0) * breathe + self.swing * e * h.powf(1.6) * sway,
-            y - 2.2 * e * h * h * lick,
-        )
-    }
-
-    fn path(&self, curves: &[[f32; 6]], t: f32, d: &mut String) {
-        for (index, curve) in curves.iter().enumerate() {
-            let points: &[f32] = if index == 0 { &curve[..2] } else { curve };
-            d.push(if index == 0 { 'M' } else { 'C' });
-            for point in points.chunks(2) {
-                let (x, y) = self.burn((point[0], point[1]), t);
-                let _ = write!(d, "{x:.2} {y:.2} ");
-            }
+fn flame_path(curves: &[[f32; 6]], follow: &[[Follow; 3]], tip: [f32; 4], d: &mut String) {
+    for (index, (curve, follow)) in curves.iter().zip(follow).enumerate() {
+        let points: &[f32] = if index == 0 { &curve[..2] } else { curve };
+        d.push(if index == 0 { 'M' } else { 'C' });
+        for (point, [m, side, core, up]) in points.chunks(2).zip(follow) {
+            let x = point[0] + m * tip[0] + side * tip[1] + core * tip[2];
+            let y = point[1] - up * tip[3];
+            let _ = write!(d, "{x:.2} {y:.2} ");
         }
-        d.push('z');
     }
+    d.push('z');
 }
 
-/// The flame `t` seconds in, or nothing once it's out.
+/// The flame `t` seconds in, or nothing once it's out. It also stretches up
+/// from its foot and settles, as the tips move.
 fn fire(t: f32) -> Option<String> {
     if t >= FIRE {
         return None;
     }
+    let tip = tips(t);
     let mut d = String::new();
-    let outer = Flame {
-        base: 21.0,
-        tall: 17.0,
-        speed: 2.6,
-        swing: 3.4,
-    };
-    let core = Flame {
-        base: 19.0,
-        tall: 7.0,
-        speed: 3.7,
-        swing: 2.0,
-    };
-    outer.path(&OUTER, t, &mut d);
-    core.path(&CORE, t, &mut d);
+    flame_path(&OUTER, &OUTER_FOLLOW, tip, &mut d);
+    flame_path(&CORE, &CORE_FOLLOW, tip, &mut d);
+    let stretch = through(
+        &[
+            (0.0, REST),
+            (0.22, squash(0.0, 0.96, 1.06)),
+            (0.54, squash(0.0, 1.02, 0.98)),
+            (FIRE, REST),
+        ],
+        t,
+    );
     Some(format!(
-        r##"<path fill="#fff" fill-rule="evenodd" d="{d}"/>"##
+        r##"<g transform="translate(12 21) scale({} {}) translate(-12 -21)"><path fill="#fff" fill-rule="evenodd" d="{d}"/></g>"##,
+        stretch.sx, stretch.sy
     ))
 }
 
@@ -290,22 +317,17 @@ fn fire(t: f32) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Every motion lands where the glyph rests, or it would jump at the end.
+    /// Every motion ends as it starts, at rest or hidden like the puff, or
+    /// it would jump at the end.
     #[test]
     fn every_motion_ends_at_rest() {
         for part in HOME.iter().chain(&LIBRARY) {
-            assert_eq!(through(part.keys, 10.0), REST);
-            assert_eq!(through(part.keys, 0.0), REST);
+            let start = through(part.keys, 0.0);
+            assert!(start == REST || start == HIDDEN);
+            assert_eq!(through(part.keys, 10.0), start);
         }
-        assert_eq!(burning(0.0), 0.0);
-        assert_eq!(burning(FIRE), 0.0);
-        let still = Flame {
-            base: 21.0,
-            tall: 17.0,
-            speed: 2.6,
-            swing: 3.4,
-        };
-        assert_eq!(still.burn((10.7, 3.9), 0.0), (10.7, 3.9));
+        assert_eq!(tips(0.0), [0.0; 4]);
+        assert_eq!(tips(FIRE), [0.0; 4]);
     }
 
     /// Each glyph moves while its tab is chosen, and stops for good after.
@@ -316,7 +338,7 @@ mod tests {
             assert_ne!(Some(early), frame(glyph, 0.3));
             assert_eq!(frame(glyph, LONGEST), None);
         }
-        assert_eq!(frame(icons::HOME, 0.6), None);
+        assert_eq!(frame(icons::HOME, 0.8), None);
         assert_eq!(frame(icons::BELL, 0.1), None);
     }
 }
