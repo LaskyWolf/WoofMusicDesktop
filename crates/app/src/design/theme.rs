@@ -153,7 +153,7 @@ pub const CLOSE: Color = rgb(0xE5, 0x48, 0x4D);
 pub const CLOSE_PRESSED: Color = rgb(0xC4, 0x36, 0x3B);
 /// Swift `AccentPreset.all`, with WoofMusic teal as the default in place of
 /// Swift's Default Blue (which stays as Blue). The names are `ACCENT_NAMES`.
-pub const ACCENTS: [(&str, Color); 29] = [
+pub const ACCENTS: [(&str, Color); 60] = [
     ("Default", rgb(0x45, 0xBF, 0xB3)),
     ("Blue", Color::from_rgb(0.0, 0.48, 1.0)),
     ("Red", Color::from_rgb(0.91, 0.22, 0.22)),
@@ -183,20 +183,54 @@ pub const ACCENTS: [(&str, Color); 29] = [
     ("Emerald", Color::from_rgb(0.03, 0.63, 0.43)),
     ("Mint", Color::from_rgb(0.11, 0.73, 0.66)),
     ("Slate", Color::from_rgb(0.38, 0.45, 0.55)),
+    ("Seafoam", rgb(0x8F, 0xDC, 0xCB)),
+    ("Lagoon", rgb(0x0E, 0x7C, 0x7B)),
+    ("Aqua", rgb(0x5F, 0xD3, 0xF0)),
+    ("Ice", rgb(0xA5, 0xE4, 0xF5)),
+    ("Ocean", rgb(0x0B, 0x6E, 0x8F)),
+    ("Denim", rgb(0x4A, 0x6F, 0xA5)),
+    ("Periwinkle", rgb(0xA3, 0xA8, 0xF5)),
+    ("Iris", rgb(0x6E, 0x4F, 0xD6)),
+    ("Midnight", rgb(0x2E, 0x2A, 0x7A)),
+    ("Orchid", rgb(0xD5, 0x8B, 0xE8)),
+    ("Plum", rgb(0x6B, 0x2A, 0x7A)),
+    ("Bubblegum", rgb(0xFF, 0x8A, 0xC4)),
+    ("Blush", rgb(0xF7, 0xB2, 0xC9)),
+    ("Cherry", rgb(0xD1, 0x18, 0x3F)),
+    ("Ruby", rgb(0x9B, 0x1B, 0x30)),
+    ("Tangerine", rgb(0xFF, 0x6A, 0x00)),
+    ("Apricot", rgb(0xFF, 0xB2, 0x7A)),
+    ("Rust", rgb(0xB5, 0x50, 0x1E)),
+    ("Lemon", rgb(0xF5, 0xD9, 0x0A)),
+    ("Honey", rgb(0xE8, 0xA3, 0x3D)),
+    ("Mustard", rgb(0xB8, 0x90, 0x0F)),
+    ("Forest", rgb(0x1E, 0x6B, 0x3A)),
+    ("Sage", rgb(0x8F, 0xB3, 0x9A)),
+    ("Caramel", rgb(0xC6, 0x8A, 0x4A)),
+    ("Mocha", rgb(0x6F, 0x4E, 0x37)),
+    ("Sand", rgb(0xC9, 0xAE, 0x87)),
+    ("Chestnut", rgb(0x8B, 0x3E, 0x2F)),
+    ("Graphite", rgb(0x4A, 0x4A, 0x50)),
+    ("Silver", rgb(0xA8, 0xAE, 0xB8)),
+    ("Steel", rgb(0x5B, 0x7A, 0x99)),
+    ("Charcoal", rgb(0x2F, 0x33, 0x38)),
 ];
 
 /// The accents by family, for the picker: the first of each is the one it
 /// shows before the family opens.
-pub const ACCENT_FAMILIES: [&[&str]; 9] = [
-    &["Default", "Mint", "Teal"],
-    &["Blue", "Sky", "Cyan", "Turquoise", "Cobalt", "Navy"],
-    &["Purple", "Indigo", "Lavender", "Violet", "Magenta"],
-    &["Pink", "Sakura", "Rose"],
-    &["Red", "Crimson", "Coral"],
-    &["Orange", "Peach"],
-    &["Amber", "Gold"],
-    &["Green", "Lime", "Emerald"],
-    &["Slate", "Brown"],
+pub const ACCENT_FAMILIES: [[&str; 5]; 12] = [
+    ["Default", "Mint", "Teal", "Seafoam", "Lagoon"],
+    ["Cyan", "Turquoise", "Aqua", "Ice", "Ocean"],
+    ["Blue", "Sky", "Cobalt", "Navy", "Denim"],
+    ["Indigo", "Lavender", "Periwinkle", "Iris", "Midnight"],
+    ["Purple", "Violet", "Magenta", "Orchid", "Plum"],
+    ["Pink", "Sakura", "Rose", "Bubblegum", "Blush"],
+    ["Red", "Crimson", "Coral", "Cherry", "Ruby"],
+    ["Orange", "Peach", "Tangerine", "Apricot", "Rust"],
+    ["Amber", "Gold", "Lemon", "Honey", "Mustard"],
+    ["Green", "Lime", "Emerald", "Forest", "Sage"],
+    ["Brown", "Caramel", "Mocha", "Sand", "Chestnut"],
+    ["Slate", "Graphite", "Silver", "Steel", "Charcoal"],
 ];
 
 /// The colour of the accent named `name`; an unknown name is the default.

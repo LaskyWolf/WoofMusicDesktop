@@ -88,6 +88,8 @@ pub struct State {
     shown: Vec<SearchSection>,
     /// What the typed text finds, before Enter: the panel's Preview.
     preview: Option<(String, Results)>,
+    /// The search came from a link: its results open on Albums.
+    albums_first: bool,
 }
 
 struct Shown {
@@ -101,6 +103,8 @@ pub enum Msg {
     Submit,
     /// A recent search or a suggestion was clicked.
     Pick(String),
+    /// A `woofmusic://search` link: searches and shows its albums.
+    Linked(String),
     /// Typing paused after keystroke `n`.
     Suggest(u64),
     Suggestions(String, Suggestions),
@@ -158,6 +162,7 @@ impl State {
             | Msg::Artist(..)
             | Msg::Back
             | Msg::Pick(..)
+            | Msg::Linked(..)
             | Msg::Retry
             | Msg::Submit) => self.update_show(msg, services, settings),
             msg @ (Msg::Loaded(..) | Msg::Videos(..)) => {
@@ -269,6 +274,12 @@ impl State {
                 self.query = query;
                 self.submit(services, settings)
             }
+            Msg::Linked(query) => {
+                self.query = query;
+                let task = self.submit(services, settings);
+                self.albums_first = true;
+                task
+            }
             Msg::Retry => {
                 self.query = self.submitted.clone();
                 self.submit(services, settings)
@@ -321,6 +332,13 @@ impl State {
                 }
                 self.results = Some(crate::loaded(result));
                 self.sort(prefs.search_sort);
+                // A soundtrack is an album: a linked search opens on them.
+                if std::mem::take(&mut self.albums_first)
+                    && let Some(Load::Loaded(results)) = &self.results
+                    && results.sections.iter().any(|s| s.title == "Albums")
+                {
+                    self.filter = Filter::Section("Albums".to_owned());
+                }
                 Task::batch(tasks)
             }
             Msg::Videos(query, found) => {
@@ -447,6 +465,7 @@ impl State {
         self.submitted = query.clone();
         self.results = Some(Load::Loading);
         self.filter = Filter::default();
+        self.albums_first = false;
         let history = if settings.prefs.track_search_history && !settings.prefs.is_incognito {
             change(settings, services, |p| {
                 model::remember(&mut p.search_history, &query)

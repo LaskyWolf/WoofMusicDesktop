@@ -737,25 +737,31 @@ impl Studio {
     /// A small picture of each look in the card's colours.
     fn look_tiles(&self) -> Element<'_, Message> {
         let style = self.style;
-        tiles(BACKDROPS.iter().map(|&(kind, label)| {
-            let look = Style {
-                background: kind,
-                ..style
-            };
-            (label, style.background == kind, Msg::Background(kind), look)
-        }))
+        tiles(
+            self.content.cover.as_ref(),
+            BACKDROPS.iter().map(|&(kind, label)| {
+                let look = Style {
+                    background: kind,
+                    ..style
+                };
+                (label, style.background == kind, Msg::Background(kind), look)
+            }),
+        )
     }
 
     /// A small picture of each frame on the card's look.
     fn frame_tiles(&self) -> Element<'_, Message> {
         let style = self.style;
-        tiles(FRAMES.iter().map(|&(kind, label)| {
-            let look = Style {
-                frame: kind,
-                ..style
-            };
-            (label, style.frame == kind, Msg::Frame(kind), look)
-        }))
+        tiles(
+            self.content.cover.as_ref(),
+            FRAMES.iter().map(|&(kind, label)| {
+                let look = Style {
+                    frame: kind,
+                    ..style
+                };
+                (label, style.frame == kind, Msg::Frame(kind), look)
+            }),
+        )
     }
 
     /// The card's colour, then the five mixes of it.
@@ -786,7 +792,9 @@ impl Studio {
         }
         column![
             group("Colour"),
-            ui::accent_picker(self.style.color, |name| Message::Studio(Msg::Color(name))),
+            ui::accent_picker(self.style.color, 6, |name| Message::Studio(Msg::Color(
+                name
+            ))),
             group("Mix"),
             self.swatches(),
             hint,
@@ -1029,12 +1037,26 @@ const TILE: Size = Size::new(58.0, 103.0);
 
 /// A wrapping row of small cards with their names.
 fn tiles<'a>(
+    cover: Option<&image::Handle>,
     options: impl Iterator<Item = (&'static str, bool, Msg, Style)>,
 ) -> Element<'a, Message> {
     let tiles = options.map(|(label, on, msg, look)| {
-        let picture = paint(TILE.width, TILE.height, move |frame, size| {
-            sketch(frame, size, look);
-        });
+        // A canvas draws its pictures over its shapes, so the frame, the
+        // cover and what lies on the cover are three layers.
+        let cover = cover.cloned();
+        let picture = stack![
+            paint(TILE.width, TILE.height, move |frame, size| {
+                sketch(frame, size, look);
+            }),
+            paint(TILE.width, TILE.height, move |frame, size| {
+                if let Some(cover) = &cover {
+                    sketch_cover(frame, size, look.frame, cover);
+                }
+            }),
+            paint(TILE.width, TILE.height, move |frame, size| {
+                sketch_over(frame, size, look.frame);
+            }),
+        ];
         let picture = container(picture)
             .padding(2)
             .style(move |_| container::Style {
@@ -1118,10 +1140,6 @@ fn sketch(frame: &mut Frame, size: Size, look: Style) {
                     dark,
                 );
                 frame.fill_rectangle(Point::new(46.0, 166.0), Size::new(268.0, 128.0), colors[1]);
-                frame.fill_rectangle(Point::new(46.0, 166.0), Size::new(268.0, 34.0), paper);
-                for x in [124.0, 236.0] {
-                    frame.fill(&Path::circle(Point::new(x, 246.0), 20.0), Color::WHITE);
-                }
             }
             FrameKind::Vinyl => {
                 frame.fill(&Path::circle(Point::new(230.0, 152.0), 100.0), dark);
@@ -1130,9 +1148,54 @@ fn sketch(frame: &mut Frame, size: Size, look: Style) {
             FrameKind::Cd => {
                 let middle = Point::new(180.0, 177.0);
                 frame.fill(&Path::circle(middle, 125.0), colors[1]);
+            }
+        }
+    });
+}
+
+/// Where a sketch's frame shows the cover, in card points, and how round it is.
+fn cover_spot(kind: FrameKind) -> (Rectangle, f32) {
+    let at = |x, y, side| Rectangle::new(Point::new(x, y), Size::new(side, side));
+    match kind {
+        FrameKind::Polaroid => (at(88.0, 63.0, 184.0), 0.0),
+        FrameKind::Ticket => (at(50.0, 216.0, 110.0), 6.0),
+        // The label is wide: the square cover sits in its middle.
+        FrameKind::Cassette => (at(116.0, 166.0, 128.0), 0.0),
+        FrameKind::Vinyl => (at(60.0, 52.0, 200.0), 0.0),
+        FrameKind::Cd => (at(55.0, 52.0, 250.0), 125.0),
+    }
+}
+
+/// The cover in a sketch's frame.
+fn sketch_cover(frame: &mut Frame, size: Size, kind: FrameKind, cover: &image::Handle) {
+    let (spot, round) = cover_spot(kind);
+    let mut picture = canvas::Image::new(cover.clone()).snap(false);
+    picture.border_radius = round.into();
+    frame.with_save(|frame| {
+        frame.scale(size.width / WIDTH);
+        frame.draw_image(spot, picture);
+    });
+}
+
+/// What lies on a sketch's cover: a tape's paper strip and reels, a CD's hole.
+fn sketch_over(frame: &mut Frame, size: Size, kind: FrameKind) {
+    let paper = Color::from_rgb(1.0, 0.97, 0.9);
+    let dark = Color::from_rgb(0.13, 0.13, 0.15);
+    frame.with_save(|frame| {
+        frame.scale(size.width / WIDTH);
+        match kind {
+            FrameKind::Cassette => {
+                frame.fill_rectangle(Point::new(46.0, 166.0), Size::new(268.0, 34.0), paper);
+                for x in [124.0, 236.0] {
+                    frame.fill(&Path::circle(Point::new(x, 246.0), 20.0), Color::WHITE);
+                }
+            }
+            FrameKind::Cd => {
+                let middle = Point::new(180.0, 177.0);
                 frame.fill(&Path::circle(middle, 19.0), alpha(Color::WHITE, 0.6));
                 frame.fill(&Path::circle(middle, 7.0), dark);
             }
+            _ => {}
         }
     });
 }

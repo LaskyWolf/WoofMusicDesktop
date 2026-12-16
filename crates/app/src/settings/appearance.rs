@@ -52,10 +52,13 @@ impl State {
 
     /// The accent families, with the chosen one open.
     pub(super) fn accents(&self) -> Element<'_, crate::Message> {
-        container(ui::accent_picker(theme::accent(), |name| {
-            self.set(move |p| p.accent_name = name.to_owned())
-        }))
+        container(ui::accent_picker(
+            theme::accent(),
+            theme::ACCENT_FAMILIES.len(),
+            |name| self.set(move |p| p.accent_name = name.to_owned()),
+        ))
         .padding([16, 18])
+        .width(Length::Fill)
         .into()
     }
 

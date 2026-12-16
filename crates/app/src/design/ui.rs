@@ -393,12 +393,17 @@ pub fn lifts(items: &[YTItem]) -> bool {
 }
 
 /// Swift `PlaylistEdges`, a playlist's mark: two narrower cards peeking out
-/// `step` apart above a `size` cover, in Swift's dark `systemGray4` and
+/// `step` apart above a `size` cover, in Swift's `systemGray4` and
 /// `systemGray2`. It is `2 * step` taller than the cover, which sits at its bottom.
 pub fn playlist_edges<'a>(size: f32, step: f32, inset: f32, radius: f32) -> iced::widget::Svg<'a> {
     let height = size + 2.0 * step;
+    let (back, front) = if theme::light() {
+        ("#D1D1D6", "#AEAEB2")
+    } else {
+        ("#3A3A3C", "#636366")
+    };
     let doc = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {height}"><rect x="{back_x}" width="{back_w}" height="{size}" rx="{radius}" fill="#3A3A3C"/><rect x="{inset}" y="{step}" width="{front_w}" height="{size}" rx="{radius}" fill="#636366"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {height}"><rect x="{back_x}" width="{back_w}" height="{size}" rx="{radius}" fill="{back}"/><rect x="{inset}" y="{step}" width="{front_w}" height="{size}" rx="{radius}" fill="{front}"/></svg>"##,
         back_x = 2.0 * inset,
         back_w = size - 4.0 * inset,
         front_w = size - 2.0 * inset,
@@ -1235,54 +1240,68 @@ mod tests {
 /// A family's swatch, and a shade's in the open family.
 const MAIN_SWATCH: f32 = 34.0;
 const SHADE_SWATCH: f32 = 28.0;
-/// Room for a shade's name under it.
-const SHADE_WIDTH: f32 = 64.0;
 
 /// One swatch per accent family. The family of `chosen` opens under them with
 /// all its shades, so picking a family shows its shades. Settings and the
 /// share card use it.
 pub fn accent_picker<'a>(
     chosen: Color,
+    per_row: usize,
     pick: impl Fn(&'static str) -> Message,
 ) -> Element<'a, Message> {
     let family = theme::ACCENT_FAMILIES
         .iter()
-        .find(|names| names.iter().any(|name| theme::accent_named(name) == chosen))
-        .copied();
-    let mains = theme::ACCENT_FAMILIES.iter().map(|names| {
-        let open = family == Some(*names);
-        accent_swatch(names[0], chosen, MAIN_SWATCH, open, pick(names[0]))
-    });
-    let mains = iced::widget::Row::with_children(mains)
-        .spacing(14)
-        .wrap()
-        .vertical_spacing(14);
-    let shades = family.filter(|names| names.len() > 1).map(|names| {
-        let shades = names.iter().map(|&name| {
-            column![
-                accent_swatch(name, chosen, SHADE_SWATCH, false, pick(name)),
-                text(name)
-                    .size(11)
-                    .color(if theme::accent_named(name) == chosen {
-                        theme::text()
-                    } else {
-                        theme::secondary()
-                    }),
-            ]
-            .spacing(6)
-            .align_x(Alignment::Center)
-            .width(SHADE_WIDTH)
-            .into()
+        .find(|names| names.iter().any(|name| theme::accent_named(name) == chosen));
+    // Every swatch gets an equal share of the width, so the rows fill it.
+    let cell = |swatch: Element<'a, Message>| container(swatch).center_x(Length::Fill).into();
+    let mains = theme::ACCENT_FAMILIES.chunks(per_row).map(|row| {
+        let swatches = row.iter().map(|names| {
+            let open = family == Some(names);
+            cell(accent_swatch(
+                names[0],
+                chosen,
+                MAIN_SWATCH,
+                open,
+                pick(names[0]),
+            ))
         });
-        container(iced::widget::Row::with_children(shades).spacing(6).wrap())
+        iced::widget::Row::with_children(swatches)
+            .width(Length::Fill)
+            .into()
+    });
+    let mains = iced::widget::Column::with_children(mains).spacing(14);
+    let shades = family.map(|names| {
+        let shades = names.iter().map(|&name| {
+            cell(
+                column![
+                    accent_swatch(name, chosen, SHADE_SWATCH, false, pick(name)),
+                    text(name)
+                        .size(11)
+                        .color(if theme::accent_named(name) == chosen {
+                            theme::text()
+                        } else {
+                            theme::secondary()
+                        }),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center)
+                .into(),
+            )
+        });
+        container(iced::widget::Row::with_children(shades).width(Length::Fill))
             .padding([12, 10])
+            .width(Length::Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(theme::placeholder())),
                 border: Border::default().rounded(18),
                 ..container::Style::default()
             })
     });
-    column![mains].push(shades).spacing(14).into()
+    column![mains]
+        .push(shades)
+        .spacing(14)
+        .width(Length::Fill)
+        .into()
 }
 
 /// A round swatch of the accent `name`: ticked when it's `chosen`, ringed

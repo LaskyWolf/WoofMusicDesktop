@@ -23,6 +23,17 @@ impl MusicLink {
             .map(|(_, value)| value.into_owned())
     }
 
+    /// The text of a `woofmusic://search?q=<text>` link.
+    pub fn search_text(link: &str) -> Option<String> {
+        let url = Url::parse(link).ok()?;
+        if url.scheme() != "woofmusic" || url.host_str() != Some("search") {
+            return None;
+        }
+        let (_, text) = url.query_pairs().find(|(name, _)| name == "q")?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
     pub fn parse(link: &str) -> Option<Self> {
         let url = Url::parse(link.trim()).ok()?;
         if !["http", "https"].contains(&url.scheme()) {
@@ -225,5 +236,21 @@ mod tests {
             })
         );
         assert_eq!(shazam_track("<html></html>"), None);
+    }
+
+    #[test]
+    fn reads_search_links() {
+        let text = |link| MusicLink::search_text(link);
+        assert_eq!(
+            text("woofmusic://search?q=Hitman%3A%20Blood%20Money%20soundtrack").as_deref(),
+            Some("Hitman: Blood Money soundtrack")
+        );
+        assert_eq!(
+            text("woofmusic://search?q=Halo+3+OST").as_deref(),
+            Some("Halo 3 OST")
+        );
+        assert_eq!(text("woofmusic://search?q=%20"), None);
+        assert_eq!(text("woofmusic://open?q=Halo"), None);
+        assert_eq!(text("https://search?q=Halo"), None);
     }
 }

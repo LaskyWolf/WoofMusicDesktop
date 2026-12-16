@@ -294,8 +294,8 @@ impl App {
     /// The account's photo and name in a glass capsule, or a person glyph
     /// for a guest. Opens its card, with Settings.
     fn profile_badge(&self) -> Element<'_, Message> {
-        // White on the bar's glass in both themes, as the dock is.
-        theme::dark(|| self.badge_on_glass())
+        // Drawn as the dock is: black on its white glass in the light theme.
+        self.badge_on_glass()
     }
 
     fn badge_on_glass(&self) -> Element<'_, Message> {

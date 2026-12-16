@@ -244,6 +244,11 @@ pub fn lens<'a, Message: 'a>(id: u64, radius: f32, lift: f32) -> Element<'a, Mes
 /// look each surface was made with. Kept as `f32` bits.
 static FROST: AtomicU32 = AtomicU32::new(0x3F00_0000);
 
+/// How frosted all glass is, from 0 (Clear) to 1 (Tinted).
+pub fn frost() -> f32 {
+    f32::from_bits(FROST.load(Ordering::Relaxed))
+}
+
 /// Sets how frosted all glass is, from Settings.
 pub fn set_frost(frost: f32) {
     FROST.store(frost.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
@@ -266,11 +271,9 @@ fn frosted_by(frost: f32, blur: f32, tint: Color) -> (f32, Color) {
 const TINTED: f32 = 0.92;
 
 fn shade<'a, Message: 'a>(glass: Glass) -> Element<'a, Message> {
-    let (blur, tint) = frosted_by(
-        f32::from_bits(FROST.load(Ordering::Relaxed)),
-        glass.blur,
-        glass.tint,
-    );
+    // A lens stays clear: frosted, its faint white would cover the tab under it.
+    let frost = if glass.lens > 0.0 { 0.5 } else { frost() };
+    let (blur, tint) = frosted_by(frost, glass.blur, glass.tint);
     let glass = Glass {
         blur,
         tint,
@@ -321,8 +324,9 @@ impl<Message> shader::Program<Message> for Glass {
     type Primitive = Primitive;
 
     fn draw(&self, _: &(), _: mouse::Cursor, bounds: Rectangle) -> Primitive {
-        // A lens isn't pressed: the glass under it is.
-        if self.lens == 0.0 {
+        // A lens isn't pressed: the glass under it is. Nor is a thick
+        // panel: the control on it is, and lit, the whole panel would flash.
+        if self.lens == 0.0 && self.thin {
             DRAWN.with_borrow_mut(|drawn| {
                 drawn.insert(self.id, (bounds, self.radius, Instant::now()))
             });

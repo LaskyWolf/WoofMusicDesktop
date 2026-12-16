@@ -57,6 +57,11 @@ impl App {
 
     pub(crate) fn handle_open_link(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::OpenLink(link)
+                if let Some(text) = trop::utilities::music_link::MusicLink::search_text(&link) =>
+            {
+                self.update(Message::Search(search::Msg::Linked(text)))
+            }
             Message::OpenLink(link) => {
                 self.link_request += 1;
                 let request = self.link_request;

@@ -31,6 +31,10 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - [x] 2026-12-03: AutoMix doesn't reuse a style for the next 3 mixes while another fits, even when the music asks for it again. Ported in iOS `f21796e`.
 - [ ] Diagnostics lists the last 5 transitions: what was planned and how each ended. Swift files: `Trop/Audio/Crossfade.swift`, `Trop/Settings/DiagnosticsView.swift`.
 
+### Explore
+
+- [ ] 2026-12-16: In light mode, New albums & singles cards are pale shades of their cover (cover colours mixed 80% and 60% toward white) with black text, and the bottom shade lightens instead of darkening. Swift file: `Trop/Explore/NewReleasesSection.swift` (desktop `card_colors`, `ink`).
+
 ### Playlists
 
 - [x] 2026-11-30: Keep the page's order when a song is moved in a sorted playlist. Came from iOS `3bcd03d`; on desktop since 2026-12-03.
@@ -63,6 +67,8 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 - [ ] 2026-12-15: The accent picker shows one colour per family (Teal, Blue, Purple, Pink, Red, Orange, Yellow, Green, Neutral). The family of the chosen accent opens under them with all its shades and their names. Families: desktop `theme::ACCENT_FAMILIES`. Swift file: `Trop/UI/Settings/AppearanceSettingsView.swift`.
 
+- [ ] 2026-12-16: 12 accent families of 5 shades each (60 colours): the 29 existing ones plus Seafoam, Lagoon, Aqua, Ice, Ocean, Denim, Periwinkle, Iris, Midnight, Orchid, Plum, Bubblegum, Blush, Cherry, Ruby, Tangerine, Apricot, Rust, Lemon, Honey, Mustard, Forest, Sage, Caramel, Mocha, Sand, Chestnut, Graphite, Silver, Steel, Charcoal. Families and hex values: desktop `theme::ACCENTS`, `theme::ACCENT_FAMILIES`. The picker fills its section: the 12 families share one row, the 5 shades share the panel under it. Until iOS has the new names, an accent picked from them shows as the default on iPhone. Swift files: `Trop/Settings/SettingsStore.swift` (`AccentPreset.all`), `Trop/Settings/AppearanceSettingsView.swift`.
+
 ### Share card
 
 - [ ] 2026-12-15: Stickers are the stickers of the badges the account has earned, not emoji; with none earned, the tray says to earn badges in Profile. The colour palettes are 5 mixes of the accent's shades (deep, dark, accent, light, pale), not the cover's colours. Swift files: `Trop/UI/Player/Lyrics/ShareCard.swift`, `Trop/UI/Player/Lyrics/ShareCardStudio.swift`, `Trop/UI/Player/Lyrics/ShareCardLayers.swift`.
@@ -88,6 +94,27 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - [ ] 2026-12-13: Songs saved without details get their title, artist, artwork and length again, and subscribing to a podcast saves it on YouTube Music too. Update the SwiftyTube package from 0.0.9 (`81d42f7`) to 0.1.5 or later: its `MutationService` reads song details from `/player` (`YouTubeMusicWatchParser`) and rates the show's `PL…` playlist for podcast subscribe. Files: `Package.resolved`, `Trop.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
 
 ## Log
+
+### 2026-12-16 · Accent colours
+- 12 accent families with 5 shades each: 31 new colours join the 29 there were. Settings → Appearance shows the 12 families across the whole row and the open family's 5 shades across the panel under them; the share card's Colours tab shows them 6 to a row.
+- Desktop: `crates/app/src/design/theme.rs` (`ACCENTS`, `ACCENT_FAMILIES`), `crates/app/src/design/ui.rs` (`accent_picker`), `crates/app/src/settings/appearance.rs` (`accents`), `crates/app/src/player/share_card.rs` (`colours`), `crates/trop/src/settings/settings_store.rs` (`ACCENT_NAMES`).
+- iOS: `port`.
+
+### 2026-12-16 · Search links
+- `woofmusic://search?q=<text>` opens Search, runs the search and shows its Albums when it finds some. Another app (a game launcher's Soundtrack button) can send it; an open WoofMusic comes forward and searches.
+- Desktop: `crates/trop/src/utilities/music_link.rs` (`search_text`), `crates/app/src/app/links.rs`, `crates/app/src/search/links.rs`, `crates/app/src/search/mod.rs` (`Msg::Linked`).
+- iOS: `desktop only`: the link comes from desktop apps.
+
+### 2026-12-16 · Glass
+- With Glass set to Tinted, the dock's moving tab indicator stays clear instead of turning solid white over the tab.
+- In light mode, the dock, the profile button and the menus (account, notifications, song menu) are milky white glass with black icons and text at every Glass setting; Glass sets how much of the page shows through. Over the player the dock stays dark.
+- In light mode, the page behind an open panel (history, search, board) fades to white instead of grey.
+- Clicking inside the share card studio, or inside a risen panel, no longer flashes the whole panel white. Only thin glass (the dock, round buttons, menus) lights up under a press.
+- In light mode with the now playing panel open, the dock's round Board and Search buttons stay white glass with black icons; only the bar on the panel turns dark.
+- The dock and the profile button lose the faint shadow that showed as square corners around their round ends.
+- In light mode, New albums & singles cards are pale shades of their cover with black text, and the cards peeking above a playlist's cover are light grey.
+- Desktop: `crates/app/src/design/glass.rs` (`shade`, `frost`), `crates/app/src/app/dock.rs` (`bar_tint`, `dock_view`), `crates/app/src/app/shell.rs` (`profile_badge`), `crates/app/src/explore/releases.rs` (`card_colors`, `ink`, `backdrop`), `crates/app/src/design/ui.rs` (`playlist_edges`).
+- iOS: `desktop only` for the dock and menus: iOS draws its own tab bar. Playlist edges already follow the theme on iOS (`systemGray4`, `systemGray2`). `port` for the release cards.
 
 ### 2026-12-15 · App icon
 - In the Flatpak, the menu and taskbar icon follows the accent colour, as it already did for the AppImage and a self-built copy. The Flatpak writes its own launcher, which starts the Flatpak, and the icon to the user's data folder.
