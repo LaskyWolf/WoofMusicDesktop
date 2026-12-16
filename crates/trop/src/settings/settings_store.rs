@@ -231,7 +231,7 @@ pub const COUNTRIES: [&str; 14] = [
 
 /// Swift `AccentPreset.all` by name; the app keeps the colours. `Default` is
 /// the desktop's own and Swift's Default Blue is `Blue`.
-pub const ACCENT_NAMES: [&str; 29] = [
+pub const ACCENT_NAMES: [&str; 60] = [
     "Default",
     "Blue",
     "Red",
@@ -261,6 +261,37 @@ pub const ACCENT_NAMES: [&str; 29] = [
     "Emerald",
     "Mint",
     "Slate",
+    "Seafoam",
+    "Lagoon",
+    "Aqua",
+    "Ice",
+    "Ocean",
+    "Denim",
+    "Periwinkle",
+    "Iris",
+    "Midnight",
+    "Orchid",
+    "Plum",
+    "Bubblegum",
+    "Blush",
+    "Cherry",
+    "Ruby",
+    "Tangerine",
+    "Apricot",
+    "Rust",
+    "Lemon",
+    "Honey",
+    "Mustard",
+    "Forest",
+    "Sage",
+    "Caramel",
+    "Mocha",
+    "Sand",
+    "Chestnut",
+    "Graphite",
+    "Silver",
+    "Steel",
+    "Charcoal",
 ];
 
 /// Swift `defaultTab`: Home, Library, Explore, Search.

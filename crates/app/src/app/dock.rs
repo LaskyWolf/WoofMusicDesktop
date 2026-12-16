@@ -671,7 +671,8 @@ impl App {
         layers
     }
 
-    /// The shade over the page under an open panel, and while a panel is
+    /// The shade over the page under an open panel (white in the light
+    /// theme), and while a panel is
     /// open, the press on it that closes the panel.
     fn shade_layers(&self) -> Vec<Element<'_, Message>> {
         let shade = self.panels.shade.value();
@@ -679,10 +680,13 @@ impl App {
             Rectangle::new(Point::new(0.0, y), Size::new(self.window.width, height))
         };
         let rest = |y: f32| from(y, (self.window.height - y).max(0.0));
-        let dark = Color {
-            a: shade,
-            ..Color::BLACK
+        // White on the light theme's page, where black would turn it grey.
+        let veil = if theme::light() {
+            Color::WHITE
+        } else {
+            Color::BLACK
         };
+        let dark = Color { a: shade, ..veil };
         // It comes in softly under the top bar.
         let edge = Linear::new(Radians(std::f32::consts::PI))
             .add_stop(0.0, Color::TRANSPARENT)
@@ -718,7 +722,7 @@ impl App {
     /// The panel's glass tint, from the dock bar's toward a solid fill as it rises.
     fn panel_tint(&self) -> Color {
         let rise = self.panels.rise.value();
-        let (dock, solid) = (BAR_TINT, panel_fill());
+        let (dock, solid) = (bar_tint(), panel_fill());
         let mix = |a: f32, b: f32| a + (b - a) * rise;
         Color {
             r: mix(dock.r, solid.r),
@@ -744,9 +748,15 @@ impl App {
         // The player is dark in the light theme too, and so is what's on it.
         let on_player = self.dock_on_player();
         let [platter, lens] = self.platter_layers(&dock, down);
-        // The bar's grey glass is the same in both themes, as on iOS, so
-        // what's on it is drawn with the dark colours: white icons.
-        theme::dark(|| self.dock_layers(&dock, down, on_player, platter, lens))
+        // In the light theme the bar's glass is white, and so are the panels
+        // rising from it: black icons. The bar turns dark by itself on the
+        // song panel; the round buttons beside it stay on the light page.
+        // Only the full-window player is under all of the dock.
+        if theme::light() && self.view.grown() <= 0.0 {
+            self.dock_layers(&dock, down, on_player, platter, lens)
+        } else {
+            theme::dark(|| self.dock_layers(&dock, down, on_player, platter, lens))
+        }
     }
 
     /// A press on glass lights it, as on iOS 26: the light spreads from the
@@ -2044,13 +2054,13 @@ pub(crate) fn left_behind<'a>(glow: glass::Glow) -> Option<Element<'a, Message>>
     let (rect, radius, fade) = glass::left_behind(glow)?;
     Some(at(
         rect,
-        glass::fading(id, radius, BAR_TINT, BAR_BLUR, fade),
+        glass::fading(id, radius, bar_tint(), BAR_BLUR, fade),
     ))
 }
 
 /// Menus' and popovers' glass: the bar's.
 pub fn surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
-    glass::clear(id, radius, BAR_TINT, BAR_BLUR)
+    glass::clear(id, radius, bar_tint(), BAR_BLUR)
 }
 
 /// `glyph`, blurred by `blur` px: faint copies on two rings around it,
@@ -2083,25 +2093,23 @@ fn soft_icon<'a>(glyph: &'static [u8], size: f32, blur: f32) -> Element<'a, Mess
 
 /// The dock bar's clear glass.
 pub(crate) fn bar_surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
-    // The faint shadow iOS casts under its bars.
-    container(glass::clear(id, radius, BAR_TINT, BAR_BLUR))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            border: Border::default().rounded(radius),
-            shadow: iced::Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
-                offset: Vector::new(0.0, 3.0),
-                blur_radius: 18.0,
-            },
-            ..container::Style::default()
-        })
-        .into()
+    // No shadow: its layer cuts it off at the bar's square bounds.
+    glass::clear(id, radius, bar_tint(), BAR_BLUR)
 }
 
 /// A 50% grey veil, measured off Safari's bar on iOS 26 (dark mode), which
-/// keeps half of the page's contrast. The same in both themes, as on iOS.
+/// keeps half of the page's contrast.
 const BAR_TINT: Color = Color::from_rgba(0.32, 0.32, 0.32, 0.5);
+
+/// The bars' and menus' glass: `BAR_TINT`, or milky white in the light
+/// theme, where what's on it is black. Glass sets how much it covers.
+fn bar_tint() -> Color {
+    if theme::light() {
+        Color::from_rgba(0.97, 0.97, 0.97, BAR_TINT.a)
+    } else {
+        BAR_TINT
+    }
+}
 
 /// The panel's fill, a little see-through.
 pub fn panel_fill() -> Color {

@@ -279,6 +279,31 @@ impl App {
     }
 }
 
+/// The covers' colours at the card's top left and bottom right, pale in the
+/// light theme for black text: grey until they're known, then they fade in.
+fn card_colors(app: &App, cover: Option<&str>) -> [Color; 2] {
+    if !theme::light() {
+        return colors(app, cover);
+    }
+    let Some(([first, last], t)) = found_colors(app, cover) else {
+        return [PALE, PALE];
+    };
+    let faded = |color, white| mix(PALE, mix(color, Color::WHITE, white), t);
+    [faded(first, 0.8), faded(last, 0.6)]
+}
+
+const PALE: Color = Color::from_rgb(0.9, 0.9, 0.91);
+
+/// What's written on a release card: white, or black on the light theme's pale card.
+fn ink(alpha: f32) -> Color {
+    let ink = if theme::light() {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    ink.scale_alpha(alpha)
+}
+
 /// The covers' colours at the card's top left and bottom right: grey until
 /// they're known, then they fade in. White text stays readable on both.
 pub(crate) fn colors(app: &App, cover: Option<&str>) -> [Color; 2] {
@@ -318,9 +343,15 @@ pub(crate) fn backdrop<'a>(
         .width(size.width)
         .height(size.height)
         .style(move |_| {
+            // Darker towards the bottom; on a pale card, lighter.
+            let bottom = if from.r + from.g + from.b > 2.1 {
+                Color::WHITE.scale_alpha(0.4)
+            } else {
+                Color::BLACK.scale_alpha(0.4)
+            };
             let shade = Linear::new(Radians(std::f32::consts::PI))
                 .add_stop(0.35, Color::TRANSPARENT)
-                .add_stop(1.0, Color::BLACK.scale_alpha(0.4));
+                .add_stop(1.0, bottom);
             fill(shade, Shadow::default())
         });
     container(shade)
@@ -447,7 +478,7 @@ fn card<'a>(app: &'a App, item: &'a YTItem, album: &'a AlbumItem) -> Element<'a,
     let is_current = app.playing_album() == Some(id);
     let is_playing = is_current && app.player.state == PlayState::Playing;
     let cover_url = album.thumbnail_url.as_deref();
-    let tint = colors(app, cover_url);
+    let tint = card_colors(app, cover_url);
 
     let kind = state.shelf.as_ref().and_then(|shelf| shelf.kinds.get(id));
 
@@ -516,7 +547,7 @@ fn card_words<'a>(album: &'a AlbumItem, kind: Option<&String>) -> Element<'a, Me
         text(ui::fit(words, width, size))
             .size(size)
             .font(theme::weight(weight))
-            .color(Color::WHITE.scale_alpha(alpha))
+            .color(ink(alpha))
             .wrapping(text::Wrapping::None)
     };
     let line_of =
@@ -536,7 +567,7 @@ fn save_button<'a>(saved: bool, id: &str) -> Element<'a, Message> {
         saved,
         SAVE_STICKER,
         SAVE,
-        Color::WHITE.scale_alpha(0.6),
+        ink(0.6),
         Message::Releases(Msg::Save(id.to_owned())),
     )
 }

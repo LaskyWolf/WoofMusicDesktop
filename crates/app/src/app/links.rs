@@ -1,5 +1,5 @@
 //! Music links from outside the app: `woofmusic <link>`, or the
-//! `woofmusic://open?url=<link>` the system hands over (the desktop file's
+//! `woofmusic://open?url=<link>` and `woofmusic://search?q=<text>` the system hands over (the desktop file's
 //! `MimeType` on Linux, the installer's registry keys on Windows). When the
 //! app is already open, the new process hands it the link and ends.
 
@@ -37,7 +37,7 @@ pub fn launched() -> Option<Opened> {
 
 fn link(arg: String) -> Option<String> {
     if arg.starts_with("woofmusic:") {
-        MusicLink::wrapped_link(&arg)
+        MusicLink::wrapped_link(&arg).or_else(|| MusicLink::search_text(&arg).map(|_| arg))
     } else {
         crate::is_music_link(&arg).then_some(arg)
     }
