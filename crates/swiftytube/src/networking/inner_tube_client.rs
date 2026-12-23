@@ -17,7 +17,7 @@ use crate::core::swiftytube_config::SwiftyTubeConfig;
 use crate::core::swiftytube_log::SwiftyTubeLog;
 use crate::core::youtube_client::YouTubeClient;
 use crate::core::youtube_locale::YouTubeLocale;
-use crate::streaming::client_health::RetiredClients;
+use crate::streaming::client_health::{FailingClients, RetiredClients};
 use crate::streaming::player_request_options::PlayerRequestOptions;
 
 /// `browse` arguments (Swift default parameters).
@@ -83,6 +83,8 @@ pub struct InnerTubeClient {
     guest_companion: Mutex<Option<Arc<InnerTubeClient>>>,
     /// Clients YouTube retired for this connection; the stream loops skip them.
     pub(crate) retired_clients: RetiredClients,
+    /// Clients that keep failing; the stream loops try them last.
+    pub(crate) failing_clients: FailingClients,
     /// Held while visitor data is fetched, so concurrent resolves send one request.
     pub(crate) visitor_prime: tokio::sync::Mutex<()>,
 }
@@ -108,6 +110,7 @@ impl InnerTubeClient {
             auth: Mutex::new(auth),
             guest_companion: Mutex::new(None),
             retired_clients: RetiredClients::default(),
+            failing_clients: FailingClients::default(),
             visitor_prime: tokio::sync::Mutex::new(()),
         }
     }

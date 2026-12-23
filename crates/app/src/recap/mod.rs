@@ -8,10 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::{
-    Column, Row, Space, Stack, button, column, container, mouse_area, opaque, pin, progress_bar,
-    row, stack, svg, text,
+    Column, Row, Space, Stack, column, container, mouse_area, opaque, pin, progress_bar, row,
+    stack, svg, text,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size,

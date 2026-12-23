@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch: # builds the packages without a release, as artifacts
 
+permissions:
+  contents: read
+
 jobs:
   check:
     strategy:
@@ -17,7 +20,7 @@ jobs:
     permissions:
       contents: write # a v* tag uploads the packages to its release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       # libmpv 2.0 (mpv 0.35) or newer: Ubuntu 24.04 ships 0.37.
       # WebKitGTK and GTK: the sign-in window. D-Bus: tao.
       - name: Install system libraries
@@ -25,17 +28,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libmpv-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
         if: runner.os == 'Windows'
       - name: Install libmpv
         if: runner.os == 'Windows'
         run: ./packaging/windows/libmpv.ps1
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
         with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
@@ -72,7 +76,7 @@ jobs:
           $app = Start-Process target\release\woofmusic.exe -PassThru
           if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'the app did not quit within 2 minutes' }
           if (-not (Test-Path windows-home.png)) { throw "the app quit with code $($app.ExitCode) and saved no picture" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: woofmusic-${{ runner.os }}
@@ -81,7 +85,7 @@ jobs:
             target/installer/*.exe
             windows-home.png
           if-no-files-found: ignore
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: |
@@ -99,18 +103,18 @@ jobs:
     permissions:
       contents: write # a v* tag uploads the package to its release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Install Flatpak
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder
       - run: packaging/linux/flatpak.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: woofmusic-flatpak
           path: WoofMusic-x86_64.flatpak
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: WoofMusic-x86_64.flatpak

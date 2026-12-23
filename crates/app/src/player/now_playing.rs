@@ -4,11 +4,11 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{
-    Column, Space, button, column, container, mouse_area, progress_bar, rich_text, row, scrollable,
-    text,
+    Column, Space, column, container, mouse_area, progress_bar, rich_text, row, scrollable, text,
 };
 use iced::{Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians};
 use trop::network::models::yt_item::SongItem;
@@ -627,6 +627,7 @@ pub fn lift<'a>(content: Element<'a, Message>, lifted: bool) -> Element<'a, Mess
 
 /// The Up Next card's body: the queue from its song `first` on, the current
 /// one in the accent, reordered by their grips. `width` is the list's.
+#[expect(clippy::too_many_arguments)]
 pub fn queue<'a>(
     covers: &'a Covers,
     state: &virtual_list::State,
@@ -635,6 +636,7 @@ pub fn queue<'a>(
     first: usize,
     drag: Option<QueueDrag>,
     width: f32,
+    end: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let text_width = width - QUEUE_CHROME - tiles::SCROLLBAR;
     let list = {
@@ -665,6 +667,7 @@ pub fn queue<'a>(
                     row![container(track).width(Length::Fill), grip].align_y(Alignment::Center);
                 lift(content.into(), lifted)
             },
+            end,
             Message::QueueScrolled,
         )
     };

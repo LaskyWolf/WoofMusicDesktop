@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use iced::widget::{Space, column, scrollable};
+use iced::widget::{Space, keyed, scrollable};
 use iced::{Element, Length, Padding};
 
 use crate::theme;
@@ -30,6 +30,8 @@ impl State {
 }
 
 /// `id` lets a scroll operation move the list (`iced::widget::operation::scroll_to`).
+/// `end` comes after the last row.
+#[expect(clippy::too_many_arguments)]
 pub fn view<'a, Message: 'a>(
     state: &State,
     id: &'static str,
@@ -37,6 +39,7 @@ pub fn view<'a, Message: 'a>(
     row_height: f32,
     padding: Padding,
     row: impl Fn(usize) -> Element<'a, Message>,
+    end: Option<Element<'a, Message>>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
     // Before the first scroll event the viewport height is unknown: assume a tall window.
@@ -48,11 +51,14 @@ pub fn view<'a, Message: 'a>(
     let range = visible_range(len, row_height, state.offset_y - padding.top, viewport);
     let above = range.start as f32 * row_height;
     let below = (len - range.end) as f32 * row_height;
-    let rows = range.map(row);
+    // Each row keeps its state, the focus too, as the rows built move on.
+    let rows = range.map(|index| (index, row(index)));
     scrollable(
-        column![Space::new().height(above)]
+        keyed::Column::new()
+            .push(usize::MAX, Space::new().height(above))
             .extend(rows)
-            .push(Space::new().height(below))
+            .push(usize::MAX - 1, Space::new().height(below))
+            .push_maybe(usize::MAX - 2, end)
             .width(Length::Fill)
             .padding(padding),
     )

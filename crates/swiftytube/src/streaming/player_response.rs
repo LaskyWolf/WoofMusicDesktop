@@ -212,6 +212,8 @@ pub struct VideoDetails {
     pub music_video_type: Option<String>,
     pub view_count: Option<String>,
     pub thumbnail: Option<ThumbnailInfo>,
+    /// Broadcasting right now.
+    pub is_live: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

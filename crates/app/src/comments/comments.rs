@@ -5,10 +5,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::scrollable::Viewport;
 use iced::widget::{
-    Column, Row, button, column, container, rich_text, row, scrollable, svg, text, text_input,
+    Column, Row, column, container, rich_text, row, scrollable, svg, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Task};
 use swiftytube::youtube::comment_models::{

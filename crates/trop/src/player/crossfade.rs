@@ -39,6 +39,11 @@ pub const HEAD_SECONDS: f64 = 45.0;
 pub const PLAN_DELAY: f64 = 10.0;
 /// Steps a timed AutoMix's effects run over: its fade split into this many "beats".
 pub const TIMED_BEATS: usize = 16;
+/// How many songs in a row may end on their own with AutoMix on, because the
+/// next one is too hard to mix.
+pub const MAX_NORMAL_ENDINGS: usize = 2;
+/// A song heard this close to its end played to it, in seconds.
+const ENDED_WITHIN: f64 = 2.0;
 /// How many AutoMixes a style sits out after it plays, when others fit.
 const RECENT_STYLES: usize = 3;
 /// How long before the transition the next song is loaded so it is buffered in time.
@@ -260,6 +265,12 @@ pub struct Crossfade {
     recent_styles: Vec<Style>,
     /// The last few transitions, newest first.
     history: Vec<Transition>,
+    /// Song and next song too hard to mix: the first one plays to its end.
+    ending: Option<(String, String)>,
+    /// Songs in a row that played to their end with AutoMix on.
+    normal_endings: usize,
+    /// The playing song, and where it was at the last tick it played.
+    heard: Option<(String, f64)>,
 }
 
 impl Crossfade {
@@ -350,7 +361,28 @@ impl Crossfade {
         if let Some(id) = np.video_id
             && self.song_settings.as_ref().map(|(s, _)| s.as_str()) != Some(id)
         {
+            self.count_ending();
             self.song_settings = Some((id.to_string(), settings.clone()));
+        }
+        if let Some(id) = np.video_id
+            && np.is_playing
+            && np.duration > 0.0
+        {
+            self.heard = Some((id.to_string(), np.duration - np.current_time));
+        }
+    }
+
+    /// Another song plays: counts the one before it when it played to its
+    /// end. A skipped one doesn't count, a mixed one starts the count over.
+    fn count_ending(&mut self) {
+        self.ending = None;
+        let ended = self
+            .heard
+            .take()
+            .is_some_and(|(_, left)| left <= ENDED_WITHIN);
+        let auto_mix = (self.song_settings.as_ref()).is_some_and(|(_, s)| s.auto_mix_enabled);
+        if ended && auto_mix {
+            self.normal_endings += 1;
         }
     }
 
@@ -389,6 +421,9 @@ impl Crossfade {
     /// Idle: asks for a plan once the song has played `PLAN_DELAY` seconds.
     fn start_planning(&mut self, current: &str, next: &str, np: &NowPlayingState) -> Action {
         if np.current_time < PLAN_DELAY || self.failed_for.as_deref() == Some(current) {
+            return Action::None;
+        }
+        if (self.ending.as_ref()).is_some_and(|(from, to)| from == current && to == next) {
             return Action::None;
         }
         self.phase = Phase::Planning;
@@ -532,6 +567,15 @@ impl Crossfade {
             .unwrap_or_default();
         let tail_start = (duration - TAIL_SECONDS).max(0.0);
         let (mix, fallback) = pick_mix(&settings, duration, tail, tail_start, head, now);
+        if settings.auto_mix_enabled
+            && self.normal_endings < MAX_NORMAL_ENDINGS
+            && let (Some(tail), Some(head)) = (tail, head)
+            && let Some(clash) = mix_planner::too_hard(&mix, tail, head)
+        {
+            let reason = format!("{}, {clash}", auto_mix_blocker(Some(tail), Some(head)));
+            self.end_normally(from, to, &reason);
+            return None;
+        }
         if mix.fade_start < now + MIN_LEAD {
             self.plan_too_late(from, &to, duration, now);
             return None;
@@ -567,6 +611,17 @@ impl Crossfade {
             fallback,
         });
         self.plan.as_ref()
+    }
+
+    /// The next song is too hard to mix: this one plays to its end.
+    fn end_normally(&mut self, from: String, to: String, reason: &str) {
+        log::info!("Transition: the song ends normally ({reason})");
+        self.record(
+            format!("Transition to {to}"),
+            Some(format!("ended normally, too hard to mix: {reason}")),
+        );
+        self.ending = Some((from, to));
+        self.phase = Phase::Idle;
     }
 
     /// The plan came too late to load the next song: the song ends normally.
@@ -657,6 +712,8 @@ impl Crossfade {
             return false;
         }
         self.promoted = true;
+        self.normal_endings = 0;
+        self.heard = None;
         true
     }
 
@@ -809,14 +866,15 @@ pub fn auto_mix_blocker(tail: Option<&TrackAnalysis>, head: Option<&TrackAnalysi
     let Some(head) = head else {
         return "the next song could not be analysed".into();
     };
-    let Some(out_bpm) = tail.bpm else {
+    if tail.bpm.is_none() {
         return "no steady beat in the outgoing song".into();
-    };
-    let Some(in_bpm) = head.bpm else {
+    }
+    if head.bpm.is_none() {
         return "no steady beat in the next song".into();
-    };
-    let gap = (out_bpm / mix_planner::matching_bpm(out_bpm, in_bpm) - 1.0).abs();
-    if gap > mix_planner::MAX_TEMPO_MATCH {
+    }
+    if let Some(gap) = mix_planner::tempo_gap(tail, head)
+        && gap > mix_planner::MAX_TEMPO_MATCH
+    {
         return format!("tempo gap of {}%", (gap * 100.0).round() as i64);
     }
     "no room for a mix before the song goes quiet".into()

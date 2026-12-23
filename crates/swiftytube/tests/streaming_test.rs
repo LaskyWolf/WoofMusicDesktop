@@ -14,7 +14,7 @@ use swiftytube::streaming::player_response::{Format, PlayerResponse};
 use swiftytube::streaming::stream_cache::StreamCache;
 use swiftytube::streaming::stream_fallback::StreamFallback;
 use swiftytube::streaming::stream_resolver::{
-    StreamResolveOptions, StreamResolveProviders, StreamResolver,
+    StreamCheck, StreamResolveOptions, StreamResolveProviders, StreamResolver,
 };
 
 /// Anonymized VISIONOS /player response ("Beat It", art track): URLs replaced, no visitorData.
@@ -310,6 +310,7 @@ fn stream_cache_tolerates_an_absurd_expiry() {
         muxed_width: None,
         muxed_height: None,
         loudness_db: None,
+        is_live: false,
     };
     let cache = StreamCache::default();
     cache.set("abcdefghijk", result.clone());
@@ -574,6 +575,7 @@ fn chain_progress_skips_direct_clients_after_a_rate_limit_and_retired_ones() {
     progress.note(
         &unplayable("YouTube is no longer supported in this application or device."),
         &YouTubeClient::TV_HTML5,
+        None,
     );
     assert!(progress.should_skip(&YouTubeClient::TV_HTML5));
     assert!(!progress.should_skip(&YouTubeClient::IOS));
@@ -583,9 +585,24 @@ fn chain_progress_skips_direct_clients_after_a_rate_limit_and_retired_ones() {
     progress.note(
         &unplayable("This content isn't available, try again later."),
         &YouTubeClient::VISION_OS,
+        None,
     );
     assert!(progress.should_skip(&YouTubeClient::IOS));
     assert!(!progress.should_skip(&YouTubeClient::WEB_REMIX));
+    // A bot check is kept as the reason when no later client can play.
+    progress.note(
+        &unplayable("Sign in to confirm you\u{2019}re not a bot"),
+        &YouTubeClient::VISION_OS,
+        None,
+    );
+    progress.note(&StreamError::NoStreams, &YouTubeClient::WEB_REMIX, None);
+    assert!(
+        progress
+            .bot_check
+            .as_deref()
+            .unwrap()
+            .ends_with("not a bot")
+    );
     // The rate limit lasts one resolve.
     assert!(!ChainProgress::new(&retired).should_skip(&YouTubeClient::IOS));
 }
@@ -663,4 +680,350 @@ async fn resolve_first_valid_primes_visitor_data_and_stops_direct_clients_when_r
         matches!(&error, StreamError::Unplayable { reason } if reason.contains("try again later")),
         "{error:?}"
     );
+}
+
+#[test]
+fn hostile_video_sizes_do_not_crash_the_video_choice() {
+    let huge = muxed(22, i64::MAX, i64::MAX, "video/mp4; codecs=\"avc1.64001F\"");
+    let normal = muxed(18, 640, 360, "video/mp4; codecs=\"avc1.42001E\"");
+    assert!(FormatSelector::best_video_format(&[huge, normal], VideoQuality::Auto).is_some());
+    let audio = |itag, channels| Format {
+        itag: Some(itag),
+        audio_channels: Some(channels),
+        ..Format::default()
+    };
+    // An unreal channel count scores like stereo.
+    let formats = [audio(1, i64::MAX), audio(2, 6)];
+    let best = FormatSelector::best_audio_format(&formats, AudioQuality::Auto).unwrap();
+    assert_eq!(best.itag, Some(2));
+}
+
+// MARK: - StreamCheckTests.swift
+
+#[tokio::test]
+async fn stream_check_tells_a_refusal_from_no_answer_and_reads_the_streams_end() {
+    // Serves only the start of the stream, like a cut-short ANDROID_VR URL.
+    let session = Session::mock(|request| {
+        let is_start = request.headers()["Range"] == "bytes=0-1023";
+        HttpResponse {
+            status: if is_start { 206 } else { 403 },
+            ..HttpResponse::default()
+        }
+    });
+    let check = async |url| StreamResolver::check_stream(url, &session, None, None).await;
+    assert_eq!(check("https://stub.test/ok").await, StreamCheck::Opens);
+    assert_eq!(
+        check("https://stub.test/cut?clen=3000000").await,
+        StreamCheck::Refused { status: 403 }
+    );
+    assert_eq!(check("not a url").await, StreamCheck::Refused { status: 0 });
+    assert!(StreamResolver::validate_stream("https://stub.test/ok", &session, None, None).await);
+    assert!(
+        !StreamResolver::validate_stream("https://stub.test/x?clen=2000", &session, None, None)
+            .await
+    );
+    // Nothing listens on a port that was just released.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let url = format!("http://127.0.0.1:{port}/");
+    assert_eq!(
+        StreamResolver::check_stream(&url, &Session::shared(), None, None).await,
+        StreamCheck::Unreachable
+    );
+}
+
+// MARK: - FailingClientsTests.swift
+
+mod failing_clients {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use swiftytube::core::youtube_client::YouTubeClient;
+    use swiftytube::streaming::client_fallback_chain::FallbackClient;
+    use swiftytube::streaming::client_health::{ChainProgress, FailingClients, RetiredClients};
+    use swiftytube::streaming::stream_error::StreamError;
+    use swiftytube::streaming::stream_resolver::StreamCheck;
+
+    const VISION: YouTubeClient = YouTubeClient::VISION_OS;
+    const ANDROID: YouTubeClient = YouTubeClient::ANDROID_VR_1_65_10;
+    const WEB: YouTubeClient = YouTubeClient::WEB_REMIX;
+
+    fn chain(clients: [YouTubeClient; 3]) -> Vec<FallbackClient> {
+        clients.map(|c| FallbackClient::new(c, false)).to_vec()
+    }
+
+    /// Clients on a clock the test moves by hand
+    fn on_test_clock() -> (FailingClients, impl Fn(Duration)) {
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let read = clock.clone();
+        let failing = FailingClients::new(move || *read.lock().unwrap());
+        (failing, move |by| *clock.lock().unwrap() += by)
+    }
+
+    #[test]
+    fn two_failures_in_a_row_send_a_client_last_until_it_succeeds() {
+        let failing = FailingClients::default();
+        let normal = chain([VISION, ANDROID, WEB]);
+        failing.failed(&VISION, false);
+        assert_eq!(failing.ordered(&normal), normal);
+        failing.failed(&VISION, false);
+        assert_eq!(failing.ordered(&normal), chain([ANDROID, WEB, VISION]));
+        failing.succeeded(&VISION);
+        assert_eq!(failing.ordered(&normal), normal);
+    }
+
+    #[test]
+    fn cooldowns_end_and_old_failures_are_forgotten() {
+        let (failing, advance) = on_test_clock();
+        failing.failed(&VISION, true);
+        assert!(failing.is_cooling_down(&VISION));
+        advance(FailingClients::REJECTED_URL_COOLDOWN);
+        assert!(!failing.is_cooling_down(&VISION));
+
+        failing.failed(&WEB, false);
+        advance(FailingClients::MEMORY);
+        failing.failed(&WEB, false);
+        assert!(!failing.is_cooling_down(&WEB));
+    }
+
+    #[test]
+    fn the_order_stays_when_every_client_is_failing() {
+        let failing = FailingClients::default();
+        let normal = chain([VISION, ANDROID, WEB]);
+        for entry in &normal {
+            failing.failed(&entry.client, true);
+        }
+        assert_eq!(failing.ordered(&normal), normal);
+    }
+
+    #[test]
+    fn youtubes_answers_about_a_video_do_not_count_against_the_client() {
+        let failing = FailingClients::default();
+        let retired = RetiredClients::default();
+        let mut progress = ChainProgress::new(&retired);
+        let unavailable = StreamError::Unplayable {
+            reason: "Video unavailable".into(),
+        };
+        for _ in 0..3 {
+            progress.note(&unavailable, &VISION, Some(&failing));
+        }
+        assert!(!failing.is_cooling_down(&VISION));
+        for _ in 0..2 {
+            progress.note(&StreamError::NoStreams, &VISION, Some(&failing));
+        }
+        assert!(failing.is_cooling_down(&VISION));
+    }
+
+    #[test]
+    fn only_a_refused_url_starts_the_long_cooldown() {
+        let failing = FailingClients::default();
+        failing.failed_after(&VISION, StreamCheck::Opens);
+        failing.failed_after(&VISION, StreamCheck::Unreachable);
+        assert!(!failing.is_cooling_down(&VISION));
+        failing.failed_after(&VISION, StreamCheck::Unreachable);
+        assert!(failing.is_cooling_down(&VISION));
+
+        failing.failed_after(&WEB, StreamCheck::Refused { status: 403 });
+        assert!(failing.is_cooling_down(&WEB));
+
+        // A busy googlevideo is one ordinary failure, not a rejected URL
+        failing.failed_after(&ANDROID, StreamCheck::Refused { status: 503 });
+        assert!(!failing.is_cooling_down(&ANDROID));
+        failing.failed_after(&ANDROID, StreamCheck::Refused { status: 429 });
+        assert!(failing.is_cooling_down(&ANDROID));
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_keeps_failing_is_asked_last_and_never_replaced_by_a_new_guest() {
+    use std::sync::{Arc, Mutex};
+    use swiftytube::streaming::client_fallback_chain::FallbackClient;
+    use swiftytube::streaming::stream_fallback::{FallbackPolicy, StreamResolveRequest};
+
+    // What VISIONOS answers; every other client plays.
+    let vision = Arc::new(Mutex::new((200, "not json")));
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (answer, sink) = (vision.clone(), asked.clone());
+    let playable = fixture_text();
+    let session = Session::mock(move |request| {
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        let client = body["context"]["client"]["clientName"].as_str().unwrap();
+        let endpoint = request.url().path().rsplit('/').next().unwrap();
+        sink.lock().unwrap().push(format!("{endpoint}:{client}"));
+        let (status, data) = match client {
+            "VISIONOS" => {
+                let (status, text) = *answer.lock().unwrap();
+                (status, text.as_bytes().to_vec())
+            }
+            _ => (200, playable.clone()),
+        };
+        HttpResponse {
+            status,
+            data,
+            ..HttpResponse::default()
+        }
+    });
+    let auth = AuthState {
+        visitor_data: Some("visitor".into()),
+        ..AuthState::guest()
+    };
+    let inner_tube = InnerTubeClient::with_session(SwiftyTubeConfig::music(), auth, session);
+    let request = StreamResolveRequest {
+        video_id: "WlTlUseVt7E".into(),
+        chain: vec![
+            FallbackClient::new(YouTubeClient::VISION_OS, true),
+            FallbackClient::new(YouTubeClient::WEB_REMIX, true),
+        ],
+        options: StreamResolveOptions::default(),
+        policy: FallbackPolicy {
+            use_cache: false,
+            validate_streams: false,
+            ..FallbackPolicy::PLAYBACK
+        },
+    };
+    let resolve = async || {
+        asked.lock().unwrap().clear();
+        let (cache, providers) = (StreamCache::default(), StreamResolveProviders::none());
+        let result =
+            StreamFallback::resolve_first_valid(&request, &inner_tube, &cache, &providers).await;
+        assert_eq!(result.unwrap().client_name, "WEB_REMIX");
+        asked.lock().unwrap().clone()
+    };
+
+    // A bot check or a refused guest goes on to the next client: no new guest is made.
+    let both = ["player:VISIONOS", "player:WEB_REMIX"];
+    *vision.lock().unwrap() = (
+        200,
+        r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you’re not a bot"}}"#,
+    );
+    for _ in 0..3 {
+        assert_eq!(resolve().await, both);
+    }
+    *vision.lock().unwrap() = (400, r#"{"error":{"status":"FAILED_PRECONDITION"}}"#);
+    assert_eq!(resolve().await, both);
+
+    // An HLS answer counts as working, so the failures either side aren't in a row.
+    *vision.lock().unwrap() = (
+        200,
+        r#"{"playabilityStatus":{"status":"OK"},"streamingData":{"hlsManifestUrl":"https://stub.test/m.m3u8"}}"#,
+    );
+    let video =
+        StreamFallback::resolve_video(&request, &inner_tube, &StreamResolveProviders::none())
+            .await
+            .unwrap();
+    assert_eq!(
+        video,
+        swiftytube::streaming::stream_fallback::VideoStream::Hls("https://stub.test/m.m3u8".into())
+    );
+    *vision.lock().unwrap() = (200, "not json");
+    assert_eq!(resolve().await, both);
+    assert_eq!(resolve().await, both);
+    // Twice in a row now: asked last, so not at all while WEB_REMIX plays.
+    assert_eq!(resolve().await, ["player:WEB_REMIX"]);
+}
+
+// MARK: - HLSMultivariantPlaylistTests.swift and LiveStreamResolveTests.swift
+
+const LIVE_PLAYLIST: &str = r#"#EXTM3U
+#EXT-X-MEDIA:URI="https://m.test/audio233.m3u8",TYPE=AUDIO,GROUP-ID="233",NAME="Default",DEFAULT=YES
+#EXT-X-MEDIA:URI="audio234.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=507418,CODECS="avc1.4D4015,mp4a.40.5",RESOLUTION=426x240,AUDIO="233"
+https://m.test/240.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4561186,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,AUDIO="234"
+https://m.test/1080.m3u8
+"#;
+
+#[test]
+fn hls_playlist_gives_variants_and_the_best_variants_audio() {
+    use swiftytube::streaming::hls_multivariant_playlist::{
+        HLSAudioRendition, HLSMultivariantPlaylist, HLSVariant,
+    };
+
+    let variants = HLSMultivariantPlaylist::variants(LIVE_PLAYLIST);
+    assert_eq!(variants.len(), 2);
+    assert_eq!(
+        variants[0],
+        HLSVariant {
+            bandwidth: 507_418,
+            width: Some(426),
+            height: Some(240),
+            uri: "https://m.test/240.m3u8".into(),
+        }
+    );
+    let base = reqwest::Url::parse("https://m.test/api/master.m3u8").unwrap();
+    assert_eq!(
+        HLSMultivariantPlaylist::best_audio_rendition(LIVE_PLAYLIST, &base),
+        Some(HLSAudioRendition {
+            uri: "https://m.test/api/audio234.m3u8".into(),
+            codec: Some("mp4a.40.2".into()),
+        })
+    );
+    // Muxed variants without audio renditions leave nothing to pick
+    let muxed =
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1,mp4a.40.2\"\nhttps://m/a.m3u8\n";
+    assert_eq!(
+        HLSMultivariantPlaylist::best_audio_rendition(muxed, &base),
+        None
+    );
+    let attributes = HLSMultivariantPlaylist::attributes(r#"BANDWIDTH=1,CODECS="a,b",AUDIO="x""#);
+    assert_eq!(attributes.len(), 3);
+    assert_eq!(attributes["CODECS"], "a,b");
+    assert_eq!(attributes["AUDIO"], "x");
+}
+
+#[tokio::test]
+async fn a_live_stream_plays_its_hls_audio_and_cannot_be_downloaded() {
+    use swiftytube::streaming::stream_error::StreamError;
+
+    const MANIFEST: &str = "https://manifest.test/hls/index.m3u8";
+    let resolve = async |manifest: Option<&str>, playlist: &'static str, for_download| {
+        // A live answer: adaptive URLs with no length, and no duration
+        let player = serde_json::to_vec(&serde_json::json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": { "expiresInSeconds": "21540", "hlsManifestUrl": manifest, "adaptiveFormats": [
+                { "itag": 140, "url": "https://stub.test/140", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 144000 },
+            ] },
+            "videoDetails": { "videoId": "liveStation", "title": "24/7 Station", "lengthSeconds": "0", "isLive": true },
+        }))
+        .unwrap();
+        let session = Session::mock(move |request| HttpResponse {
+            status: 200,
+            data: if request.url().host_str() == Some("manifest.test") {
+                playlist.as_bytes().to_vec()
+            } else {
+                player.clone()
+            },
+            ..HttpResponse::default()
+        });
+        StreamResolver::resolve(
+            "liveStation",
+            YouTubeClient::VISION_OS,
+            &InnerTubeClient::with_session(SwiftyTubeConfig::music(), AuthState::guest(), session),
+            &StreamResolveOptions {
+                for_download,
+                ..StreamResolveOptions::default()
+            },
+            &StreamResolveProviders::none(),
+        )
+        .await
+    };
+
+    let live = resolve(Some(MANIFEST), LIVE_PLAYLIST, false).await.unwrap();
+    assert_eq!(live.stream_url, "https://manifest.test/hls/audio234.m3u8");
+    assert!(live.mime_type.contains("mp4a.40.2"));
+    assert_eq!(live.duration, None);
+    assert!(live.is_live);
+    assert_eq!(live.title.as_deref(), Some("24/7 Station"));
+    assert_eq!(live.muxed_stream_url.as_deref(), Some(MANIFEST));
+
+    // No separate audio: the whole manifest.
+    let whole = resolve(Some(MANIFEST), "#EXTM3U\n", false).await.unwrap();
+    assert_eq!(whole.stream_url, MANIFEST);
+
+    let no_manifest = resolve(None, LIVE_PLAYLIST, false).await;
+    assert!(matches!(no_manifest, Err(StreamError::NoSuitableFormat)));
+    let download = resolve(Some(MANIFEST), LIVE_PLAYLIST, true).await;
+    assert!(matches!(download, Err(StreamError::Unplayable { .. })));
 }

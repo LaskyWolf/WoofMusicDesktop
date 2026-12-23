@@ -32,14 +32,15 @@ pub fn vote<'a, Message: Clone + 'a>(
     empty: Color,
     on_press: Message,
 ) -> Element<'a, Message> {
-    Element::new(Vote {
+    let vote = Element::new(Vote {
         art,
         on,
         size,
         hit,
         empty,
         on_press,
-    })
+    });
+    super::focus::stop(vote, hit / 2.0)
 }
 
 struct Vote<Message> {

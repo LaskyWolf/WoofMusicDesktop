@@ -11,7 +11,7 @@ pub struct CountFormat;
 impl CountFormat {
     /// Parses view counts like "1.2M views", "500K views", "12,345 views" into an
     /// integer. The "views" word is required, so years and bare numbers in a
-    /// subtitle never read as counts.
+    /// subtitle never read as counts. None when it doesn't fit `i64`.
     pub fn parse_compact_count(text: &str) -> Option<i64> {
         let captures = COMPACT_PATTERN.captures(text.trim())?;
         let number: f64 = captures[1].replace(',', "").parse().ok()?;
@@ -22,7 +22,11 @@ impl CountFormat {
             "T" => 1e12,
             _ => 1.0,
         };
-        Some((number * multiplier) as i64)
+        // `as` would clamp an out-of-range count instead of rejecting it.
+        let count = number * multiplier;
+        (0.0..2f64.powi(63))
+            .contains(&count)
+            .then_some(count as i64)
     }
 }
 

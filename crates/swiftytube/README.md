@@ -67,7 +67,18 @@ Not yet, each in its own folder when its milestone starts:
 
 SwiftyTube now keeps its files in `Shared/`, `Music/` and `YouTube/`. This crate keeps the older folders: `Music/Sync/` and `Music/Parsers/` files go in `src/sync/` (`YouTubeMusicWatchParser.swift` → `youtube_music_watch_parser.rs`).
 
-Not ported from 0.1.5 (`SWIFTYTUBE_COMMIT` is past them; port them from `git log` when wanted): audio track language choice (`AudioTrack`), the video height cap, brand channel `pageId` and multi-login `authUser`, `trustRecentlyValidatedClients`, the on-disk `DurationCache`, playlist description and privacy edits, comment attachments and replies, and the video-site features (HLS live, Shorts, live chat, posts, feeds).
+Not ported from 0.1.5 (`SWIFTYTUBE_COMMIT` is past them; port them from `git log` when wanted): audio track language choice (`AudioTrack`), the video height cap, brand channel `pageId` and multi-login `authUser`, `trustRecentlyValidatedClients`, the on-disk `DurationCache`, playlist description and privacy edits, comment attachments and replies, and the video-site features (Shorts, live chat, posts, feeds).
+
+Not ported from 0.1.7:
+
+- Asking again as a new guest when YouTube refuses or bot-checks one: it works around YouTube's bot check, so this crate must not have it. A bot-checked client goes on to the next one in the chain, and the bot check is the reported reason.
+- `Shared/Streaming/Sabr/`: a second streaming protocol; the app plays plain stream URLs.
+- TV sign-in, with its token in `RequestBuilder`, `PlayerRequestOptions`, `StreamCache` and `StreamFallback`: the app signs in through YouTube Music.
+- Song uploads, with `ClientFallbackChain.uploads`: the app has no uploads.
+- Custom playlist cover edits: the app sends covers itself (`playlist_cover_uploader.rs` in `crates/trop`). `PlaylistEditAction` has no move actions either, as the app builds its own.
+- The YouTube Music page parsers and models (home, explore, album, item, podcast): `crates/trop` has its own. Of `YouTubeMusicPlaylistParser`, only `headerSongCount` is ported.
+- `YouTubeURLParser`, `mediaContentLength`, `HLSMultivariantPlaylist.variant(for:)` and `singleVariant`: nothing here uses them.
+- The YouTube video-site features in `YouTube/`: this is a music app.
 
 From `YouTube/`, `CommentModels` and `CommentsParser` are translated. The Report flow (`reportParams`, `CommentsParser+Report`) is left out, as WoofMusic has no Report item.
 

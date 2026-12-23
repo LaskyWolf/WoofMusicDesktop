@@ -353,6 +353,12 @@ pub struct SettingsStore {
     /// A radio of the last song plays when the queue runs out.
     #[serde(rename = "settings.autoplaySimilar")]
     pub autoplay_similar: bool,
+    /// A radio gets more songs when it is about to run out.
+    #[serde(rename = "settings.infiniteRadio")]
+    pub infinite_radio: bool,
+    /// Picking another song while one plays fades between the two.
+    #[serde(rename = "settings.fadeOnSwitch")]
+    pub fade_on_switch: bool,
     /// The queue, shuffle and repeat come back at launch.
     #[serde(rename = "settings.persistQueue")]
     pub persist_queue: bool,
@@ -461,6 +467,8 @@ impl Default for SettingsStore {
             persistent_play_pause: false,
             hide_videos: false,
             autoplay_similar: true,
+            infinite_radio: true,
+            fade_on_switch: true,
             persist_queue: false,
             download_quality: DownloadQuality::Auto,
             auto_download_on_like: false,

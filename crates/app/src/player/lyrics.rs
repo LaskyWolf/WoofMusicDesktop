@@ -5,10 +5,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, opaque, row, scrollable, slider, stack,
-    text, text_editor, text_input, toggler,
+    Space, column, container, image, mouse_area, opaque, row, scrollable, slider, stack, text,
+    text_editor, text_input, toggler,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Subscription, Task,
@@ -733,7 +734,7 @@ impl State {
         if self.menu_open {
             let catcher = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                 .on_press(crate::Message::Lyrics(Message::CloseMenu));
-            layers = layers.push(catcher).push(
+            layers = layers.push(opaque(catcher)).push(
                 container(opaque(self.menu(lyrics, video_id, prefs))).align_right(Length::Fill),
             );
         }
@@ -857,9 +858,13 @@ impl State {
             offset_title,
             row![
                 step(MINUS, -0.05),
-                slider(-3.0..=3.0, offset.clamp(-3.0, 3.0), set_offset)
-                    .step(0.1)
-                    .style(crate::seek_style),
+                crate::design::focus::slides(
+                    1,
+                    None,
+                    slider(-3.0..=3.0, offset.clamp(-3.0, 3.0), set_offset)
+                        .step(0.1)
+                        .style(crate::seek_style)
+                ),
                 step(PLUS, 0.05),
             ]
             .spacing(6)
@@ -1140,10 +1145,13 @@ fn switch_row<'a>(
     let title = column![text(label).size(14).font(theme::weight(Weight::Medium))].push(note);
     row![
         title.width(Length::Fill),
-        toggler(on)
-            .on_toggle(message)
-            .size(20)
-            .style(crate::settings::toggle_style),
+        crate::design::focus::stop(
+            toggler(on)
+                .on_toggle(message)
+                .size(20)
+                .style(crate::settings::toggle_style),
+            10.0
+        ),
     ]
     .spacing(12)
     .padding([8, 14])

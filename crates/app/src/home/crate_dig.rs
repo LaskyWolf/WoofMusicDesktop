@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use ::image::{DynamicImage, RgbaImage, imageops};
 use iced::font::Weight;
 use iced::mouse::{self, ScrollDelta};
 use iced::widget::canvas::{self, Action, Canvas, Geometry};
 use iced::widget::image::Handle;
-use iced::widget::{Space, button, column, container, image, row, stack, svg, text};
+use iced::widget::{Space, column, container, image, row, stack, svg, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Event, Length, Padding, Point,
     Rectangle, Size, Subscription, Task, Vector, border, window,

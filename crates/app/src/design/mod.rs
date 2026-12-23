@@ -5,6 +5,7 @@ pub(crate) mod backdrop;
 pub(crate) mod corners;
 pub(crate) mod drag;
 pub(crate) mod fade;
+pub(crate) mod focus;
 pub(crate) mod frame;
 pub(crate) mod glass;
 pub(crate) mod glide;

@@ -225,9 +225,13 @@ impl Crop {
             photo,
             row![
                 text("Zoom").size(13).color(theme::secondary()),
-                slider(1.0..=MAX_ZOOM, self.zoom, move |zoom| msg(Msg::Zoom(zoom)))
-                    .step(0.01_f32)
-                    .style(crate::seek_style),
+                crate::design::focus::slides(
+                    10,
+                    None,
+                    slider(1.0..=MAX_ZOOM, self.zoom, move |zoom| msg(Msg::Zoom(zoom)))
+                        .step(0.01_f32)
+                        .style(crate::seek_style)
+                ),
                 tool("Flip", icons::FLIP, Msg::Flip),
                 tool("Rotate", icons::TURN, Msg::Turn),
             ]

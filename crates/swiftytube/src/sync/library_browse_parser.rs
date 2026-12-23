@@ -313,7 +313,8 @@ impl LibraryBrowseParser {
             .filter(|run| {
                 let trimmed = run.trim();
                 let lower = trimmed.to_lowercase();
-                trimmed != " • "
+                !trimmed.is_empty()
+                    && trimmed != "•"
                     && !trimmed.starts_with("http")
                     && !NON_ARTIST_LABELS.contains(&lower.as_str())
                     && !CONJUNCTIONS.contains(&lower.as_str())

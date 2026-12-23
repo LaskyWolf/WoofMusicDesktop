@@ -149,7 +149,7 @@ impl LibrarySyncService {
     }
 
     /// Merges YTM's Liked Music auto-playlist (VLLM) into the permanent local
-    /// Liked Songs list, like Metrolist. The LM playlist row itself is
+    /// Liked Songs list. The LM playlist row itself is
     /// deleted right away so it never appears in the library. Reaching here
     /// means the fetch succeeded, so an empty remote is a verified "unliked
     /// everything" and the stale sweep runs regardless of count.

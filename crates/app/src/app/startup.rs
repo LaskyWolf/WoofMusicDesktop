@@ -152,6 +152,7 @@ impl App {
             link_request: 0,
             lyrics_extras: lyrics::State::new(services),
             stream_volume: None,
+            muted_from: None,
             settings,
             sync: sync::sync::State::load(),
             devices: devices::Devices::new(base_dir().map(|dir| dir.join("device_id"))),

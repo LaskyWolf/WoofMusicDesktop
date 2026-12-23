@@ -996,7 +996,7 @@ fn auto_mix_plans_and_falls_back() {
         panic!("no planning");
     };
     let far = TrackAnalysis {
-        bpm: Some(100.0),
+        bpm: Some(112.0),
         ..head()
     };
     let plan = cf
@@ -1012,7 +1012,7 @@ fn auto_mix_plans_and_falls_back() {
         )
         .cloned()
         .unwrap();
-    assert_eq!(plan.fallback.as_deref(), Some("tempo gap of 28%"));
+    assert_eq!(plan.fallback.as_deref(), Some("tempo gap of 14%"));
     assert!(!plan.mix.is_beat_matched());
     assert_eq!(plan.mix.fade_length, 6.0);
     // No common beat, still an effect: timed by the clock.
@@ -1254,5 +1254,212 @@ fn transition_settings_save_with_swift_keys() {
     assert_eq!(
         trop::player::crossfade::TransitionSettings::load(&path),
         Default::default()
+    );
+}
+
+// MARK: - Songs too hard to mix
+
+fn automix_on() -> TransitionSettings {
+    TransitionSettings {
+        auto_mix_enabled: true,
+        ..Default::default()
+    }
+}
+
+/// The next song at `bpm`, in `key`.
+fn next_song(bpm: Option<f64>, key: Option<Key>) -> TrackAnalysis {
+    TrackAnalysis { bpm, key, ..head() }
+}
+
+/// The playing song, 128 BPM in C major.
+fn in_c() -> TrackAnalysis {
+    TrackAnalysis {
+        key: Some(key(0, false)),
+        ..tail()
+    }
+}
+
+/// F sharp major is as far from C major as a key gets.
+fn clashing() -> Option<Key> {
+    Some(key(6, false))
+}
+
+/// `from` playing before `to`, `position` seconds into its 200.
+fn on<'a>(from: &'a str, to: &'a str, position: f64) -> NowPlayingState<'a> {
+    NowPlayingState {
+        video_id: Some(from),
+        next_video_id: Some(to),
+        ..playing(position)
+    }
+}
+
+/// Plans the transition from `from` to `to`; `None` when `from` ends normally.
+fn plan_next(cf: &mut Crossfade, from: &str, to: &str, next: &TrackAnalysis) -> Option<Plan> {
+    let Action::Plan { token, .. } = cf.tick(&on(from, to, 10.0), &automix_on()) else {
+        panic!("no planning for {from}");
+    };
+    let tail = in_c();
+    cf.plan_ready(token, "u", None, Some(&tail), Some(next), 10.0, true, None)
+        .cloned()
+}
+
+/// Runs the planned mix from `from` to `to`.
+fn mix(cf: &mut Crossfade, from: &str, to: &str, plan: &Plan) {
+    let start = plan.mix.fade_start;
+    let settings = automix_on();
+    let load = cf.tick(&on(from, to, start - 5.0), &settings);
+    assert!(matches!(load, Action::LoadIncoming(_)), "{load:?}");
+    assert!(cf.deck_loaded());
+    cf.tick(&on(from, to, start), &settings);
+    cf.begin();
+    assert!(cf.promote());
+    cf.complete(None);
+}
+
+#[test]
+fn only_songs_that_clash_twice_are_too_hard_to_mix() {
+    let timed = Mix::default();
+    let sung = Mix {
+        duck_until: Some(3.0),
+        ..Mix::default()
+    };
+    let hard = |mix: &Mix, bpm, key| mix_planner::too_hard(mix, &in_c(), &next_song(bpm, key));
+    let same = Some(key(0, false));
+    // Beats that can be matched are never too hard, whatever the keys.
+    assert_eq!(hard(&sung, Some(124.0), clashing()), None);
+    assert_eq!(hard(&sung, Some(64.0), clashing()), None, "half the tempo");
+    // Out of reach but near, with nothing else against it: an effect covers it.
+    assert_eq!(hard(&timed, Some(112.0), same), None);
+    assert_eq!(hard(&timed, Some(112.0), None), None, "no key found");
+    // Something else clashes too.
+    assert_eq!(
+        hard(&timed, Some(112.0), clashing()).as_deref(),
+        Some("keys clash")
+    );
+    assert_eq!(hard(&sung, Some(112.0), same).as_deref(), Some("both sing"));
+    assert_eq!(
+        hard(&timed, Some(100.0), same).as_deref(),
+        Some("tempos far apart")
+    );
+    assert_eq!(
+        hard(&sung, Some(100.0), clashing()).as_deref(),
+        Some("tempos far apart, keys clash, both sing")
+    );
+    // A song with no beat fits anything it doesn't clash with.
+    assert_eq!(hard(&timed, None, same), None);
+    assert_eq!(
+        hard(&timed, None, clashing()).as_deref(),
+        Some("keys clash")
+    );
+}
+
+#[test]
+fn at_most_two_songs_in_a_row_end_normally() {
+    let hard = next_song(Some(100.0), clashing());
+    let easy = next_song(Some(124.0), Some(key(0, false)));
+    let mut cf = Crossfade::new();
+    let ids: Vec<String> = (0..12).map(|i| format!("song{i}")).collect();
+    // Every next song is too hard: two end normally, the third is mixed anyway.
+    let mut ended = Vec::new();
+    for pair in ids.windows(2) {
+        let (from, to) = (pair[0].as_str(), pair[1].as_str());
+        match plan_next(&mut cf, from, to, &hard) {
+            Some(plan) => {
+                assert!(!plan.mix.is_beat_matched());
+                ended.push(false);
+                mix(&mut cf, from, to, &plan);
+            }
+            None => {
+                ended.push(true);
+                assert_eq!(cf.phase(), Phase::Idle);
+                // It plays to its end, asked again on every tick.
+                for position in [50.0, 150.0, 199.8] {
+                    let action = cf.tick(&on(from, to, position), &automix_on());
+                    assert_eq!(action, Action::None, "at {position}");
+                }
+            }
+        }
+    }
+    let expected: Vec<bool> = (0..11).map(|i| i % 3 != 2).collect();
+    assert_eq!(ended, expected);
+    // An easy pair is mixed whatever came before.
+    let plan = plan_next(&mut cf, &ids[11], "easy", &easy).expect("a mix");
+    assert!(plan.mix.is_beat_matched());
+}
+
+#[test]
+fn a_mix_starts_the_count_of_normal_endings_over() {
+    let hard = next_song(Some(100.0), clashing());
+    let easy = next_song(Some(124.0), Some(key(0, false)));
+    let mut cf = Crossfade::new();
+    assert!(plan_next(&mut cf, "a", "b", &hard).is_none());
+    cf.tick(&on("a", "b", 199.8), &automix_on());
+    let plan = plan_next(&mut cf, "b", "c", &easy).expect("a mix");
+    mix(&mut cf, "b", "c", &plan);
+    for (from, to) in [("c", "d"), ("d", "e")] {
+        assert!(plan_next(&mut cf, from, to, &hard).is_none(), "{from}");
+        cf.tick(&on(from, to, 199.8), &automix_on());
+    }
+    assert!(plan_next(&mut cf, "e", "f", &hard).is_some());
+}
+
+#[test]
+fn a_skipped_song_is_no_normal_ending() {
+    let hard = next_song(Some(100.0), clashing());
+    let mut cf = Crossfade::new();
+    // Each one is skipped a minute in.
+    for (from, to) in [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e")] {
+        assert!(plan_next(&mut cf, from, to, &hard).is_none(), "{from}");
+        cf.tick(&on(from, to, 60.0), &automix_on());
+    }
+}
+
+#[test]
+fn another_next_song_is_planned_again() {
+    let hard = next_song(Some(100.0), clashing());
+    let mut cf = Crossfade::new();
+    assert!(plan_next(&mut cf, "a", "b", &hard).is_none());
+    assert_eq!(cf.tick(&on("a", "b", 50.0), &automix_on()), Action::None);
+    // Play Next puts another song there.
+    let again = cf.tick(&on("a", "c", 51.0), &automix_on());
+    assert!(
+        matches!(again, Action::Plan { ref to, .. } if to == "c"),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn smart_crossfade_and_unknown_songs_never_end_normally() {
+    let hard = next_song(Some(100.0), clashing());
+    let mut cf = Crossfade::new();
+    let Action::Plan { token, .. } = cf.tick(&playing(10.0), &crossfade_on()) else {
+        panic!("no planning");
+    };
+    let tail = in_c();
+    let plan = cf.plan_ready(token, "u", None, Some(&tail), Some(&hard), 10.0, true, None);
+    assert!(plan.is_some(), "Smart Crossfade always fades");
+
+    // Not analysed: nothing says it's hard.
+    let mut cf = Crossfade::new();
+    let Action::Plan { token, .. } = cf.tick(&playing(10.0), &automix_on()) else {
+        panic!("no planning");
+    };
+    assert!(
+        cf.plan_ready(token, "u", None, None, Some(&hard), 10.0, true, None)
+            .is_some()
+    );
+}
+
+#[test]
+fn diagnostics_say_why_a_song_ended_normally() {
+    let hard = next_song(Some(100.0), clashing());
+    let mut cf = Crossfade::new();
+    assert!(plan_next(&mut cf, "a", "b", &hard).is_none());
+    assert_eq!(cf.history().len(), 1);
+    let one = &cf.history()[0];
+    assert_eq!(one.plan, "Transition to b");
+    assert_eq!(
+        one.outcome.as_deref(),
+        Some("ended normally, too hard to mix: tempo gap of 28%, tempos far apart, keys clash")
     );
 }

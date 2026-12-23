@@ -13,7 +13,16 @@ It plays YouTube Music with the same Google account, library and playlists as Wo
 
 </div>
 
-> **In development.** [docs/MILESTONES.md](docs/MILESTONES.md) lists what works and what is missing. The Windows version has not been tested yet.
+> [!WARNING]
+> **Early stage.** WoofMusic Desktop is a personal project, provided as is, without any warranty. Expect bugs and missing features. [docs/MILESTONES.md](docs/MILESTONES.md) lists what works and what is missing. The Windows version has not been tested yet.
+
+## Companion app
+
+**[WoofMusic](https://github.com/LaskyWolf/WoofMusic)** is the same player for iPhone (iOS 26 or newer), written in SwiftUI. Each app works on its own. Used together:
+
+- with the same Google account, your likes, playlists, albums and artists are on both
+- with the same private [sync code](#sync), settings, History, Recap and badges sync between them
+- with that code, each one also shows what the other plays, and can take over the music
 
 ## Highlights
 
@@ -36,7 +45,7 @@ It plays YouTube Music with the same Google account, library and playlists as Wo
 
 ## Install
 
-There is no release yet: [build it from source](#build-from-source). Once a release is out, download its package from the [Releases page](https://github.com/LaskyWolf/WoofMusicDesktop/releases).
+Download the package for your system from the [Releases page](https://github.com/LaskyWolf/WoofMusicDesktop/releases), or [build it from source](#build-from-source).
 
 - **Linux** (x86_64, glibc 2.39 or newer: Ubuntu 24.04, Fedora 40, Arch and later): download `WoofMusic-x86_64.AppImage`, then
   ```bash

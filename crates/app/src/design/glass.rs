@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use iced::widget::shader::{self, Viewport};
 use iced::{Color, Element, Length, Point, Rectangle, mouse, wgpu};
 
+use crate::theme;
+
 /// Distance the shader may sample outside the glass (refraction + blur),
 /// in logical px. Matches `bend` + colour split + `blur` in glass.wgsl.
 const MARGIN: f32 = 32.0;
@@ -45,7 +47,28 @@ pub fn clear<'a, Message: 'a>(
         glow: Glow::NONE,
         mood: 1.0,
         thin: true,
+        lights: true,
         fade: 1.0,
+        solid: 0.0,
+    })
+}
+
+/// A menu's or popover's glass: thick, and a press lights it. `blur` in
+/// logical px.
+pub fn menu<'a, Message: 'a>(id: u64, radius: f32, tint: Color, blur: f32) -> Element<'a, Message> {
+    shade(Glass {
+        id,
+        radius,
+        tint,
+        blur,
+        rim: 1.0,
+        lens: 0.0,
+        glow: Glow::NONE,
+        mood: THICK,
+        thin: false,
+        lights: true,
+        fade: 1.0,
+        solid: 0.0,
     })
 }
 
@@ -70,7 +93,9 @@ pub fn matte<'a, Message: 'a>(
         glow: Glow::NONE,
         mood: THICK,
         thin: false,
+        lights: false,
         fade: 1.0,
+        solid: 0.0,
     })
 }
 
@@ -92,7 +117,9 @@ pub fn frosted<'a, Message: 'a>(
         glow: Glow::NONE,
         mood: THICK,
         thin: false,
+        lights: false,
         fade: 1.0,
+        solid: 0.0,
     })
 }
 
@@ -193,7 +220,9 @@ pub fn fading<'a, Message: 'a>(
         glow: Glow::NONE,
         mood: 1.0,
         thin: true,
+        lights: true,
         fade,
+        solid: 0.0,
     })
 }
 
@@ -234,7 +263,9 @@ pub fn lens<'a, Message: 'a>(id: u64, radius: f32, lift: f32) -> Element<'a, Mes
         glow: Glow::NONE,
         mood: 0.0,
         thin: false,
+        lights: false,
         fade: 1.0,
+        solid: 0.0,
     })
 }
 
@@ -256,16 +287,62 @@ pub fn set_frost(frost: f32) {
 
 /// `blur` and `tint` at `frost`: clearer glass blurs less and lets more
 /// through; frostier glass blurs more and its tint covers more, like
-/// Apple's Tinted Liquid Glass.
+/// Apple's Tinted Liquid Glass. Over an empty page the glass keeps its colour
+/// at every `frost`: only how much of the page shows through changes.
 fn frosted_by(frost: f32, blur: f32, tint: Color) -> (f32, Color) {
-    let blur = blur * (0.3 + 1.4 * frost);
-    let alpha = if frost < 0.5 {
+    if tint.a == 0.0 {
+        return (blur, tint);
+    }
+    let solid = solid_at(frost);
+    let alpha = if frost <= 0.5 {
         tint.a * (0.4 + 1.2 * frost)
     } else {
-        tint.a + (TINTED.max(tint.a) - tint.a) * (frost - 0.5) * 2.0
+        tint.a + (tint.a.max(TINTED) - tint.a) * solid
     };
-    (blur, Color { a: alpha, ..tint })
+    // A tint that covers less stands out more from the page, to land on the
+    // same colour. It can be over 1: the shader clamps the result.
+    let page = theme::background();
+    let steady = |page: f32, tint_at: f32| page + (tint_at - page) * tint.a / alpha;
+    let steady = Color {
+        r: steady(page.r, tint.r),
+        g: steady(page.g, tint.g),
+        b: steady(page.b, tint.b),
+        a: alpha,
+    };
+    let blur = if frost <= 0.5 {
+        blur * (0.3 + 1.4 * frost)
+    } else {
+        // Even a bar that hardly blurs hides the page's text there. The blur
+        // grows slowly at first: its first few pixels change the look the most.
+        blur + (blur.max(TINTED_BLUR) - blur) * solid * solid
+    };
+    (blur, steady)
 }
+
+/// The colour of `tint` over an empty page.
+fn over_page(tint: Color) -> Color {
+    let page = theme::background();
+    let mix = |page: f32, it: f32| page + (it - page) * tint.a;
+    Color {
+        r: mix(page.r, tint.r),
+        g: mix(page.g, tint.g),
+        b: mix(page.b, tint.b),
+        a: tint.a,
+    }
+}
+
+/// How far glass has turned from glass to a frosted sheet: 0 up to the
+/// middle, 1 at the frostiest.
+fn solid_at(frost: f32) -> f32 {
+    ((frost - 0.5) * 2.0).clamp(0.0, 1.0)
+}
+
+/// The blur at the frostiest, logical px.
+const TINTED_BLUR: f32 = 24.0;
+
+/// How much of the colour under it the frostiest glass keeps, of what it
+/// keeps in the middle.
+const TINTED_MOOD: f32 = 0.12;
 
 /// The tint's alpha at the frostiest.
 const TINTED: f32 = 0.92;
@@ -274,9 +351,12 @@ fn shade<'a, Message: 'a>(glass: Glass) -> Element<'a, Message> {
     // A lens stays clear: frosted, its faint white would cover the tab under it.
     let frost = if glass.lens > 0.0 { 0.5 } else { frost() };
     let (blur, tint) = frosted_by(frost, glass.blur, glass.tint);
+    let solid = solid_at(frost);
     let glass = Glass {
         blur,
         tint,
+        mood: glass.mood * (1.0 - (1.0 - TINTED_MOOD) * solid),
+        solid,
         ..glass
     };
     let glow = GLOW.get();
@@ -315,8 +395,13 @@ struct Glass {
     mood: f32,
     /// As see-through as the window under it.
     thin: bool,
+    /// Whether a press lights it. A lens isn't pressed: the glass under it
+    /// is. Nor is a panel: the control on it is, and lit, all of it would flash.
+    lights: bool,
     /// How much of it shows, 0 to 1.
     fade: f32,
+    /// See `solid_at`; `shade` sets it.
+    solid: f32,
 }
 
 impl<Message> shader::Program<Message> for Glass {
@@ -324,9 +409,7 @@ impl<Message> shader::Program<Message> for Glass {
     type Primitive = Primitive;
 
     fn draw(&self, _: &(), _: mouse::Cursor, bounds: Rectangle) -> Primitive {
-        // A lens isn't pressed: the glass under it is. Nor is a thick
-        // panel: the control on it is, and lit, the whole panel would flash.
-        if self.lens == 0.0 && self.thin {
+        if self.lights {
             DRAWN.with_borrow_mut(|drawn| {
                 drawn.insert(self.id, (bounds, self.radius, Instant::now()))
             });
@@ -342,6 +425,7 @@ impl<Message> shader::Program<Message> for Glass {
             mood: self.mood,
             thin: self.thin,
             fade: self.fade,
+            solid: self.solid,
         }
     }
 }
@@ -360,6 +444,7 @@ pub struct Primitive {
     /// As see-through as the window under it.
     thin: bool,
     fade: f32,
+    solid: f32,
 }
 
 #[repr(C)]
@@ -452,7 +537,7 @@ impl shader::Pipeline for Pipeline {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let pipeline = |write_mask| {
+        let pipeline = |blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("glass"),
                 layout: Some(&pipeline_layout),
@@ -468,8 +553,8 @@ impl shader::Pipeline for Pipeline {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
                 primitive: wgpu::PrimitiveState::default(),
@@ -486,8 +571,8 @@ impl shader::Pipeline for Pipeline {
             ..Default::default()
         });
         Self {
-            pipeline: pipeline(wgpu::ColorWrites::ALL),
-            clear: pipeline(wgpu::ColorWrites::COLOR),
+            pipeline: pipeline(Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)),
+            clear: pipeline(None),
             layout,
             sampler,
             format,
@@ -561,6 +646,13 @@ impl shader::Primitive for Primitive {
             .into_iter()
             .flat_map(|x| [rect.y, rect.y + rect.height].map(|y| glow.distance(Point::new(x, y))))
             .fold(0.0, f32::max);
+        let can_copy = pipeline.can_copy.load(Ordering::Relaxed);
+        // With no page to show, the glass is the colour it has over an empty one.
+        let tint = if can_copy {
+            self.tint
+        } else {
+            over_page(self.tint)
+        };
         let uniforms = Uniforms {
             rect: [rect.x, rect.y, rect.width, rect.height],
             region: region.map(|v| v as f32),
@@ -570,9 +662,9 @@ impl shader::Primitive for Primitive {
                 self.radius * scale,
                 scale,
             ],
-            tint: [self.tint.r, self.tint.g, self.tint.b, self.tint.a],
+            tint: [tint.r, tint.g, tint.b, tint.a],
             flags: [
-                f32::from(u8::from(pipeline.can_copy.load(Ordering::Relaxed))),
+                f32::from(u8::from(can_copy)),
                 self.blur,
                 self.rim,
                 self.lens,
@@ -583,7 +675,12 @@ impl shader::Primitive for Primitive {
                 self.glow.strength,
                 farthest * self.glow.spread,
             ],
-            mood: [self.mood, f32::from(u8::from(self.thin)), self.fade, 0.0],
+            mood: [
+                self.mood,
+                f32::from(u8::from(self.thin)),
+                self.fade,
+                self.solid,
+            ],
         };
         queue.write_buffer(&instance.uniforms, 0, uniforms.bytes());
     }
@@ -640,7 +737,7 @@ impl shader::Primitive for Primitive {
             clip_bounds.width,
             clip_bounds.height,
         );
-        pass.set_pipeline(if self.thin {
+        pass.set_pipeline(if self.thin && pipeline.can_copy.load(Ordering::Relaxed) {
             &pipeline.clear
         } else {
             &pipeline.pipeline
@@ -711,5 +808,34 @@ mod frost_tests {
         assert!(blur < 10.0 && clear.a < tint.a);
         let (blur, tinted) = frosted_by(1.0, 10.0, tint);
         assert!(blur > 10.0 && (tinted.a - TINTED).abs() < 1e-6);
+        // The dock hardly blurs in the middle; tinted, no text reads through it.
+        assert_eq!(frosted_by(1.0, 0.3, tint).0, TINTED_BLUR);
+        let near = frosted_by(0.5001, 10.0, tint);
+        assert!((near.0 - 10.0).abs() < 0.1 && (near.1.a - tint.a).abs() < 0.01);
+        assert_eq!(
+            (solid_at(0.0), solid_at(0.5), solid_at(1.0)),
+            (0.0, 0.0, 1.0)
+        );
+    }
+
+    /// No step of the slider changes the glass by much more than the others.
+    #[test]
+    fn the_glass_changes_evenly_along_the_slider() {
+        let tint = Color::from_rgba(0.32, 0.32, 0.32, 0.5);
+        for made in [0.3, 24.0] {
+            for step in 0..100 {
+                let [(blur, a), (next_blur, b)] =
+                    [step, step + 1].map(|it| frosted_by(it as f32 / 100.0, made, tint));
+                assert!((next_blur - blur).abs() < 1.0, "{made} px, step {step}");
+                assert!((b.a - a.a).abs() < 0.02);
+                let (bar, made_bar) = (over_page(b), over_page(tint));
+                assert!(
+                    (bar.r - made_bar.r).abs() < 1e-4,
+                    "another colour at {step}"
+                );
+            }
+            // Past the middle it starts gently.
+            assert!(frosted_by(0.55, made, tint).0 - made < 0.5);
+        }
     }
 }

@@ -12,6 +12,7 @@ pub mod playback_speed;
 pub mod playback_state_service;
 pub mod player_controller;
 pub mod sleep_timer;
+pub mod switch_fade;
 pub mod track_analyzer;
 pub mod video_file;
 pub mod video_match;

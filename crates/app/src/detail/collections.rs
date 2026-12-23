@@ -6,8 +6,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{Row, Space, button, column, container, mouse_area, row, text};
+use iced::widget::{Row, Space, column, container, mouse_area, row, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding, Point, Task};
 use swiftytube::sync::library_sync_models::SyncArtist;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
@@ -1479,7 +1480,7 @@ pub fn overlay<'a>(state: &'a State, window: iced::Size) -> Option<Element<'a, M
         .on_right_press(Message::Pages(Msg::Close));
     Some(
         iced::widget::stack![
-            backdrop,
+            iced::widget::opaque(backdrop),
             container(panel).padding(Padding {
                 top: y,
                 left: x,

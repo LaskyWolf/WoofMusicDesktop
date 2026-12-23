@@ -8,7 +8,7 @@ struct Uniforms {
     tint: vec4<f32>,   // tint colour, alpha = strength
     flags: vec4<f32>,  // x: 1 when `backdrop` holds the content behind, 0 when it could not be copied; y: blur (logical px); z: rim brightness; w: 0 for glass, else how far a lens has lifted off, up to 1
     glow: vec4<f32>,   // a press's light: x, y (physical px), strength 0 to 1, how far it has spread (px)
-    mood: vec4<f32>,   // x: how much of the colour under the glass the veil keeps, 0 to 1; y: 1 when thin, as see-through as the window under it; z: how much of it shows, 0 to 1
+    mood: vec4<f32>,   // x: how much of the colour under the glass the veil keeps, 0 to 1; y: 1 when thin, as see-through as the window under it; z: how much of it shows, 0 to 1; w: 0 for glass, up to 1 for a frosted sheet, which bends and shines less
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -93,7 +93,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // its colours alone.
         let lens = u.flags.w;
         let is_lens = lens > 0.0;
-        let bend = curve * 1.3 * bevel * select(1.0, lens, is_lens);
+        let bend = curve * 1.3 * bevel * select(1.0 - 0.85 * u.mood.w, lens, is_lens);
         let base = px - n * bend - local * 0.14 * lens * depth;
         let blur = u.flags.y * scale;
         let middle = frosted(base, blur);
@@ -118,7 +118,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             // colour, so the glass over a green page is a lighter green, not
             // grey. Thin glass is as see-through as the window under it: the
             // desktop's colour shows through it as it does through the page.
-            // Thick glass is solid there, the veil over the desktop.
+            // Thick glass is solid: its own colour stands in for the desktop.
             let straight = col / max(drawn, 1e-4);
             let luma = dot(straight, vec3(0.2126, 0.7152, 0.0722));
             let veil = dot(u.tint.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -126,11 +126,16 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let colour = (straight - vec3(luma)) * mix(1.0 - u.tint.a, 1.0, u.mood.x);
             let seen = max(vec3(even) + colour, vec3(0.0)) * drawn;
             if u.mood.y > 0.0 {
-                col = seen;
-                alpha = drawn;
+                // Light glass turns into a white sheet as it frosts. Dark glass
+                // doesn't fill in: over the desktop, its grey is another colour.
+                let white = smoothstep(0.0, 0.7, u.mood.w) * step(0.5, veil);
+                col = seen + u.tint.rgb * white * (1.0 - drawn);
+                alpha = mix(drawn, 1.0, white);
             } else {
-                col = seen + u.tint.rgb * u.tint.a * (1.0 - drawn);
-                alpha = drawn + u.tint.a * (1.0 - drawn);
+                // Solid: through anything less, the page's sharp text shows
+                // beside its blurred copy.
+                col = seen / max(drawn, 1e-4);
+                alpha = 1.0;
             }
         } else {
             // The veil lies over what's under it like tinted glass: where the
@@ -158,14 +163,15 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // sides hardly at all.
     let rim = smoothstep(1.6 * scale, 0.0, -d);
     let ny2 = n.y * n.y;
-    col += vec3(1.0) * (rim * 0.2 + curve * 0.035) * ny2 * ny2 * u.flags.z;
+    col += vec3(1.0) * (rim * 0.2 + curve * 0.035) * ny2 * ny2 * u.flags.z * (1.0 - 0.7 * u.mood.w);
 
     let a = alpha * coverage;
     if u.flags.x > 0.5 && u.mood.y > 0.0 {
-        // It takes the place of what it copied, and the window's alpha
-        // stays (glass.rs writes only the colour): the edge's coverage is
-        // what blends it in.
-        return vec4(clamp(col, vec3(0.0), vec3(1.0)) * coverage, coverage) * u.mood.z;
+        // It takes the place of what it copied, alpha too: with the window's
+        // own, the page's sharp text would show in it. glass.rs blends
+        // nothing here, so the edge blends with the copy.
+        let glass = vec4(clamp(col, vec3(0.0), vec3(1.0)), alpha);
+        return mix(sample_at(px), glass, coverage * u.mood.z);
     }
     if u.flags.x > 0.5 {
         // What it copied already has its alpha multiplied in.

@@ -160,6 +160,7 @@ fn a_restored_index_is_clamped_and_a_stale_play_next_dropped() {
         index: 9,
         play_next_end: Some(1),
         is_shuffle_on: false,
+        is_radio: false,
     };
     let queue = Queue::restored(&saved).unwrap();
     assert_eq!(queue.index, 1);
@@ -214,4 +215,44 @@ fn player_defaults_without_a_board_still_load() {
     );
     let old: PlayerDefaults = serde_json::from_value(json).unwrap();
     assert_eq!((old.volume, old.board), (0.4, None));
+}
+
+#[test]
+fn only_a_radio_with_few_songs_left_is_ending() {
+    let list = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let songs = list.map(song);
+    let mut radio = queue(&list, 0);
+    assert!(!radio.is_radio_ending(), "a playlist ends");
+    radio.replace_with_radio(&songs, 0);
+    assert!(!radio.is_radio_ending(), "7 songs left");
+    radio.move_to(1);
+    assert!(!radio.is_radio_ending(), "6 songs left");
+    radio.move_to(2);
+    assert!(radio.is_radio_ending(), "5 songs left");
+    radio.shuffle();
+    assert!(radio.is_radio, "shuffled, it's still a radio");
+    // The app opens again: the radio goes on.
+    let restored = Queue::restored(&radio.saved()).unwrap();
+    assert!(restored.is_radio && restored.is_saved_as(&radio.saved()));
+    // Something else plays.
+    radio.set(&songs, 7);
+    assert!(!radio.is_radio_ending());
+    assert!(!Queue::default().is_radio_ending());
+}
+
+#[test]
+fn a_radio_adds_each_new_song_once() {
+    let queue = queue(&["a", "b"], 0);
+    let found = vec![song("b"), song("c"), unavailable("x"), song("c"), song("d")];
+    let new: Vec<String> = (queue.new_songs(found).into_iter())
+        .map(|song| song.video_id)
+        .collect();
+    assert_eq!(new, ["c", "d"]);
+}
+
+#[test]
+fn a_queue_saved_before_radios_were_kept_still_opens() {
+    let old = r#"{"songs":[],"index":0,"play_next_end":null,"is_shuffle_on":true}"#;
+    let saved: SavedQueue = serde_json::from_str(old).unwrap();
+    assert!(saved.is_shuffle_on && !saved.is_radio);
 }

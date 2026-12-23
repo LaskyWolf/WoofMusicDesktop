@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{Column, Row, Space, button, column, container, row, scrollable, stack, text};
+use iced::widget::{Column, Row, Space, column, container, row, scrollable, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Size};
 use trop::network::models::yt_item::{SongItem, YTItem};
 

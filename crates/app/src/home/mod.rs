@@ -14,12 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::mouse;
 use iced::widget::image::FilterMethod;
 use iced::widget::{
-    Row, Space, button, column, container, image, mouse_area, pin, row, scrollable, stack, text,
+    Row, Space, column, container, image, mouse_area, pin, row, scrollable, stack, text,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Point,

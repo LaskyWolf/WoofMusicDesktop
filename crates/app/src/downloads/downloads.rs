@@ -6,10 +6,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Instant;
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{
-    Row, Space, button, column, container, progress_bar, row, stack, svg, text, tooltip,
-};
+use iced::widget::{Row, Space, column, container, progress_bar, row, stack, svg, text, tooltip};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::data::entities::downloaded_track_entity::DownloadedTrackEntity;
 use trop::downloads::download_covers::LocalSong;

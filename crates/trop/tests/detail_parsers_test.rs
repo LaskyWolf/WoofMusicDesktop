@@ -30,6 +30,7 @@ fn album_header_playlist_id_and_tracks() {
     for song in &album.songs {
         expect_well_formed(&YTItem::Song(song.clone()));
         assert!(song.duration > 0);
+        assert!(!song.artists.is_empty(), "{}", song.title);
     }
 }
 

@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{Space, button, column, container, row, text, text_input};
+use iced::widget::{Space, column, container, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 use trop::activity::activity_store::ActivityItem;
 use trop::data::database_service::{LibrarySongSort, TopPeriod};

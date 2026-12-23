@@ -62,21 +62,40 @@ impl State {
         .into()
     }
 
-    /// Apple's Clear and Tinted Liquid Glass, with every step between.
+    /// Apple's Clear and Tinted Liquid Glass, with every step between. The
+    /// slider settles on its middle, which a mark shows.
     fn glass_frost(&self) -> Element<'_, crate::Message> {
-        let end = |label| text(label).size(13).color(theme::secondary());
-        row![
-            end("Clear"),
+        let name = |label, align| {
+            text(label)
+                .size(13)
+                .color(theme::secondary())
+                .width(Length::Fill)
+                .align_x(align)
+        };
+        let mark = container(Space::new().width(3).height(12)).style(|_| container::Style {
+            background: Some(Background::Color(theme::secondary())),
+            border: Border::default().rounded(1.5),
+            ..container::Style::default()
+        });
+        let slider = crate::design::focus::slides(
+            5,
+            None,
             slider(0.0..=1.0, self.prefs.glass_frost, |frost| {
-                self.set(move |p| p.glass_frost = frost)
+                self.set(move |p| p.glass_frost = settled(frost))
             })
-            .step(0.05)
+            .step(0.01)
             .style(crate::seek_style),
-            end("Tinted"),
+        );
+        iced::widget::column![
+            iced::widget::stack![slider].push_under(container(mark).center(Length::Fill)),
+            row![
+                name("Clear", Alignment::Start),
+                name("Regular", Alignment::Center),
+                name("Tinted", Alignment::End),
+            ],
         ]
-        .spacing(14)
+        .spacing(8)
         .padding([14, 18])
-        .align_y(Alignment::Center)
         .into()
     }
 
@@ -153,5 +172,25 @@ impl State {
                 },
             ))),
         )])
+    }
+}
+
+/// Where the Glass slider lands at `frost`: near its middle, on the middle.
+fn settled(frost: f64) -> f64 {
+    if (frost - 0.5).abs() < 0.035 {
+        0.5
+    } else {
+        frost
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settled;
+
+    #[test]
+    fn the_glass_slider_settles_on_its_middle() {
+        assert_eq!([0.47, 0.5, 0.53].map(settled), [0.5; 3]);
+        assert_eq!([0.0, 0.45, 0.55, 1.0].map(settled), [0.0, 0.45, 0.55, 1.0]);
     }
 }

@@ -115,7 +115,7 @@ fn always() -> Vec<Subscription<Message>> {
     vec![
         window::resize_events().map(|(_, size)| Message::Resized(size)),
         iced::system::theme_changes().map(Message::SystemTheme),
-        keyboard::listen().filter_map(shortcut),
+        keyboard::listen().filter_map(shortcuts::shortcut),
         window::events().filter_map(|(_, event)| {
             matches!(event, window::Event::Focused).then_some(Message::Focused)
         }),

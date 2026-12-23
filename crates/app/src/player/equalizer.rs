@@ -1,7 +1,8 @@
 //! The Equalizer page (Swift `EqualizerView`): on/off, a slider per band
 //! from −12 to +12 dB, and the presets. Settings → Equalizer opens it.
 
-use iced::widget::{Space, button, column, container, row, svg, text, vertical_slider};
+use crate::design::focus::button;
+use iced::widget::{Space, column, container, row, svg, text, vertical_slider};
 use iced::{Alignment, Background, Border, Element, Length};
 use trop::player::equalizer::{CUSTOM, FREQUENCIES, MAX_GAIN, MIN_GAIN, PRESETS};
 use trop::player::now_playing::PlayerDefaults;
@@ -113,13 +114,17 @@ fn band<'a>(index: usize, frequency: f64, gain: f64, on: bool) -> Element<'a, Me
         } else {
             theme::secondary()
         }),
-        vertical_slider(MIN_GAIN..=MAX_GAIN, gain, move |gain| {
-            Message::Equalizer(Msg::Band(index, gain))
-        })
-        .on_release(Message::Equalizer(Msg::BandReleased))
-        .step(0.5)
-        .height(HEIGHT)
-        .style(crate::seek_style),
+        crate::design::focus::slides(
+            1,
+            Some(Message::Equalizer(Msg::BandReleased)),
+            vertical_slider(MIN_GAIN..=MAX_GAIN, gain, move |gain| {
+                Message::Equalizer(Msg::Band(index, gain))
+            })
+            .on_release(Message::Equalizer(Msg::BandReleased))
+            .step(0.5)
+            .height(HEIGHT)
+            .style(crate::seek_style)
+        ),
         text(label).size(12).color(theme::secondary()),
     ]
     .spacing(8)

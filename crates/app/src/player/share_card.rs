@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::advanced::graphics::Mesh;
 use iced::advanced::graphics::color::pack;
 use iced::advanced::graphics::mesh::{Indexed, Renderer as _, SolidVertex2D};
@@ -19,8 +20,8 @@ use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::canvas::{self, Frame, LineDash, Path, Stroke};
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, pin, progress_bar, responsive, row,
-    scrollable, stack, text,
+    Space, column, container, image, mouse_area, pin, progress_bar, responsive, row, scrollable,
+    stack, text,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Font, Gradient, Length, Point, Radians,

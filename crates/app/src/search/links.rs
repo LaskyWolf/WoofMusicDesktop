@@ -78,7 +78,9 @@ impl App {
             }
             Message::LinkOpened(_, Ok(services::LinkTarget::Play(songs, index))) => {
                 let play = self.play(songs, index);
-                Task::batch([play, self.open_now_playing()])
+                self.player.queue.is_radio = true;
+                let more = self.extend_if_ending();
+                Task::batch([play, more, self.open_now_playing()])
             }
             Message::LinkOpened(_, Err(problem)) => self.notify(&problem),
             _ => unreachable!("`handle` sends only these here"),

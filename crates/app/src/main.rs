@@ -22,7 +22,7 @@ mod together;
 
 // The modules of each folder, under their old names.
 pub(crate) use account::login;
-pub(crate) use app::{dock, links, services, shell, title_bar, welcome};
+pub(crate) use app::{dock, links, services, shell, shortcuts, title_bar, welcome};
 pub(crate) use design::{
     backdrop, corners, fade, frame, glass, glide, kinetic, liquid, picture, popover, pup,
     song_menu, stickers, theme, tiles, ui, vote, wash, woof_look,
@@ -46,9 +46,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::operation::{focus, scroll_to};
-use iced::widget::{Space, button, container, opaque, scrollable, slider, stack, text};
+use iced::widget::{Space, container, opaque, scrollable, slider, stack, text};
 use iced::{
     Background, Border, Color, Element, Length, Padding, Point, Size, Subscription, Task, keyboard,
     window,
@@ -92,6 +93,8 @@ pub(crate) const MAX_ROW_COVERS: usize = 300;
 
 /// Previous restarts the song instead once it has played this long, in seconds.
 const RESTART_AFTER: f64 = 3.0;
+/// Two picks within this time are a double tap: the song starts without a fade.
+const DOUBLE_TAP: Duration = Duration::from_millis(500);
 
 /// After this many songs failed in a row, only a saved one can follow.
 const MAX_FAILURES_IN_A_ROW: usize = 3;
@@ -451,6 +454,8 @@ struct App {
     lyrics_extras: lyrics::State,
     /// This app's volume in the system mixer, 0–1, once sound plays.
     stream_volume: Option<f32>,
+    /// The volume before M muted it.
+    muted_from: Option<f32>,
 }
 
 pub enum Session {
@@ -481,6 +486,15 @@ struct Player {
     /// When each song last failed to load, so a second failure stops instead
     /// of retrying forever.
     failures: HashMap<String, Instant>,
+    /// When the last song was picked: another pick right after it cuts.
+    picked: Option<Instant>,
+    /// The song loading starts without a fade.
+    cuts: bool,
+    /// More songs for the queue are on their way.
+    is_extending: bool,
+    /// How many songs the queue had when Extend Radio found none. The
+    /// message goes away once that changes.
+    extend_failed_at: Option<usize>,
     /// Songs that failed since one last loaded.
     failures_in_a_row: usize,
     /// The app moved to this song by itself: if it fails, the next one plays.
@@ -514,6 +528,14 @@ impl Player {
         self.next_index().is_some()
     }
 
+    /// The player opened the stream of `loaded`. Only that ends a row of
+    /// failures: a link YouTube refuses is accepted first and fails later.
+    fn note_loaded(&mut self, loaded: Option<&str>) {
+        if loaded.is_some() && loaded == self.song().map(|song| song.video_id.as_str()) {
+            self.failures_in_a_row = 0;
+        }
+    }
+
     /// Swift `skipFailedSong`: what plays after a song that failed. After a
     /// network error, or several failures in a row, only a saved song can
     /// follow: the others would fail too.
@@ -540,6 +562,7 @@ enum Load<T> {
 pub enum Message {
     /// The player's volume row moved.
     SetStreamVolume(f32),
+    Key(shortcuts::Key),
     TitleBar(title_bar::Message),
     /// The window should close.
     CloseWindow(window::Id),
@@ -614,6 +637,11 @@ pub enum Message {
     /// Plays a song, then its radio (Swift `playSingleWithRadio`).
     PlayWithRadio(Box<SongItem>),
     RadioAdded(String, Result<(Vec<SongItem>, usize), String>),
+    /// The button after the last song of Up Next.
+    ExtendRadio,
+    /// Songs for the queue that ended with this one, and whether someone
+    /// asked for them.
+    Extended(String, bool, Vec<SongItem>),
     Resolved(u64, Result<(String, Option<f64>), services::PlayError>),
     /// The computer went offline, or came back.
     ConnectionChanged,
@@ -780,6 +808,7 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Key(key) => self.press_key(key),
             message @ (Message::Popover(..)
             | Message::TitleBar(..)
             | Message::CloseWindow(..)
@@ -803,6 +832,8 @@ impl App {
             | Message::Radio(..)
             | Message::PlayWithRadio(..)
             | Message::RadioAdded(..)) => self.handle_liked(message),
+            Message::ExtendRadio => self.extend_queue(true),
+            Message::Extended(last, is_asked, songs) => self.queue_extended(&last, is_asked, songs),
             message @ (Message::AutoplayRadio(..)
             | Message::AddedToPlaylist(..)
             | Message::ClearNotice(..)) => self.handle_autoplay_radio(message),
@@ -928,7 +959,7 @@ impl App {
         }
     }
 
-    /// Dev aids: WOOF_PANEL=new|notifications|account|devices opens that card, and
+    /// Dev aids: WOOF_PANEL=new|notifications|account|shortcuts|devices opens that card, and
     /// WOOF_CROP=photo.jpg crops that photo.
     fn start_popover(&mut self) -> Option<Popover> {
         if let Ok(photo) = std::env::var("WOOF_CROP") {
@@ -940,6 +971,7 @@ impl App {
             Ok("new") => Popover::NewPlaylist,
             Ok("notifications") => Popover::Notifications,
             Ok("account") => Popover::Account,
+            Ok("shortcuts") => Popover::Shortcuts,
             Ok("devices") => {
                 self.press = self.dock().bar.center();
                 return Some(Popover::Devices);
@@ -1136,8 +1168,17 @@ impl App {
             {
                 return Task::none();
             }
+            if self.cut_to(&songs[index].video_id) {
+                return Task::none();
+            }
             self.player.queue.move_to(index);
             return self.start();
+        }
+        if songs
+            .get(index)
+            .is_some_and(|song| self.cut_to(&song.video_id))
+        {
+            return Task::none();
         }
         let mut queue = self.player.queue.clone();
         queue.set(&songs, index);
@@ -1157,6 +1198,77 @@ impl App {
         queue.index = first;
         self.player.queue = queue;
         self.start()
+    }
+
+    /// A second click on the song just picked: it plays without the fade,
+    /// instead of starting over. False for any other click.
+    fn cut_to(&mut self, video_id: &str) -> bool {
+        let is_current = self
+            .player
+            .song()
+            .is_some_and(|song| song.video_id == video_id);
+        if !is_current || !self.picked_just_now() {
+            return false;
+        }
+        self.player.cuts = self.player.starting;
+        if let Some(player) = &self.services.player {
+            player.end_switch();
+        }
+        true
+    }
+
+    fn picked_just_now(&self) -> bool {
+        (self.player.picked).is_some_and(|picked| picked.elapsed() < DOUBLE_TAP)
+    }
+
+    /// Swift `extendRadioIfEnding`: Infinite Radio, when a radio has few songs left.
+    fn extend_if_ending(&mut self) -> Task<Message> {
+        if self.settings.prefs.infinite_radio
+            && self.player.queue.is_radio_ending()
+            && !Connectivity::is_offline()
+        {
+            self.extend_queue(false)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Swift `extendQueue`: finds songs that go on from the queue.
+    fn extend_queue(&mut self, is_asked: bool) -> Task<Message> {
+        let queue = &self.player.queue;
+        let Some(last) = queue.songs.last().map(|song| song.video_id.clone()) else {
+            return Task::none();
+        };
+        if self.player.is_extending {
+            return Task::none();
+        }
+        let find = self.services.clone().more_songs(queue.clone());
+        self.player.is_extending = true;
+        self.player.extend_failed_at = None;
+        Task::perform(find, move |songs| {
+            Message::Extended(last.clone(), is_asked, songs)
+        })
+    }
+
+    fn queue_extended(
+        &mut self,
+        last: &str,
+        is_asked: bool,
+        songs: Vec<SongItem>,
+    ) -> Task<Message> {
+        self.player.is_extending = false;
+        let queue = &mut self.player.queue;
+        // Another queue can have replaced it meanwhile.
+        if queue.songs.last().is_none_or(|song| song.video_id != last) {
+            return self.extend_if_ending();
+        }
+        let songs = queue.new_songs(songs);
+        if songs.is_empty() {
+            self.player.extend_failed_at = is_asked.then_some(self.player.queue.songs.len());
+            return Task::none();
+        }
+        queue.append(&songs);
+        self.fetch_covers(songs.into_iter().filter_map(|song| song.thumbnail_url))
     }
 
     /// Swift `NowPlaying.stopped` at the end of a song: repeat it, play the
@@ -1309,7 +1421,9 @@ impl App {
         };
         let added = self.follow_with_radio(&video_id, songs);
         self.looks.bloom_loaded(Instant::now(), &added, added.len());
-        self.notify(&format!("Radio: {} songs up next", added.len()))
+        let more = self.extend_if_ending();
+        let notice = self.notify(&format!("Radio: {} songs up next", added.len()));
+        Task::batch([notice, more])
     }
 
     /// Puts a radio around the song it's built from, if that one still plays.
@@ -1324,6 +1438,11 @@ impl App {
                 // Swift `preservingArtists`.
                 if current.artists.len() > songs[found].artists.len() {
                     songs[found].artists = current.artists;
+                }
+                // The radio has the same cover at another size, under an
+                // address that isn't loaded.
+                if current.thumbnail_url.is_some() {
+                    songs[found].thumbnail_url = current.thumbnail_url;
                 }
                 found
             }
@@ -1624,6 +1743,9 @@ impl App {
         self.player.request += 1;
         let request = self.player.request;
         self.player.starting = true;
+        // Two picks in a row, like Next pressed twice: the second one cuts.
+        self.player.cuts = self.picked_just_now();
+        self.player.picked = Some(Instant::now());
         self.player.skips_on_failure = false;
         self.player.starts_paused = false;
         self.player.keeps_time = false;
@@ -1709,6 +1831,7 @@ impl App {
             self.fetch_covers(cover),
             artwork,
             saved,
+            self.extend_if_ending(),
             self.fetch_lyrics(),
             segments,
             if self.now_playing || self.panels.open == Some(Panel::Song) {
@@ -1917,6 +2040,8 @@ impl App {
             self.player.state = player.play_state();
             self.player.position = player.current_time();
             self.player.duration = player.duration();
+            self.player
+                .note_loaded(player.current_video_id().as_deref());
         }
         let volume = self.services.player.as_ref().map_or(1.0, |it| it.volume());
         media_controls::publish(&self.player, volume, &self.services.downloads.covers);
@@ -2089,36 +2214,6 @@ fn board_key(event: keyboard::Event) -> Option<Message> {
             ..
         } if !modifiers.alt() && !modifiers.command() => {
             Some(Message::Board(board::Msg::Key(key, modifiers.shift())))
-        }
-        _ => None,
-    }
-}
-
-/// Keys that act anywhere, unless a text field took them: Space plays or
-/// pauses, Escape closes what's on top, Alt+Left goes back, Ctrl+K, Ctrl+F
-/// or / opens Search, and F5 or Ctrl+R refreshes the page.
-fn shortcut(event: keyboard::Event) -> Option<Message> {
-    use keyboard::key::Named;
-    // A held key repeats: Space would flip play and pause on and off.
-    let keyboard::Event::KeyPressed {
-        key,
-        modifiers,
-        repeat: false,
-        ..
-    } = event
-    else {
-        return None;
-    };
-    match key.as_ref() {
-        keyboard::Key::Named(Named::Space) => Some(Message::TogglePlay),
-        keyboard::Key::Named(Named::Escape) => Some(Message::Dismiss),
-        keyboard::Key::Named(Named::ArrowLeft) if modifiers.alt() => Some(Message::Back),
-        keyboard::Key::Named(Named::F5) => Some(Message::Refresh),
-        keyboard::Key::Named(Named::F11) => Some(Message::FullscreenCover(true)),
-        keyboard::Key::Character("r") if modifiers.command() => Some(Message::Refresh),
-        keyboard::Key::Character("k" | "f") if modifiers.command() => Some(Message::FocusSearch),
-        keyboard::Key::Character("/") if !modifiers.command() && !modifiers.alt() => {
-            Some(Message::FocusSearch)
         }
         _ => None,
     }
@@ -2496,6 +2591,7 @@ mod tests {
             devices: devices::Devices::new(None),
             lyrics_extras: lyrics::State::new(&services),
             stream_volume: None,
+            muted_from: None,
             services,
             maximized: false,
             zoom: 1.0,
@@ -2659,6 +2755,26 @@ mod tests {
 
     fn open_menu(app: &mut App, song: SongItem) {
         let _ = app.update(Message::SongMenu(Box::new(song), None));
+    }
+
+    #[test]
+    fn a_radio_keeps_the_playing_songs_cover() {
+        let covered = |id: &str, cover: &str| SongItem {
+            thumbnail_url: Some(cover.to_owned()),
+            ..song(id)
+        };
+        let mut app = App::new().0;
+        app.player.queue.set(&[covered("a", "loaded")], 0);
+        let radio = vec![covered("a", "bigger"), covered("b", "next")];
+        let _ = app.follow_with_radio("a", radio);
+        let covers: Vec<_> = app
+            .player
+            .queue
+            .songs
+            .iter()
+            .map(|s| s.thumbnail_url.as_deref())
+            .collect();
+        assert_eq!(covers, [Some("loaded"), Some("next")]);
     }
 
     /// Every view still draws once nothing is left to play, and a stream
@@ -2894,6 +3010,156 @@ mod tests {
         assert_eq!(app.glow().strength, 0.0);
         let (rest, _) = app.bounced(search);
         assert!((rest.width - search.width).abs() < 0.01, "{rest:?}");
+    }
+
+    /// What the window sends for `keys`, pressed one after the other.
+    fn type_keys(app: &App, keys: &[(keyboard::key::Named, bool)]) -> Vec<Message> {
+        use iced_test::simulator::Simulator;
+        // SAFETY: tests set it alike; only the test renderer reads it.
+        unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
+        let mut ui = Simulator::with_size(iced::Settings::default(), app.window, app.view());
+        for (named, shift) in keys {
+            let mut event = key(*named, false);
+            if let keyboard::Event::KeyPressed { modifiers, .. } = &mut event
+                && *shift
+            {
+                *modifiers = keyboard::Modifiers::SHIFT;
+            }
+            ui.simulate([iced::Event::Keyboard(event)]);
+        }
+        ui.into_messages().collect()
+    }
+
+    /// Tab goes round every button on screen, and Enter presses it.
+    #[test]
+    fn the_keyboard_reaches_the_dock_the_settings_and_a_menu() {
+        use keyboard::key::Named::{ArrowDown, Enter, Tab};
+        let reached = |app: &App, most: usize, wanted: fn(&Message) -> bool| {
+            (1..most).any(|tabs| {
+                let mut keys = vec![(Tab, false); tabs];
+                keys.push((Enter, false));
+                type_keys(app, &keys).iter().any(wanted)
+            })
+        };
+        let mut app = app();
+        assert!(reached(&app, 40, |m| matches!(
+            m,
+            Message::Tab(Route::Library)
+        )));
+        assert!(reached(&app, 40, |m| matches!(
+            m,
+            Message::Popover(Some(_))
+        )));
+        let _ = app.update(Message::Navigate(Route::SettingsTab(settings::Tab::Player)));
+        assert!(reached(&app, 60, |m| matches!(m, Message::Settings(_))));
+
+        // A menu takes the focus: its first row, and nothing behind it.
+        app.menu = Some(song_menu::Menu::new(song("a"), Point::new(300.0, 120.0)));
+        std::thread::sleep(Duration::from_millis(500));
+        let sent = type_keys(&app, &[(Tab, false), (ArrowDown, false), (Enter, false)]);
+        assert!(
+            sent.iter().any(|m| matches!(m, Message::MenuAction(_))),
+            "{sent:?}"
+        );
+        assert!(!sent.iter().any(|m| matches!(m, Message::CloseMenu)));
+    }
+
+    #[test]
+    fn a_second_click_or_next_pressed_twice_cuts_the_fade() {
+        let mut app = app();
+        play(&mut app, "a");
+        app.player.picked = None;
+        let songs = Arc::new(["a", "b", "c", "d"].map(song).to_vec());
+        let _ = app.update(Message::PlayQueue(songs.clone(), 1));
+        assert!(!app.player.cuts, "one click fades");
+        let request = app.player.request;
+        // The same song again at once: it goes on loading, without the fade.
+        let _ = app.update(Message::PlayQueue(songs.clone(), 1));
+        assert!(app.player.cuts && app.player.request == request);
+
+        app.player.cuts = false;
+        app.player.picked = Some(Instant::now() - DOUBLE_TAP);
+        let _ = app.update(Message::Next);
+        assert!(!app.player.cuts, "Next once fades");
+        let _ = app.update(Message::Next);
+        assert!(app.player.cuts, "Next twice cuts");
+        assert_eq!(app.player.song().unwrap().video_id, "d");
+
+        // Clicked again later, the song starts over.
+        app.player.picked = Some(Instant::now() - DOUBLE_TAP);
+        let request = app.player.request;
+        let _ = app.update(Message::PlayQueue(songs, 3));
+        assert!(!app.player.cuts && app.player.request != request);
+    }
+
+    #[test]
+    fn a_radio_extends_itself_once_and_the_button_tells_when_nothing_is_found() {
+        let mut app = app();
+        let songs = ["a", "b", "c", "d", "e", "f", "g"].map(song);
+        app.player.queue.replace_with_radio(&songs, 0);
+        let _ = app.extend_if_ending();
+        assert!(!app.player.is_extending, "6 songs left");
+        app.player.queue.move_to(1);
+        app.settings.prefs.infinite_radio = false;
+        let _ = app.extend_if_ending();
+        assert!(!app.player.is_extending, "turned off");
+        app.settings.prefs.infinite_radio = true;
+        let _ = app.extend_if_ending();
+        assert!(app.player.is_extending);
+
+        let found = vec![song("g"), song("h"), song("i")];
+        let _ = app.update(Message::Extended("g".into(), false, found));
+        assert!(!app.player.is_extending);
+        assert_eq!(app.player.queue.songs.len(), 9, "g was there already");
+
+        // Nothing new: only someone who asked is told.
+        let _ = app.update(Message::Extended("i".into(), false, vec![song("a")]));
+        assert_eq!(app.player.extend_failed_at, None);
+        let _ = app.update(Message::ExtendRadio);
+        let _ = app.update(Message::Extended("i".into(), true, Vec::new()));
+        assert_eq!(app.player.extend_failed_at, Some(9));
+
+        // Songs for a queue that's gone stay out of the new one.
+        let _ = app.update(Message::ExtendRadio);
+        play(&mut app, "z");
+        let _ = app.update(Message::Extended("i".into(), true, vec![song("y")]));
+        assert_eq!(app.player.queue.songs.len(), 1);
+    }
+
+    #[test]
+    fn keys_mute_seek_and_open_the_player() {
+        use shortcuts::Key;
+        let mut app = app();
+        // Nothing playing: nothing to open or seek.
+        for key in [Key::Queue, Key::Lyrics, Key::NowPlaying, Key::SeekBy(10.0)] {
+            let _ = app.update(Message::Key(key));
+        }
+        assert!(app.panels.open.is_none() && !app.now_playing);
+
+        play(&mut app, "a");
+        app.stream_volume = Some(0.98);
+        let _ = app.update(Message::Key(Key::VolumeBy(0.05)));
+        assert_eq!(app.stream_volume, Some(1.0));
+        app.stream_volume = Some(0.4);
+        let _ = app.update(Message::Key(Key::Mute));
+        assert_eq!(app.stream_volume, Some(0.0));
+        let _ = app.update(Message::Key(Key::Mute));
+        assert_eq!(app.stream_volume, Some(0.4));
+
+        let _ = app.update(Message::Key(Key::Lyrics));
+        assert!(app.panels.open == Some(Panel::Song) && app.view.top_open());
+        assert!(app.view.card == player::Card::Lyrics);
+        let _ = app.update(Message::Key(Key::Queue));
+        assert!(!app.view.top_open());
+        let _ = app.update(Message::Key(Key::Panel(Panel::Board)));
+        assert_eq!(app.panels.open, Some(Panel::Board));
+        let _ = app.update(Message::Key(Key::Help));
+        assert_eq!(app.popovers.open, Some(popover::Popover::Shortcuts));
+        // Behind the card nothing opens; its key closes it.
+        let _ = app.update(Message::Key(Key::NowPlaying));
+        assert!(!app.now_playing);
+        let _ = app.update(Message::Key(Key::Help));
+        assert_eq!(app.popovers.open, None);
     }
 
     /// A press on an open menu lights the menu's glass, not what's under it.
@@ -3276,6 +3542,7 @@ mod tests {
 
     #[test]
     fn held_space_toggles_play_once() {
+        use crate::shortcuts::shortcut;
         assert!(shortcut(key(keyboard::key::Named::Space, false)).is_some());
         assert!(shortcut(key(keyboard::key::Named::Space, true)).is_none());
     }
@@ -3307,7 +3574,10 @@ mod tests {
         let mut player = new();
         assert_eq!(player.after_failure(false, any, saved), Some(1));
         assert_eq!(player.after_failure(false, any, saved), Some(1));
+        player.note_loaded(None);
         assert_eq!(player.after_failure(false, any, saved), Some(3), "third");
+        player.note_loaded(Some("a"));
+        assert_eq!(player.after_failure(false, any, saved), Some(1), "a played");
         assert_eq!(new().after_failure(true, any, |_| false), None);
         assert_eq!(new().after_failure(false, |_| false, saved), None);
     }
