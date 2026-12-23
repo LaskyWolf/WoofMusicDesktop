@@ -18,6 +18,7 @@ use libmpv2::events::Event;
 use libmpv2::{Mpv, mpv_end_file_reason};
 use swiftytube::streaming::volume_normalization::VolumeNormalization;
 
+use super::switch_fade::Switch;
 use crate::player::crossfade::{
     BASS_FILTER_LABEL, EFFECTS_LABEL, HIGH_PASS_LABEL, LOW_PASS_LABEL, fmt,
 };
@@ -33,9 +34,9 @@ pub enum State {
 
 /// Fields Swift reads on the mpv event thread and writes on the main actor.
 #[derive(Debug)]
-struct Shared {
-    play_state: State,
-    current_video_id: Option<String>,
+pub(super) struct Shared {
+    pub(super) play_state: State,
+    pub(super) current_video_id: Option<String>,
     pending_video_id: Option<String>,
     desired_playing: bool,
     /// The playing file ended with an error (Swift `stopped(isEof: false)`),
@@ -57,16 +58,18 @@ struct Shared {
     speed: f64,
     /// While true, the outgoing song's end finishes the crossfade instead of
     /// stopping playback.
-    is_crossfading: bool,
+    pub(super) is_crossfading: bool,
     /// The decks swapped during the running mix: the playing deck is the
     /// incoming song, so its end is the song's end, not the outgoing one's.
-    mix_promoted: bool,
+    pub(super) mix_promoted: bool,
     /// Events for the crossfade, taken by `take_deck_events`.
     events: DeckEvents,
     /// False once mpv rejects the AutoMix bass or effect filters.
     has_bass_filter: bool,
     has_effect_filters: bool,
     has_logged_chain_failure: bool,
+    /// The filters changed during a mix: they are set when it ends.
+    refilters: bool,
 }
 
 /// What happened on the decks since the crossfade last asked.
@@ -117,25 +120,32 @@ impl MpvDeck {
             .find_map(|name| self.handle.get_property::<f64>(name).ok())
     }
 
+    /// Whether no sound comes out: it's paused, loading, buffering or stopped.
+    pub fn is_idle(&self) -> bool {
+        self.handle.get_property("core-idle").unwrap_or(true)
+    }
+
     /// Playback speed; 1 when unknown.
     pub fn speed(&self) -> f64 {
         self.handle.get_property("speed").unwrap_or(1.0)
     }
 
     /// A number property; 0 when unset or not ready.
-    fn double_property(&self, name: &str) -> f64 {
+    pub(super) fn double_property(&self, name: &str) -> f64 {
         self.handle.get_property(name).unwrap_or(0.0)
     }
 }
 
 pub struct PlayerController {
     decks: Arc<Mutex<Decks>>,
-    shared: Arc<Mutex<Shared>>,
+    pub(super) shared: Arc<Mutex<Shared>>,
+    /// The fade into a song picked while another one played.
+    pub(super) switch: Switch,
     is_running: Arc<AtomicBool>,
     event_loop_threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -167,6 +177,7 @@ impl PlayerController {
             has_bass_filter: true,
             has_effect_filters: true,
             has_logged_chain_failure: false,
+            refilters: false,
         }));
         let decks = Arc::new(Mutex::new(Decks {
             active: active.clone(),
@@ -178,6 +189,7 @@ impl PlayerController {
         Ok(Self {
             decks,
             shared,
+            switch: Switch::default(),
             is_running,
             event_loop_threads: Mutex::new(vec![thread]),
         })
@@ -197,7 +209,7 @@ impl PlayerController {
 
     /// Whether no sound comes out: it's paused, loading or buffering.
     pub fn is_idle(&self) -> bool {
-        (self.active_deck().handle.get_property("core-idle")).unwrap_or(true)
+        self.active_deck().is_idle()
     }
 
     pub fn play_state(&self) -> State {
@@ -216,14 +228,17 @@ impl PlayerController {
     // MARK: - Playback
 
     /// Plays `url` from `start` seconds (Swift `resumeOnLoad`), or from the
-    /// beginning. `loudness` is the stream's, for Audio Normalization.
+    /// beginning. `loudness` is the stream's, for Audio Normalization. With
+    /// `fades`, a song that plays now is mixed into it (`switch_fade`).
     pub fn play(
-        &self,
+        self: &Arc<Self>,
         url: &str,
         video_id: Option<&str>,
         start: Option<f64>,
         loudness: Option<f64>,
+        fades: bool,
     ) -> Result<(), libmpv2::Error> {
+        let fades = self.begin_switch(video_id, fades);
         let desired_playing = {
             let mut shared = lock(&self.shared);
             shared.failed = false;
@@ -238,12 +253,14 @@ impl PlayerController {
         let mpv = &deck.handle;
         mpv.set_property("pause", !desired_playing)?;
         // A cancelled crossfade can leave the deck faded or sped up.
-        mpv.set_property("volume", 100.0 * self.volume())?;
+        let volume = if fades { 0.0 } else { 100.0 * self.volume() };
+        mpv.set_property("volume", volume)?;
         mpv.set_property("speed", self.speed())?;
         mpv.set_property("start", start.map_or("none".to_string(), fmt))?;
         self.apply_filters(&deck, None, None, loudness);
         if let Err(error) = mpv.command("loadfile", &[url, "replace"]) {
             log::error!("mpv_command loadfile failed result={error}");
+            self.end_switch();
             return Err(error);
         }
         if desired_playing {
@@ -253,6 +270,7 @@ impl PlayerController {
     }
 
     pub fn seek(&self, time: f64) {
+        self.end_switch();
         // With nothing loaded the seek fails by design.
         let is_loaded = self.play_state() != State::Stopped;
         if let Err(error) = self.active_deck().handle.set_property("time-pos", time)
@@ -264,6 +282,7 @@ impl PlayerController {
 
     /// Ends playback with nothing left to resume.
     pub fn stop(&self) {
+        self.end_switch();
         {
             let mut shared = lock(&self.shared);
             shared.pending_video_id = None;
@@ -275,6 +294,9 @@ impl PlayerController {
     }
 
     pub fn set_paused(&self, paused: bool) {
+        if paused {
+            self.end_switch();
+        }
         let mut shared = lock(&self.shared);
         // After the queue ends mpv holds no file: unpausing it would play silence.
         if !paused && shared.play_state == State::Stopped && shared.pending_video_id.is_none() {
@@ -347,13 +369,8 @@ impl PlayerController {
     /// Makes the spare deck the playing one. The old deck keeps fading out
     /// as the new spare until the crossfade pauses it.
     pub fn promote_spare(&self, video_id: &str, loudness: Option<f64>) {
-        {
-            let mut decks = lock(&self.decks);
-            let Some(spare) = decks.spare.take() else {
-                return;
-            };
-            let old = std::mem::replace(&mut decks.active, spare);
-            decks.spare = Some(old);
+        if self.swap_decks().is_none() {
+            return;
         }
         let mut shared = lock(&self.shared);
         shared.current_video_id = Some(video_id.to_string());
@@ -362,11 +379,26 @@ impl PlayerController {
         shared.mix_promoted = true;
     }
 
+    /// Swaps the two decks. The one that played, or `None` without a spare.
+    pub(super) fn swap_decks(&self) -> Option<MpvDeck> {
+        let mut decks = lock(&self.decks);
+        let spare = decks.spare.take()?;
+        let old = std::mem::replace(&mut decks.active, spare);
+        decks.spare = Some(old.clone());
+        Some(old)
+    }
+
     /// Swift `isCrossfading`.
     pub fn set_crossfading(&self, on: bool) {
-        let mut shared = lock(&self.shared);
-        shared.is_crossfading = on;
-        shared.mix_promoted = false;
+        let refilters = {
+            let mut shared = lock(&self.shared);
+            shared.is_crossfading = on;
+            shared.mix_promoted = false;
+            !on && std::mem::take(&mut shared.refilters)
+        };
+        if refilters {
+            self.refilter();
+        }
     }
 
     pub fn is_crossfading(&self) -> bool {
@@ -395,8 +427,12 @@ impl PlayerController {
     /// This app's own volume in the system mixer (its row in KDE's audio
     /// applet), 0–1. `None` until the sound output is open.
     pub fn stream_volume(&self) -> Option<f64> {
-        let volume = self.active_deck().handle.get_property::<f64>("ao-volume");
-        volume.ok().map(|it| it / 100.0)
+        // A song that fades in has no output of its own until it's heard.
+        [Some(self.active_deck()), self.switching_from()]
+            .into_iter()
+            .flatten()
+            .find_map(|deck| deck.handle.get_property::<f64>("ao-volume").ok())
+            .map(|volume| volume / 100.0)
     }
 
     /// Sets that mixer volume on both decks, so a mix doesn't jump.
@@ -417,6 +453,11 @@ impl PlayerController {
     pub fn set_speed(&self, rate: f64) {
         lock(&self.shared).speed = rate;
         let _ = self.active_deck().set("speed", &fmt(rate));
+    }
+
+    /// The speed the next song loads at. The playing one keeps its own.
+    pub fn set_next_speed(&self, rate: f64) {
+        lock(&self.shared).speed = rate;
     }
 
     /// Turns the equalizer on with `gains`, or off with `None`. The playing
@@ -444,10 +485,11 @@ impl PlayerController {
         lock(&self.shared).persistent_play_pause = on;
     }
 
-    /// Rebuilds the playing song's filters unless a mix runs.
+    /// Rebuilds the playing song's filters, after the mix if one runs.
     fn refilter(&self) {
         let (crossfading, loudness) = {
-            let shared = lock(&self.shared);
+            let mut shared = lock(&self.shared);
+            shared.refilters = shared.is_crossfading;
             (shared.is_crossfading, shared.loudness)
         };
         if !crossfading {
@@ -820,6 +862,7 @@ mod tests {
             has_bass_filter: true,
             has_effect_filters: true,
             has_logged_chain_failure: false,
+            refilters: false,
         })
     }
 

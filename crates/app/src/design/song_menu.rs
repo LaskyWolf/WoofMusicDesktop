@@ -8,13 +8,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay, renderer};
 use iced::font::Weight;
 use iced::widget::{
-    Container, Space, Stack, button, column, container, mouse_area, row, scrollable, svg, text,
-    text_input,
+    Container, Space, Stack, column, container, mouse_area, row, scrollable, svg, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Element, Event, Length, Padding, Point, Rectangle, Size, Vector,
@@ -244,7 +244,7 @@ pub fn view<'a>(menu: &'a Menu, context: Context<'a>) -> Element<'a, Message> {
         .on_press(Message::CloseMenu)
         .on_right_press(Message::CloseMenu);
     let mut layers = iced::widget::stack![
-        backdrop,
+        iced::widget::opaque(backdrop),
         grow(
             actions,
             menu.at,
@@ -295,13 +295,15 @@ fn submenu<'a>(
     let sub_y = (menu.opened_at.y - PAD - ITEM / 2.0)
         .min(window.height - sub_height - theme::INSET)
         .max(theme::INSET);
-    layers.push(place(dim.into(), x, y)).push(grow(
-        sub,
-        menu.opened_at,
-        Point::new(sub_x, sub_y),
-        Size::new(sub_width, sub_height),
-        menu.sub_grown.value(),
-    ))
+    layers
+        .push(place(iced::widget::opaque(dim), x, y))
+        .push(grow(
+            sub,
+            menu.opened_at,
+            Point::new(sub_x, sub_y),
+            Size::new(sub_width, sub_height),
+            menu.sub_grown.value(),
+        ))
 }
 
 /// `panel` placed at `x`, `y` in the window.

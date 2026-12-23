@@ -168,6 +168,8 @@ impl Transitions {
 
     fn load_incoming(&mut self, plan: &Plan) {
         let player = &self.shared.player;
+        // A song that fades in may still have the one before it on the spare deck.
+        player.end_switch();
         let deck = match player.spare_deck() {
             Ok(deck) => deck,
             Err(error) => {
@@ -447,6 +449,7 @@ async fn ease_speed(deck: MpvDeck, from: f64) {
 /// its audio output open, a second stream in the system's volume mixer. The
 /// next mix loads its song early, so the output opens again in time.
 fn settle(player: &PlayerController, active: bool) {
+    player.end_switch();
     if let Some(spare) = player.spare() {
         let _ = spare.command("stop", &[]);
         let _ = spare.set("volume", &crossfade::fmt(100.0 * player.volume()));

@@ -10,6 +10,7 @@ mod navigation;
 mod now_playing;
 pub(crate) mod services;
 pub(crate) mod shell;
+pub(crate) mod shortcuts;
 pub(crate) mod startup;
 pub(crate) mod subscriptions;
 pub(crate) mod tab_glyphs;

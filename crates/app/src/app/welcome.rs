@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::{
-    Space, button, canvas, column, container, image, responsive, row, stack, svg, text, text_input,
+    Space, canvas, column, container, image, responsive, row, stack, svg, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Radians, Rectangle,

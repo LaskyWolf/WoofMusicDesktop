@@ -20,10 +20,9 @@ pub(crate) mod virtual_list;
 
 use std::time::Duration;
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{
-    Space, button, column, container, mouse_area, opaque, row, slider, stack, text,
-};
+use iced::widget::{Space, column, container, mouse_area, opaque, row, slider, stack, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Task,
 };
@@ -1277,10 +1276,12 @@ impl App {
             .padding(Padding::ZERO.left(8.0))
             .center_y(Length::Fill);
         if folded {
-            mouse_area(title)
-                .on_press(Message::ShowQueue)
-                .interaction(iced::mouse::Interaction::Pointer)
-                .into()
+            crate::design::focus::stop(
+                mouse_area(title)
+                    .on_press(Message::ShowQueue)
+                    .interaction(iced::mouse::Interaction::Pointer),
+                14.0,
+            )
         } else {
             title.into()
         }
@@ -1324,9 +1325,13 @@ impl App {
     fn queue_body<'a>(&'a self, face: &Face, count: usize, first: usize) -> Element<'a, Message> {
         if count == 0 {
             return container(
-                text("Nothing after this song.")
-                    .size(14)
-                    .color(theme::secondary()),
+                column![
+                    text("Nothing after this song.")
+                        .size(14)
+                        .color(theme::secondary()),
+                    self.extend_radio(),
+                ]
+                .align_x(Alignment::Center),
             )
             .center(Length::Fill)
             .into();
@@ -1340,6 +1345,35 @@ impl App {
             first,
             self.queue_drag,
             face.bottom.width - 2.0 * CARD_PAD,
+            self.extend_radio(),
+        )
+    }
+
+    /// Extend Radio after the last song of Up Next. A guest's queue is the room's.
+    fn extend_radio(&self) -> Option<Element<'_, Message>> {
+        let player = &self.player;
+        if player.song().is_none() || self.together.is_guest() {
+            return None;
+        }
+        let (label, message) = if player.is_extending {
+            ("Finding songs…", None)
+        } else {
+            ("Extend Radio", Some(Message::ExtendRadio))
+        };
+        let failed = (player.extend_failed_at == Some(player.queue.songs.len())).then(|| {
+            text("No more songs found. Check your connection and try again.")
+                .size(13)
+                .color(theme::secondary())
+        });
+        let content = column![ui::pill_button(label, message)]
+            .push(failed)
+            .spacing(8)
+            .align_x(Alignment::Center);
+        Some(
+            container(content)
+                .center_x(Length::Fill)
+                .padding([14, 0])
+                .into(),
         )
     }
 
@@ -1490,16 +1524,19 @@ fn card<'a>(
 
 /// The seek bar at `time` of `duration` seconds.
 fn seek_slider<'a>(time: f64, duration: f64) -> Element<'a, Message> {
-    slider(
-        0.0..=duration.max(0.001),
-        time.min(duration),
-        Message::Seeking,
+    crate::design::focus::slides(
+        10,
+        Some(Message::Seek),
+        slider(
+            0.0..=duration.max(0.001),
+            time.min(duration),
+            Message::Seeking,
+        )
+        .on_release(Message::Seek)
+        .step(0.5)
+        .height(SLIDER)
+        .style(thick_seek),
     )
-    .on_release(Message::Seek)
-    .step(0.5)
-    .height(SLIDER)
-    .style(thick_seek)
-    .into()
 }
 
 /// `seek_style` with a thick rounded track.
@@ -1508,10 +1545,14 @@ fn volume_row<'a>(volume: f32, u: f32) -> Element<'a, Message> {
     let icon = |svg| ui::icon(svg, (18.0 * u).max(14.0));
     row![
         icon(crate::icons::QUIET),
-        slider(0.0..=1.0, volume, Message::SetStreamVolume)
-            .step(0.01_f32)
-            .height(SLIDER)
-            .style(thick_seek),
+        crate::design::focus::slides(
+            5,
+            None,
+            slider(0.0..=1.0, volume, Message::SetStreamVolume)
+                .step(0.01_f32)
+                .height(SLIDER)
+                .style(thick_seek)
+        ),
         icon(crate::icons::LOUD),
     ]
     .spacing(10.0 * u)

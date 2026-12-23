@@ -18,6 +18,12 @@ fn min_by<'a>(formats: &[&'a Format], score: impl Fn(&Format) -> i64) -> Option<
 pub struct FormatSelector;
 
 impl FormatSelector {
+    /// Larger than any video YouTube serves
+    const MAX_VIDEO_DIMENSION: i64 = 100_000;
+
+    /// Channel counts outside 0 through this are not real and score as unknown
+    const MAX_AUDIO_CHANNELS: i64 = 64;
+
     /// Audio-only first, then combined with audio. None if none.
     pub fn audio_bearing_formats(formats: &[Format]) -> Option<Vec<&Format>> {
         let mut audio_formats: Vec<&Format> =
@@ -235,7 +241,11 @@ impl FormatSelector {
 
     fn format_score(format: &Format) -> i64 {
         let quality_score = Self::quality_rank(format.audio_quality.as_deref()) * 10000;
-        let channels_score = format.audio_channels.unwrap_or(2) * 1000;
+        let channels = format
+            .audio_channels
+            .filter(|c| (0..=Self::MAX_AUDIO_CHANNELS).contains(c))
+            .unwrap_or(2);
+        let channels_score = channels * 1000;
         let codec_score = Self::score_codec(&format.codec()) * 100;
         let bitrate_score = format.bitrate.unwrap_or(0) / 1000;
         quality_score + channels_score + codec_score + bitrate_score
@@ -377,8 +387,10 @@ impl FormatSelector {
     }
 
     fn video_format_score(format: &Format) -> i64 {
-        let width_score = format.width.unwrap_or(0) * 10;
-        let height_score = format.height.unwrap_or(0) * 10;
+        // Sizes past any real video are clamped, so hostile values can't overflow the score
+        let clamped = |size: Option<i64>| size.unwrap_or(0).clamp(0, Self::MAX_VIDEO_DIMENSION);
+        let width_score = clamped(format.width) * 10;
+        let height_score = clamped(format.height) * 10;
         let bitrate_score = format.bitrate.unwrap_or(0) / 1000;
         width_score + height_score + bitrate_score
     }

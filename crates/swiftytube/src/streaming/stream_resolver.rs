@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::duration_cache::DurationCache;
 use super::format_selector::FormatSelector;
+use super::hls_multivariant_playlist::HLSMultivariantPlaylist;
 use super::playback_quality::{AudioQuality, DownloadQuality, VideoQuality};
 use super::playback_result::PlaybackResult;
 use super::player_request_options::PlayerRequestOptions;
@@ -133,6 +134,12 @@ impl StreamResolver {
             .cloned()
             .collect();
         let has_video_content = has_video_content(&all_formats);
+
+        let is_live = response.video_details.as_ref().and_then(|d| d.is_live);
+        if is_live == Some(true) {
+            return Self::live_result(&response, video_id, &client, inner_tube, options).await;
+        }
+
         let selected_format = Self::select_format(adaptive_formats, &all_formats, options)?;
 
         let stream_url = Self::stream_url(selected_format, providers).await?;
@@ -224,12 +231,88 @@ impl StreamResolver {
             muxed_width: muxed_format.and_then(|f| f.width),
             muxed_height: muxed_format.and_then(|f| f.height),
             loudness_db: response.loudness_db(Some(format)),
+            is_live: false,
         };
         SwiftyTubeLog::debug(&format!(
             "musicVideoType={}",
             result.music_video_type.as_deref().unwrap_or("nil")
         ));
         result
+    }
+
+    /// A live stream's adaptive URLs serve one 5-second segment, so it plays from its HLS manifest:
+    /// the audio rendition, or the whole manifest when it has none.
+    async fn live_result(
+        response: &PlayerResponse,
+        video_id: &str,
+        client: &YouTubeClient,
+        inner_tube: &InnerTubeClient,
+        options: &StreamResolveOptions,
+    ) -> Result<PlaybackResult, StreamError> {
+        if options.for_download {
+            return Err(StreamError::Unplayable {
+                reason: "Live streams can't be downloaded".into(),
+            });
+        }
+        let streaming_data = response.streaming_data.as_ref();
+        let manifest = streaming_data.and_then(|d| d.hls_manifest_url.as_deref());
+        let Some((manifest, base_url)) =
+            manifest.and_then(|m| Some((m, reqwest::Url::parse(m).ok()?)))
+        else {
+            SwiftyTubeLog::debug(&format!(
+                "{} returned no HLS manifest for a live stream",
+                client.client_name
+            ));
+            return Err(StreamError::NoSuitableFormat);
+        };
+        // Fetching the manifest also checks this client's URL works
+        let playlist = HLSMultivariantPlaylist::fetch(manifest, inner_tube.session()).await?;
+        let audio = HLSMultivariantPlaylist::best_audio_rendition(&playlist, &base_url);
+        let has_video_content = HLSMultivariantPlaylist::variants(&playlist)
+            .iter()
+            .any(|v| v.height.unwrap_or(0) >= 480);
+        let codec = audio.as_ref().and_then(|a| a.codec.as_deref());
+        let mime_type = codec.map_or("application/x-mpegURL".to_string(), |codec| {
+            format!("application/x-mpegURL; codecs=\"{codec}\"")
+        });
+        let details = response.video_details.as_ref();
+        let result = PlaybackResult {
+            stream_url: audio
+                .as_ref()
+                .map_or_else(|| manifest.to_string(), |a| a.uri.clone()),
+            itag: 0,
+            mime_type,
+            bitrate: 0,
+            audio_quality: String::new(),
+            video_id: details
+                .and_then(|d| d.video_id.clone())
+                .unwrap_or_else(|| video_id.to_string()),
+            title: details.and_then(|d| d.title.clone()),
+            author: details.and_then(|d| d.author.clone()),
+            duration: None,
+            expires_in_seconds: streaming_data
+                .and_then(|d| d.expires_in_seconds_value())
+                .unwrap_or(0),
+            client_name: client.client_name.to_string(),
+            music_video_type: details.and_then(|d| d.music_video_type.clone()),
+            has_video_content,
+            muxed_stream_url: has_video_content.then(|| manifest.to_string()),
+            muxed_width: None,
+            muxed_height: None,
+            loudness_db: None,
+            is_live: true,
+        };
+        SwiftyTubeLog::debug(&format!(
+            "Live stream: playing HLS {} title=\"{}\" author=\"{}\"",
+            if audio.is_some() {
+                "audio rendition"
+            } else {
+                "manifest"
+            },
+            result.title.as_deref().unwrap_or("?"),
+            result.author.as_deref().unwrap_or("?")
+        ));
+        Ok(result)
     }
 
     /// The player.js signature timestamp, for clients that send one.
@@ -394,22 +477,37 @@ impl StreamResolver {
         format!("{url}{separator}pot={}", Self::encode_query_value(pot))
     }
 
-    /// 1 KiB Range GET check. `range`: Swift default `bytes=0-1023`.
+    /// 1 KiB Range GET check, at the stream's end: ANDROID_VR URLs can serve only the first minute,
+    /// which no player can open. Swift default: `range: None`.
     pub async fn validate_stream(
         url: &str,
         session: &Session,
-        range: &str,
+        range: Option<&str>,
         on_stream_rejection: Option<&Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>>,
     ) -> bool {
+        Self::check_stream(url, session, range, on_stream_rejection).await == StreamCheck::Opens
+    }
+
+    /// The same check, telling a URL googlevideo refused from one it never answered for
+    pub async fn check_stream(
+        url: &str,
+        session: &Session,
+        range: Option<&str>,
+        on_stream_rejection: Option<&Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>>,
+    ) -> StreamCheck {
+        let checked = range
+            .map(str::to_string)
+            .or_else(|| Self::tail_range(url, 1024))
+            .unwrap_or_else(|| "bytes=0-1023".to_string());
         let Ok(url) = reqwest::Url::parse(url) else {
             SwiftyTubeLog::error("Invalid URL for validation");
-            return false;
+            return StreamCheck::Refused { status: 0 };
         };
 
         let mut request = reqwest::Request::new(reqwest::Method::GET, url);
         request
             .headers_mut()
-            .insert("Range", range.parse().expect("valid header"));
+            .insert("Range", checked.parse().expect("valid header"));
 
         let response =
             match tokio::time::timeout(Duration::from_secs(5), HttpClient::data(request, session))
@@ -418,11 +516,11 @@ impl StreamResolver {
                 Ok(Ok(response)) => response,
                 Ok(Err(error)) => {
                     SwiftyTubeLog::error(&format!("Range validation failed: {error}"));
-                    return false;
+                    return StreamCheck::Unreachable;
                 }
                 Err(_) => {
                     SwiftyTubeLog::error("Range validation failed: timed out");
-                    return false;
+                    return StreamCheck::Unreachable;
                 }
             };
         let valid = (200..=299).contains(&response.status);
@@ -437,7 +535,13 @@ impl StreamResolver {
         {
             on_stream_rejection().await;
         }
-        valid
+        if valid {
+            StreamCheck::Opens
+        } else {
+            StreamCheck::Refused {
+                status: response.status,
+            }
+        }
     }
 
     /// Range covering the last KiB of a stream longer than about 1 MB, or
@@ -456,6 +560,18 @@ impl StreamResolver {
             .ok()?;
         (clen > minimum_length).then(|| format!("bytes={}-{}", clen - 1024, clen - 1))
     }
+}
+
+/// What a stream URL's Range check found
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamCheck {
+    Opens,
+    /// googlevideo answered and refused it (status 0: not a valid URL)
+    Refused {
+        status: u16,
+    },
+    /// No answer: offline or timed out
+    Unreachable,
 }
 
 fn prefix(s: &str, n: usize) -> &str {

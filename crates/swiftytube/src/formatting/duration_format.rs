@@ -8,7 +8,7 @@ use crate::networking::inner_tube_decode::{JsonDict, as_dict, as_dict_list, as_s
 static CLOCK_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{1,3})[:.,](\d{2})(?:[:.,](\d{2}))?$").unwrap());
 static SPOKEN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\d+)\s*(hours?|hrs?|\bh\b|minutes?|mins?|\bm\b|seconds?|secs?|\bs\b)").unwrap()
+    Regex::new(r"([0-9]+)\s*(hours?|hrs?|\bh\b|minutes?|mins?|\bm\b|seconds?|secs?|\bs\b)").unwrap()
 });
 
 /// Duration parsing and formatting shared by parsers and apps.
@@ -48,29 +48,24 @@ impl DurationFormat {
         format!("{minutes}:{seconds:02}")
     }
 
-    /// Parses spoken durations like "1 hr 23 mins", "45 mins" or "2 hours".
+    /// Parses spoken durations like "1 hr 23 mins", "45 mins" or "2 hours";
+    /// None when absent or on overflow.
     pub fn parse_spoken(text: &str) -> Option<i64> {
         let lower = text.to_lowercase();
-        let mut total = 0;
-        let mut found = false;
+        let mut total: Option<i64> = None;
         // Matches "<number> <unit>" pairs; units cover hr/hour/h, min/m, sec/s.
         for captures in SPOKEN_PATTERN.captures_iter(&lower) {
-            let Ok(number) = captures[1].parse::<i64>() else {
-                continue;
+            // Only overflow stops ASCII digits from parsing.
+            let number: i64 = captures[1].parse().ok()?;
+            let unit_seconds = match captures[2].as_bytes()[0] {
+                b'h' => 3600,
+                b'm' => 60,
+                _ => 1,
             };
-            let unit = &captures[2];
-            if unit.starts_with('h') {
-                total += number * 3600;
-                found = true;
-            } else if unit.starts_with('m') {
-                total += number * 60;
-                found = true;
-            } else if unit.starts_with('s') {
-                total += number;
-                found = true;
-            }
+            let seconds = number.checked_mul(unit_seconds)?;
+            total = Some(total.unwrap_or(0).checked_add(seconds)?);
         }
-        found.then_some(total)
+        total
     }
 
     pub fn short_duration(seconds: i64) -> String {
@@ -110,13 +105,15 @@ impl DurationFormat {
             })
     }
 
-    /// lengthSeconds — raw seconds (string or number) from the player response.
+    /// lengthSeconds — raw seconds (string or number) from the player response;
+    /// negative or oversized values are skipped.
     fn length_seconds(renderer: &JsonDict) -> Option<i64> {
         match renderer.get("lengthSeconds") {
             Some(Value::String(length_seconds)) => length_seconds.parse().ok(),
             Some(Value::Number(length_seconds)) => length_seconds.as_i64(),
             _ => None,
         }
+        .filter(|seconds| *seconds >= 0)
     }
 
     /// Thumbnail badges carrying the duration.

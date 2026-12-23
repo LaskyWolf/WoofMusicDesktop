@@ -4,6 +4,7 @@ pub mod artwork_urls;
 pub mod http_client;
 pub mod inner_tube_client;
 pub mod inner_tube_client_actions;
+pub mod inner_tube_client_lyrics;
 pub mod inner_tube_decode;
 pub mod inner_tube_error;
 pub mod inner_tube_json;

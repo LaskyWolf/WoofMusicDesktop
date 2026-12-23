@@ -11,8 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{Space, button, column, container, pick_list, row, stack, text};
+use iced::widget::{Space, column, container, pick_list, row, stack, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding, Point, Rectangle, Size, Task};
 use trop::detail::detail_models::ArtistDetailInfo;
 use trop::network::models::yt_item::{ArtistItem, SongItem, YTItem};
@@ -634,7 +635,7 @@ impl State {
             ))
             .width(Length::Fill)
             .clip(true),
-            sort,
+            crate::design::focus::picks(sort, 10.0),
         ]
         .spacing(16)
         .align_y(Alignment::Center)

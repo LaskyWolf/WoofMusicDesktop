@@ -3,6 +3,7 @@
 use iced::widget::column;
 
 use super::*;
+use crate::design::focus;
 
 /// A label and a slider on one row.
 pub(super) fn slider_row<'a>(
@@ -14,9 +15,13 @@ pub(super) fn slider_row<'a>(
 ) -> Element<'a, crate::Message> {
     row![
         text(label).size(14).width(Length::Fixed(190.0)),
-        slider(range, value, change)
-            .step(step)
-            .style(crate::seek_style),
+        focus::slides(
+            1,
+            None,
+            slider(range, value, change)
+                .step(step)
+                .style(crate::seek_style)
+        ),
     ]
     .spacing(16)
     .padding([14, 18])
@@ -97,11 +102,10 @@ pub(crate) fn toggle<'a>(
     on: bool,
     message: impl Fn(bool) -> crate::Message + 'a,
 ) -> Element<'a, crate::Message> {
-    toggler(on)
-        .on_toggle(message)
-        .size(22)
-        .style(toggle_style)
-        .into()
+    focus::stop(
+        toggler(on).on_toggle(message).size(22).style(toggle_style),
+        11.0,
+    )
 }
 
 /// A switch with the white knob of iOS.

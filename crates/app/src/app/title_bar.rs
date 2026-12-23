@@ -1,7 +1,8 @@
 //! The window frame drawn by the app: drag area, window buttons, resize edges.
 //! The system title bar is off (`decorations: false`) on every platform.
 
-use iced::widget::{Space, button, container, mouse_area, row, svg};
+use crate::design::focus::button;
+use iced::widget::{Space, container, mouse_area, row, svg};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 

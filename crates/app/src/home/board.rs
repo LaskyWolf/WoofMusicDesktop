@@ -5,12 +5,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::keyboard::key::Named;
 use iced::mouse::Interaction;
-use iced::widget::{
-    Space, button, container, mouse_area, opaque, row, scrollable, stack, svg, text,
-};
+use iced::widget::{Space, container, mouse_area, opaque, row, scrollable, stack, svg, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Task,
     Vector,

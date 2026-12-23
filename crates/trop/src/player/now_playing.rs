@@ -2,6 +2,7 @@
 //! the songs, the current one, Play Next, shuffle and repeat. Loading and
 //! showing the song stays in the app.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::network::models::yt_item::SongItem;
@@ -14,13 +15,32 @@ pub struct Queue {
     pub index: usize,
     pub is_shuffle_on: bool,
     pub is_repeat_on: bool,
+    /// The queue came from a radio, so Infinite Radio keeps it going.
+    pub is_radio: bool,
     /// The last song added with Play Next that has not played yet.
     play_next_end: Option<usize>,
     /// The order before shuffle, so turning it off restores it.
     original: Option<Vec<SongItem>>,
 }
 
+/// How many songs a radio has left when Infinite Radio adds more.
+pub const RADIO_TAIL: usize = 5;
+
 impl Queue {
+    /// A radio with at most `RADIO_TAIL` songs after the current one.
+    pub fn is_radio_ending(&self) -> bool {
+        self.is_radio && !self.songs.is_empty() && self.songs.len() <= self.index + 1 + RADIO_TAIL
+    }
+
+    /// The songs of a radio that can play and aren't in the queue yet, each once.
+    pub fn new_songs(&self, radio: Vec<SongItem>) -> Vec<SongItem> {
+        let mut seen: HashSet<String> = self.songs.iter().map(|s| s.video_id.clone()).collect();
+        radio
+            .into_iter()
+            .filter(|song| song.is_available() && seen.insert(song.video_id.clone()))
+            .collect()
+    }
+
     pub fn song(&self) -> Option<&SongItem> {
         self.songs.get(self.index)
     }
@@ -50,6 +70,7 @@ impl Queue {
         self.play_next_end = None;
         self.original = None;
         self.is_shuffle_on = false;
+        self.is_radio = false;
     }
 
     /// Adds `song` after the current one and the songs already added with Play Next.
@@ -93,6 +114,7 @@ impl Queue {
     pub fn replace_with_radio(&mut self, songs: &[SongItem], current: usize) {
         let pending = self.pending_play_next();
         self.set(songs, current);
+        self.is_radio = true;
         self.reinsert_play_next(pending);
     }
 
@@ -209,6 +231,7 @@ impl Queue {
             && self.index == saved.index
             && self.play_next_end == saved.play_next_end
             && self.is_shuffle_on == saved.is_shuffle_on
+            && self.is_radio == saved.is_radio
     }
 
     pub fn saved(&self) -> SavedQueue {
@@ -217,6 +240,7 @@ impl Queue {
             index: self.index,
             play_next_end: self.play_next_end,
             is_shuffle_on: self.is_shuffle_on,
+            is_radio: self.is_radio,
         }
     }
 
@@ -230,6 +254,7 @@ impl Queue {
             songs: Arc::new(saved.songs.clone()),
             index,
             is_shuffle_on: saved.is_shuffle_on,
+            is_radio: saved.is_radio,
             is_repeat_on: false,
             play_next_end: saved
                 .play_next_end
@@ -248,6 +273,7 @@ pub struct SavedQueue {
     pub index: usize,
     pub play_next_end: Option<usize>,
     pub is_shuffle_on: bool,
+    pub is_radio: bool,
 }
 
 impl SavedQueue {

@@ -17,6 +17,7 @@ use swiftytube::networking::artwork_urls::ArtworkURLs;
 use swiftytube::networking::http_client::Session;
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
 use swiftytube::networking::inner_tube_error::InnerTubeError;
+use swiftytube::streaming::client_health::UnplayableKind;
 use swiftytube::streaming::stream_cache::StreamCache;
 use swiftytube::streaming::stream_error::StreamError;
 use swiftytube::streaming::stream_fallback::{StreamFallback, StreamResolveRequest};
@@ -44,6 +45,7 @@ use trop::player::lyrics::lyrics_view::{self, InstrumentalGap};
 use trop::player::lyrics::providers::lyrics_provider::LyricsQuery;
 use trop::player::lyrics::romanizer::lyrics_romanizer::LyricsRomanizer;
 use trop::player::music_videos::VIDEO_FILTER;
+use trop::player::now_playing::Queue;
 use trop::player::playback_state_service::{PlayRecord, save};
 use trop::player::player_controller::PlayerController;
 use trop::player::youtube_history_report::YouTubeHistoryReport;
@@ -1034,10 +1036,7 @@ impl Services {
         )
         .await
         .map(|result| (result.stream_url, result.loudness_db))
-        .map_err(|error| PlayError {
-            is_network: matches!(error, StreamError::InnerTube(InnerTubeError::Transport(_))),
-            message: error.to_string(),
-        })
+        .map_err(play_error)
     }
 
     /// Saves `song` for offline play: `Ok(true)` once saved, `Ok(false)` if cancelled.
@@ -1191,6 +1190,35 @@ impl Services {
         options: RadioOptions,
     ) -> Result<(Vec<SongItem>, usize), String> {
         personalization_service::fetch_radio(&self.client, &video_id, options).await
+    }
+
+    /// Swift `PlaybackQueue.extendQueue`: songs that go on from `queue`, from
+    /// the radio of its last song, else of the current one. Empty when
+    /// neither has a new one.
+    pub async fn more_songs(self: Arc<Self>, queue: Queue) -> Vec<SongItem> {
+        let options = RadioOptions {
+            limit: 50,
+            ..RadioOptions::default()
+        };
+        let mut seeds: Vec<&str> = [queue.songs.last(), queue.song()]
+            .into_iter()
+            .flatten()
+            .map(|song| song.video_id.as_str())
+            .filter(|id| !LocalSong::is_local(id))
+            .collect();
+        seeds.dedup();
+        for seed in seeds {
+            match self.clone().radio(seed.to_owned(), options).await {
+                Ok((radio, _)) => {
+                    let songs = queue.new_songs(radio);
+                    if !songs.is_empty() {
+                        return songs;
+                    }
+                }
+                Err(error) => log::warn!("Extending the radio failed: {error}"),
+            }
+        }
+        Vec::new()
     }
 
     /// Swift `MusicLinkOpener.open(url:)`: what a pasted or launched link
@@ -1477,8 +1505,25 @@ pub type Explore = (Vec<ExploreSection>, Option<NewReleases>);
 #[derive(Debug, Clone)]
 pub struct PlayError {
     pub message: String,
-    /// The connection failed, so other songs that aren't saved would fail too.
+    /// The connection failed or YouTube blocks it, so other songs that aren't
+    /// saved would fail too.
     pub is_network: bool,
+}
+
+/// What the app says and does about a stream that can't be resolved.
+fn play_error(error: StreamError) -> PlayError {
+    if UnplayableKind::from_error(&error) == UnplayableKind::BotCheck {
+        return PlayError {
+            message: "YouTube is blocking playback on this connection for now. \
+                      Try again later, or play a downloaded song."
+                .to_owned(),
+            is_network: true,
+        };
+    }
+    PlayError {
+        is_network: matches!(error, StreamError::InnerTube(InnerTubeError::Transport(_))),
+        message: error.to_string(),
+    }
 }
 
 impl PlayError {
@@ -1960,6 +2005,18 @@ impl Services {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_bot_check_stops_the_queue_and_other_refusals_only_the_song() {
+        let refused = |reason: &str| {
+            play_error(StreamError::Unplayable {
+                reason: reason.into(),
+            })
+        };
+        let bot = refused("Sign in to confirm you\u{2019}re not a bot");
+        assert!(bot.is_network && bot.message.starts_with("YouTube is blocking"));
+        assert!(!refused("Video unavailable").is_network);
+    }
 
     #[test]
     fn an_empty_email_or_name_is_no_profile_id() {

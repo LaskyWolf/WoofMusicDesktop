@@ -10,7 +10,7 @@ impl App {
             m @ Message::PlayWithRadio(_) => self.handle_play_with_radio(m),
             Message::RadioAdded(id, Ok((songs, _))) if songs.len() > 1 => {
                 self.follow_with_radio(&id, songs);
-                Task::none()
+                self.extend_if_ending()
             }
             Message::RadioAdded(_, result) => {
                 if let Err(error) = result {
@@ -46,10 +46,10 @@ impl App {
     /// Opens Liked Songs fresh, and downloads a newly liked song when set to.
     fn like_taken(&mut self, song: Box<SongItem>, liked: bool) -> Task<Message> {
         // Liked Songs reads the database: open it fresh.
-        let page = self.reload_page(Route::LikedSongs);
-        if LocalSong::is_local(&song.video_id) {
-            Task::batch([page, self.reload_library()])
-        } else if liked
+        // The Library's card shows their count.
+        let page = Task::batch([self.reload_page(Route::LikedSongs), self.reload_library()]);
+        if liked
+            && !LocalSong::is_local(&song.video_id)
             && self.liked.contains(&song.video_id)
             && self.settings.prefs.auto_download_on_like
         {
@@ -104,6 +104,7 @@ impl App {
                     return Task::none();
                 }
                 self.player.queue.set(&songs, 0);
+                self.player.queue.is_radio = true;
                 self.start()
             }
             Message::AddedToPlaylist(id, name, result) => match result {

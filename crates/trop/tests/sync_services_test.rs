@@ -431,6 +431,36 @@ async fn failed_like_rollback_keeps_play_time_banked_during_the_request() {
     assert_eq!(stored.total_play_time, 120_000);
 }
 
+/// Playing a song saves it, long before it's liked.
+#[tokio::test]
+async fn a_new_like_comes_first_however_old_the_song_is() {
+    let (store, db) = store();
+    let now = SystemTime::now();
+    for (id, liked, age) in [("old_like001", true, 60), ("played_old1", false, 6_000)] {
+        let mut song = SyncSong::skeleton(id, liked, "");
+        song.create_date = now - Duration::from_secs(age);
+        store.save_song(&song).unwrap();
+    }
+    let session = Session::mock(|_| HttpResponse {
+        status: 200,
+        data: b"{}".to_vec(),
+        ..HttpResponse::default()
+    });
+    let client = Arc::new(InnerTubeClient::with_session(
+        SwiftyTubeConfig::music(),
+        AuthState::guest(),
+        session,
+    ));
+    MutationService::new(client, Arc::new(store))
+        .like_song("played_old1")
+        .await
+        .unwrap();
+
+    let liked = db.fetch_all_liked_songs(None).unwrap();
+    let ids: Vec<_> = liked.iter().map(|song| song.id.as_str()).collect();
+    assert_eq!(ids, ["played_old1", "old_like001"]);
+}
+
 // MARK: - LibraryPages
 
 #[test]

@@ -54,10 +54,13 @@ impl App {
         layers = layers.extend(self.menu_layer());
         layers = self.overlay_layers(layers);
         layers = layers.extend(dock::left_behind(self.glow()));
-        crate::design::press::press(
-            glass::under,
-            Message::GlassPress,
-            kinetic::kinetic(song_menu::root(self.edge_layers(layers))),
+        crate::design::focus::root(
+            self.keys_move_focus(),
+            crate::design::press::press(
+                glass::under,
+                Message::GlassPress,
+                kinetic::kinetic(song_menu::root(self.edge_layers(layers))),
+            ),
         )
     }
 

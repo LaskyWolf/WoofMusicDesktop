@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::inner_tube_decode::{JsonDict, as_dict, as_string};
+use crate::sync::library_browse_parser::LibraryBrowseParser;
 
 /// `browse/edit_playlist` action dicts. Both apps edit playlists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +15,10 @@ pub enum PlaylistEditAction {
     },
     RenamePlaylist {
         name: String,
+    },
+    /// Add every song of another playlist in one edit; bare or `VL…` id
+    AddPlaylist {
+        playlist_id: String,
     },
 }
 
@@ -36,6 +41,10 @@ impl PlaylistEditAction {
             Self::RenamePlaylist { name } => {
                 json!({ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": name })
             }
+            Self::AddPlaylist { playlist_id } => json!({
+                "action": "ACTION_ADD_PLAYLIST",
+                "addedFullListId": LibraryBrowseParser::normalize_playlist_id(playlist_id),
+            }),
         };
         match value {
             serde_json::Value::Object(dict) => dict,

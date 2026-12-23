@@ -1,13 +1,14 @@
 // SwiftyTube/Music/Sync/MutationService.swift. Each mutation writes the store
 // first, then calls YouTube Music, and rolls the store back if that fails.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::Url;
 use serde_json::Value;
 
+use super::library_browse_parser::LibraryBrowseParser;
 use super::library_sync_models::{
     SongMetadata, SyncAlbum, SyncError, SyncPlaylist, SyncPlaylistEntry, SyncPodcast, SyncSong,
 };
@@ -30,6 +31,8 @@ pub struct MutationService {
     store: Arc<dyn LibrarySyncStore>,
     /// Swift actor state; locked only between `.await`s.
     orphans: Mutex<OrphanRepairState>,
+    /// One lock per playlist being edited, by bare id.
+    editing_playlists: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl MutationService {
@@ -41,6 +44,7 @@ impl MutationService {
             client,
             store,
             orphans: Mutex::default(),
+            editing_playlists: Mutex::default(),
         }
     }
 
@@ -138,6 +142,10 @@ impl MutationService {
         let mut song = original.clone();
         song.liked = true;
         song.modify_date = SystemTime::now();
+        // Liked Songs lists the newest like first, not the song first played last.
+        if !original.liked {
+            song.create_date = song.modify_date;
+        }
         self.store.save_song(&song)?;
         OptimisticMutation::attempting_remote(
             async {
@@ -222,13 +230,65 @@ impl MutationService {
         .await
     }
 
+    /// `edit_playlist`/`playlist/*` endpoints want the bare playlist id;
+    /// callers may hold the `VL…` browse id.
+    fn remote_playlist_id(playlist_id: &str) -> &str {
+        LibraryBrowseParser::normalize_playlist_id(playlist_id)
+    }
+
+    // MARK: - Playlist edits
+
+    /// Waits for earlier edits of the playlist, in the order they came, so a rollback only ever
+    /// undoes its own entries. The edit ends when the guard drops.
+    async fn begin_editing(&self, playlist_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut editing = self
+                .editing_playlists
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Playlists nobody edits or waits for any more.
+            editing.retain(|_, turn| Arc::strong_count(turn) > 1);
+            editing
+                .entry(Self::remote_playlist_id(playlist_id).to_string())
+                .or_default()
+                .clone()
+        };
+        turn.lock_owned().await
+    }
+
     /// A playlist without a browse id (or unknown to the store) lives only on this device.
-    fn is_local_playlist(&self, playlist_id: &str) -> bool {
-        self.store
-            .fetch_playlist(playlist_id)
-            .ok()
-            .flatten()
-            .is_none_or(|p| p.browse_id.is_none())
+    /// A failed lookup must not pass for a local playlist and skip YouTube.
+    fn is_local_playlist(&self, playlist_id: &str) -> Result<bool, SyncError> {
+        let entity = self.store.fetch_playlist(playlist_id)?;
+        Ok(entity.is_none_or(|p| p.browse_id.is_none()))
+    }
+
+    /// An edit answered with a status that isn't success was refused, even with HTTP 200
+    fn require_success(reply: &JsonDict) -> Result<(), SyncError> {
+        match as_string(reply.get("status")) {
+            Some(status) if status != "STATUS_SUCCEEDED" => {
+                SwiftyTubeLog::error(&format!("edit_playlist status={status}"));
+                Err(SyncError::PlaylistEditRefused {
+                    status: status.to_string(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Sends `actions` for the playlist; fails when YouTube refuses them.
+    async fn edit_remote_playlist(
+        &self,
+        playlist_id: &str,
+        actions: &[PlaylistEditAction],
+    ) -> Result<(), SyncError> {
+        let actions = PlaylistEditAction::dictionaries(actions);
+        let remote_id = Self::remote_playlist_id(playlist_id);
+        let reply = self
+            .client
+            .edit_playlist(remote_id, actions, None, None)
+            .await?;
+        Self::require_success(&reply)
     }
 
     /// Swift default: `set_video_id: None`.
@@ -238,35 +298,78 @@ impl MutationService {
         song_id: &str,
         set_video_id: Option<&str>,
     ) -> Result<(), SyncError> {
-        let is_local = self.is_local_playlist(playlist_id);
-        // A song already in the playlist keeps its entry when the remote add fails.
-        let existed = self.store.fetch_map_entry(playlist_id, song_id)?.is_some();
-        self.store
-            .insert_map_ignoring_conflicts(&SyncPlaylistEntry {
-                playlist_id: playlist_id.to_string(),
-                song_id: song_id.to_string(),
-                position: 0,
-                set_video_id: set_video_id.map(str::to_string),
-            })?;
+        let _turn = self.begin_editing(playlist_id).await;
+        let is_local = self.is_local_playlist(playlist_id)?;
+        // A song already in the playlist keeps its entry if YouTube refuses
+        let inserted = self.store.insert_map_if_absent(&SyncPlaylistEntry {
+            playlist_id: playlist_id.to_string(),
+            song_id: song_id.to_string(),
+            position: 0,
+            set_video_id: set_video_id.map(str::to_string),
+        })?;
         if is_local {
             return Ok(());
         }
-        let actions = PlaylistEditAction::dictionaries(&[PlaylistEditAction::AddVideo {
+        let actions = [PlaylistEditAction::AddVideo {
             video_id: song_id.to_string(),
             set_video_id: set_video_id.map(str::to_string),
-        }]);
+        }];
         OptimisticMutation::attempting_remote(
+            self.edit_remote_playlist(playlist_id, &actions),
             async {
-                self.client
-                    .edit_playlist(playlist_id, actions, None, None)
-                    .await?;
-                Ok(())
-            },
-            async {
-                if !existed {
+                if inserted {
                     let _ = self.store.delete_map_entry(playlist_id, song_id);
                 }
             },
+        )
+        .await
+    }
+
+    /// Adds every song of `source_playlist_id` to `playlist_id` in one edit; `song_ids` are its songs, stored locally first
+    pub async fn add_playlist_to_playlist(
+        &self,
+        playlist_id: &str,
+        source_playlist_id: &str,
+        song_ids: &[String],
+    ) -> Result<(), SyncError> {
+        let _turn = self.begin_editing(playlist_id).await;
+        let is_local = self.is_local_playlist(playlist_id)?;
+        // Only entries this call adds are undone; songs already in the playlist keep theirs
+        let mut added: Vec<&String> = Vec::new();
+        let undo = |added: &[&String]| {
+            for song_id in added {
+                if let Err(error) = self.store.delete_map_entry(playlist_id, song_id) {
+                    SwiftyTubeLog::error(&format!(
+                        "Couldn't undo {song_id} in {playlist_id}: {error}"
+                    ));
+                }
+            }
+        };
+        for song_id in song_ids {
+            let inserted = self.store.insert_map_if_absent(&SyncPlaylistEntry {
+                playlist_id: playlist_id.to_string(),
+                song_id: song_id.clone(),
+                position: 0,
+                set_video_id: None,
+            });
+            match inserted {
+                Ok(true) => added.push(song_id),
+                Ok(false) => {}
+                Err(error) => {
+                    undo(&added);
+                    return Err(error.into());
+                }
+            }
+        }
+        if is_local {
+            return Ok(());
+        }
+        let actions = [PlaylistEditAction::AddPlaylist {
+            playlist_id: source_playlist_id.to_string(),
+        }];
+        OptimisticMutation::attempting_remote(
+            self.edit_remote_playlist(playlist_id, &actions),
+            async { undo(&added) },
         )
         .await
     }
@@ -277,12 +380,13 @@ impl MutationService {
         song_id: &str,
         set_video_id: &str,
     ) -> Result<(), SyncError> {
-        if !self.is_local_playlist(playlist_id) {
+        let _turn = self.begin_editing(playlist_id).await;
+        if !self.is_local_playlist(playlist_id)? {
             let actions = PlaylistEditAction::dictionaries(&[PlaylistEditAction::RemoveVideo {
                 set_video_id: set_video_id.to_string(),
             }]);
             self.client
-                .edit_playlist(playlist_id, actions, None, None)
+                .edit_playlist(Self::remote_playlist_id(playlist_id), actions, None, None)
                 .await?;
         }
         self.store.delete_map_entry(playlist_id, song_id)?;
@@ -315,8 +419,11 @@ impl MutationService {
     }
 
     pub async fn delete_playlist(&self, playlist_id: &str) -> Result<(), SyncError> {
-        if !self.is_local_playlist(playlist_id) {
-            self.client.delete_playlist(playlist_id, None, None).await?;
+        let _turn = self.begin_editing(playlist_id).await;
+        if !self.is_local_playlist(playlist_id)? {
+            self.client
+                .delete_playlist(Self::remote_playlist_id(playlist_id), None, None)
+                .await?;
         }
         self.store.delete_maps_for_playlist(playlist_id)?;
         self.store.delete_playlist(playlist_id)?;
@@ -336,7 +443,7 @@ impl MutationService {
                 name: new_name.to_string(),
             }]);
             self.client
-                .edit_playlist(playlist_id, actions, None, None)
+                .edit_playlist(Self::remote_playlist_id(playlist_id), actions, None, None)
                 .await?;
         }
         entity.name = new_name.to_string();

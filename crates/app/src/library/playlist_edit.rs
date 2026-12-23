@@ -11,9 +11,10 @@
 
 use std::sync::{Arc, LazyLock};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::image::Handle;
-use iced::widget::{Row, Space, button, column, container, mouse_area, row, text, text_input};
+use iced::widget::{Row, Space, column, container, mouse_area, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::data::entities::song_entity::SongEntity;
 use trop::detail::detail_models::PlaylistDetailInfo;

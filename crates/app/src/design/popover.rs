@@ -3,11 +3,12 @@
 
 use std::time::Duration;
 
+use crate::design::focus::button;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, Widget, mouse, overlay, renderer};
 use iced::font::Weight;
-use iced::widget::{Space, button, column, container, mouse_area, opaque, row, scrollable, text};
+use iced::widget::{Space, column, container, mouse_area, opaque, row, scrollable, text};
 use iced::{
     Alignment, Background, Border, Element, Event, Length, Padding, Point, Rectangle, Size, Task,
     Theme, Vector,
@@ -27,6 +28,7 @@ pub enum Popover {
     Notifications,
     Account,
     Devices,
+    Shortcuts,
 }
 
 impl Popover {
@@ -34,6 +36,7 @@ impl Popover {
         match self {
             Popover::NewPlaylist | Popover::Notifications => 380.0,
             Popover::Devices => 340.0,
+            Popover::Shortcuts => 420.0,
             Popover::Account => 300.0,
         }
     }
@@ -126,6 +129,7 @@ impl App {
             Popover::Notifications => self.notifications(),
             Popover::Account => account(self.account()),
             Popover::Devices => self.devices_card(),
+            Popover::Shortcuts => crate::shortcuts::card(),
         };
         let width = popovers
             .shown
@@ -232,6 +236,11 @@ fn account(account: settings::Account<'_>) -> Element<'_, Message> {
             tab(song_menu::icons::QUOTE, Tab::Lyrics),
         ],
         vec![tab(icons::PUZZLE, Tab::Integrations)],
+        vec![song_menu::row_button(
+            icons::KEYBOARD,
+            "Keyboard Shortcuts",
+            Message::Popover(Some(Popover::Shortcuts)),
+        )],
     ];
     let mut list = column![who].padding(song_menu::PAD);
     for section in sections {

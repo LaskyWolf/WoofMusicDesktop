@@ -69,6 +69,18 @@ pub trait LibrarySyncStore: Send + Sync {
     fn delete_playlist(&self, id: &str) -> Result<(), StoreError>;
     fn delete_maps_for_playlist(&self, playlist_id: &str) -> Result<(), StoreError>;
     fn insert_map_ignoring_conflicts(&self, entry: &SyncPlaylistEntry) -> Result<(), StoreError>;
+    /// Inserts the entry unless the playlist already has the song; true when this call added it.
+    /// Default: check then insert; a store that can answer in one statement should.
+    fn insert_map_if_absent(&self, entry: &SyncPlaylistEntry) -> Result<bool, StoreError> {
+        if self
+            .fetch_map_entry(&entry.playlist_id, &entry.song_id)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        self.insert_map_ignoring_conflicts(entry)?;
+        Ok(true)
+    }
     fn fetch_map_entry(
         &self,
         playlist_id: &str,

@@ -277,6 +277,9 @@ pub struct SyncPlaylistEntry {
 pub enum SyncError {
     #[error("Failed to create playlist")]
     PlaylistCreationFailed,
+    /// YouTube answered the playlist edit with a status other than success
+    #[error("YouTube didn't accept the playlist change")]
+    PlaylistEditRefused { status: String },
     #[error("Playlist not found")]
     PlaylistNotFound,
     #[error("Podcast playlist not found for {0}")]

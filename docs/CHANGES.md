@@ -18,6 +18,8 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 ### Playback
 
 - [ ] 2026-12-13: Audio Normalization reads YouTube's loudness as relative to its target: only louder songs are turned down, by the difference (`min(0, -loudness)`); quieter ones play as they are. Swift file: `Trop/Audio/PlayerController/PlayerController.swift` (use SwiftyTube `VolumeNormalization.gainDb`).
+- [ ] 2026-12-22: Set `failuresInARow` to 0 once the player has loaded the song, not when `resolveAndPlay` returns: a link that YouTube refuses fails after that, so the three-song limit never applied. Swift file: `Trop/Core/Player/NowPlaying.swift` (`playCurrentSong`).
+- [ ] 2026-12-23: Double tap cuts the fade between songs. A second pick within 0.5 s of the first: the same song again ends the running fade at once and doesn't start the song over; another song (Next or Previous twice) loads without a fade. Swift files: `Trop/Core/Player/PlayerController.swift` (`beginSwitchFade`), `Trop/Core/Player/SwitchFade.swift` (`end`, `skip`), `Trop/Core/Player/PlaybackQueue.swift`, `Trop/Core/Player/NowPlaying.swift`.
 
 ### Music videos
 
@@ -29,6 +31,7 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - [x] Half and double tempo: the incoming BPM is halved or doubled when that's closer to the outgoing one, so a 70 BPM song mixes into a 140 BPM one. Swift file: `Trop/Audio/MixPlanner.swift` (desktop `matching_bpm`). Ported in iOS `300c970`.
 - [x] Timed AutoMix: songs whose beats don't match still get a style, run by the clock over 16 steps of the fade, choosing one that hides two tempos (desktop `timed_style`, `TIMED_BEATS`). Swift files: `Trop/Audio/MixPlanner.swift`, `Trop/Audio/Crossfade.swift`. Ported in iOS `300c970`.
 - [x] 2026-12-03: AutoMix doesn't reuse a style for the next 3 mixes while another fits, even when the music asks for it again. Ported in iOS `f21796e`.
+- [ ] 2026-12-23: With AutoMix on, a song ends normally when the next one is too hard to mix: their beats can't be matched within 8 % and something else clashes too (tempos more than 20 % apart, keys that clash, or both songs singing). At most 2 songs in a row end this way; the third is mixed with a timed effect. A mix starts the count over, a skipped song doesn't count, and another next song is planned again. Smart Crossfade always fades. Swift files: `Trop/Core/Player/MixPlanner.swift` (desktop `too_hard`, `tempo_gap`), `Trop/Core/Player/Crossfade+Planning.swift`, `Trop/Core/Player/Crossfade.swift` (desktop `count_ending`, `end_normally`).
 - [ ] Diagnostics lists the last 5 transitions: what was planned and how each ended. Swift files: `Trop/Audio/Crossfade.swift`, `Trop/Settings/DiagnosticsView.swift`.
 
 ### Explore
@@ -43,11 +46,19 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 - [ ] 2026-11-19 (`730ffeb`): A song removed from the queue while shuffled must stay removed when shuffle turns off. `removeQueueSong(at:)` must also remove it from `originalQueue`. Swift file: `Trop/Audio/NowPlaying.swift`.
 
+### Liked Songs
+
+- [ ] 2026-12-23: A new like goes to the top of Liked Songs: when a song turns liked, set its `create_date` to now, not the date it was first played. SwiftyTube's `likeSong` keeps the old date, so do it when saving. Swift file: `Trop/Core/Library/TropLibraryStore.swift` (`saveSong`).
+
 ### Search
 
 - [ ] 2026-11-19 (`cf5d6fc`): Library search must treat `%` and `_` as plain characters. Escape `\`, `%` and `_` in the pattern and add `ESCAPE '\'` to the 5 `LIKE` clauses of `localSearch`. Swift file: `Trop/Search/SearchService.swift`.
 - [ ] 2026-11-19 (`8b74837`): Songs under the artist top-result card get that artist when their own artist list is empty. Swift file: `Trop/Search/SearchParser.swift` (`musicCardShelfRenderer`).
 - [ ] 2026-11-19 (`aac9e5f`): Incognito must stop suggestion requests already waiting. Check incognito again after the 250 ms wait and before setting `suggestions`, and clear them when incognito turns on. Swift files: `Trop/Search/SearchViewModel.swift` (`loadSuggestions`), `Trop/Search/SearchView.swift`.
+
+### Albums
+
+- [ ] 2026-12-23: A track that comes without an artist gets the album's artists. Swift file: `Trop/Core/Detail/AlbumPageParser.swift` (`songs`).
 
 ### Song menu
 
@@ -91,9 +102,65 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ### Library sync
 
-- [ ] 2026-12-13: Songs saved without details get their title, artist, artwork and length again, and subscribing to a podcast saves it on YouTube Music too. Update the SwiftyTube package from 0.0.9 (`81d42f7`) to 0.1.5 or later: its `MutationService` reads song details from `/player` (`YouTubeMusicWatchParser`) and rates the show's `PL…` playlist for podcast subscribe. Files: `Package.resolved`, `Trop.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
+- [ ] 2026-12-13: Songs saved without details get their title, artist, artwork and length again, and subscribing to a podcast saves it on YouTube Music too. Update the SwiftyTube package from 0.0.9 (`81d42f7`) to 0.1.7 or later: its `MutationService` reads song details from `/player` (`YouTubeMusicWatchParser`) and rates the show's `PL…` playlist for podcast subscribe. Files: `Package.resolved`, `Trop.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
 
 ## Log
+
+### 2026-12-23 · Keyboard
+- The whole app works from the keyboard. Tab and Shift+Tab go from one control to the next, the arrows go to the nearest one in that direction, Enter presses it, and Shift+F10 or the Menu key opens a song's menu. On a slider, the arrows change its value. A ring shows where you are.
+- Shortcuts for playback (Space, Ctrl+arrows, Shift+arrows, M, S, R, L), pages (Ctrl+1/2/3, Ctrl+comma, Ctrl+K), panels (B, H, N, Y, Q) and the full-screen cover (F11). `?`, or Keyboard Shortcuts in the account card, lists them all. They don't act while you type in a field.
+- Desktop: `crates/app/src/design/focus.rs`, `crates/app/src/app/shortcuts.rs`, `crates/app/src/app/window_view.rs`.
+- iOS: `desktop only`: it's for a computer's keyboard.
+
+### 2026-12-23 · Playback
+- Picking another song while one plays crossfades into it for 3 seconds. Settings → Player → Fade When Switching Songs turns it off.
+- A double click on a song, or Next or Previous pressed twice within half a second, switches at once without the fade.
+- Desktop: `crates/trop/src/player/switch_fade.rs`, `crates/trop/src/player/player_controller.rs` (`play`), `crates/app/src/player/transport.rs`, `crates/app/src/main.rs` (`cut_to`, `picked_just_now`).
+- iOS: `ported` for the fade (it came from iOS `257ba7b1`); `port` for the double tap (see **To port**).
+
+### 2026-12-23 · Queue
+- Infinite Radio: a radio adds more songs when 5 are left. Settings → Player → Infinite Radio turns it off.
+- Extend Radio, after the last song of Up Next, adds songs that go on from any queue.
+- Desktop: `crates/trop/src/player/now_playing.rs` (`is_radio_ending`, `new_songs`), `crates/app/src/main.rs` (`extend_queue`), `crates/app/src/app/services.rs` (`more_songs`), `crates/app/src/player/mod.rs` (`extend_radio`).
+- iOS: `ported` (it came from iOS `257ba7b1`).
+
+### 2026-12-23 · AutoMix
+- A song ends normally when the next one is too hard to mix, at most 2 songs in a row. Diagnostics says why.
+- Desktop: `crates/trop/src/player/mix_planner.rs` (`too_hard`), `crates/trop/src/player/crossfade.rs` (`count_ending`, `end_normally`).
+- iOS: `port` (see **To port**).
+
+### 2026-12-23 · Glass
+- Tinted glass is solid frost: no text of the page reads through it.
+- The Glass slider changes the look gradually. Before, the dock turned solid at once just past the middle. A mark shows the middle, Regular, and the slider settles on it.
+- In the dark theme, the glass keeps one colour along the whole slider. Only its blur and how much of the page shows through change. Before, it went from near black to a lighter grey. In the light theme, Tinted turns white gradually.
+- Menus and cards (account, notifications, song menu) blur the page under them at every Glass setting. Before, the page's text showed sharp behind their own.
+- Desktop: `crates/app/src/design/glass.rs` (`frosted_by`, `menu`), `crates/app/src/design/glass.wgsl`, `crates/app/src/app/dock.rs` (`surface`), `crates/app/src/settings/appearance.rs` (`glass_frost`).
+- iOS: `desktop only`: iOS draws its own glass.
+
+### 2026-12-23 · YouTube requests
+- SwiftyTube 0.1.7. A playlist that comes back empty is asked for again, then shows an error. A song YouTube refuses to add leaves the playlist again. Live streams play; downloading one says that live streams can't be downloaded. A way of reaching YouTube that keeps failing is tried last for a few minutes. The dot between artists no longer shows as an artist.
+- Album songs that come without an artist show the album's.
+- Desktop: `crates/swiftytube/`, `crates/trop/src/detail/album_detail_parser.rs`.
+- iOS: `ported` for SwiftyTube 0.1.7 (on `release/2.2`); `port` for the album songs (see **To port**).
+
+### 2026-12-23 · Liked Songs
+- A song you like goes to the top of Liked Songs at once. Before, it kept the date it was first played, so it could land at the bottom until the next sync.
+- The Library updates its Liked Songs card after every like. Before, it waited for the next sync, except for songs from your files.
+- Desktop: `crates/swiftytube/src/sync/mutation_service.rs` (`like_song`), `crates/app/src/library/likes.rs` (`like_taken`).
+- iOS: `port` for the order (see **To port**); `desktop only` for the card, which this app reloads by hand.
+
+### 2026-12-23 · Dock
+- The dock keeps the song's cover when a song opened from Search, or with Start Radio, gets its radio. Before, the cover turned into a grey square.
+- The dock shows the song's cover after Hide Video.
+- Desktop: `crates/app/src/main.rs` (`follow_with_radio`), `crates/app/src/player/videos.rs` (`toggle_video`).
+- iOS: `desktop only`; the iOS mini player loads the cover from the song's link by itself.
+
+### 2026-12-22 · Playback
+- When YouTube answers "Sign in to confirm you're not a bot", the app stops and says that YouTube is blocking playback for now. Only a downloaded song can follow. Before, it skipped from song to song.
+- After three songs in a row that can't play, the app stops instead of skipping through the whole queue. Links that YouTube refused once opened didn't count before.
+- Signed in, a web stream that would stop after its first MB is rejected before it plays, as it already was signed out.
+- Desktop: `crates/swiftytube/src/streaming/` (`client_health.rs`, `stream_fallback.rs`), `crates/app/src/app/services.rs`, `crates/app/src/main.rs`, `crates/app/src/player/transport.rs`.
+- iOS: `port` for the three-song limit (see **To port**); `desktop only` for the rest, which iOS playback doesn't run into.
 
 ### 2026-12-16 · Accent colours
 - 12 accent families with 5 shades each: 31 new colours join the 29 there were. Settings → Appearance shows the 12 families across the whole row and the open family's 5 shades across the panel under them; the share card's Colours tab shows them 6 to a row.

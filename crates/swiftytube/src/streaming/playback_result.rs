@@ -25,6 +25,9 @@ pub struct PlaybackResult {
     pub muxed_height: Option<i64>,
     /// Loudness of the selected stream (LUFS) for normalization.
     pub loudness_db: Option<f64>,
+    /// A live stream: it has no duration and can't be seeked or faded out of
+    #[serde(default)]
+    pub is_live: bool,
 }
 
 impl PlaybackResult {

@@ -135,9 +135,9 @@ async fn print_forced_web_remix(
 /// Plays `url` muted for ~3 s; `time-pos` at start and end, then the
 /// state after pausing and after stopping.
 fn play_muted(id: String, url: String) -> (f64, f64, State, State) {
-    let player = PlayerController::new().expect("libmpv starts");
+    let player = Arc::new(PlayerController::new().expect("libmpv starts"));
     player.active_deck().set("mute", "yes").unwrap();
-    player.play(&url, Some(&id), None, None).unwrap();
+    player.play(&url, Some(&id), None, None, false).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while player.current_time() <= 0.0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));

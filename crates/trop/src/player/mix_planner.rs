@@ -146,6 +146,39 @@ pub fn matching_bpm(out_bpm: f64, in_bpm: f64) -> f64 {
         .unwrap_or(in_bpm)
 }
 
+/// How far apart two tempos are, 0.08 for 8 %; `None` when a song has no
+/// steady beat.
+pub fn tempo_gap(tail: &TrackAnalysis, head: &TrackAnalysis) -> Option<f64> {
+    let (out_bpm, in_bpm) = (tail.bpm?, head.bpm?);
+    Some((out_bpm / matching_bpm(out_bpm, in_bpm) - 1.0).abs())
+}
+
+/// Tempo gap no effect hides: both rhythms are heard against each other.
+pub const FAR_TEMPO: f64 = 0.2;
+
+/// Why two songs are too hard to mix, so the first one plays to its end:
+/// their beats can't be matched and something else clashes too. `None` when
+/// the beats match, or when a timed effect covers it. `mix` is the timed
+/// fade they would get.
+pub fn too_hard(mix: &Mix, tail: &TrackAnalysis, head: &TrackAnalysis) -> Option<String> {
+    let gap = tempo_gap(tail, head);
+    if gap.is_some_and(|gap| gap <= MAX_TEMPO_MATCH) {
+        return None;
+    }
+    let keys_clash = matches!((tail.key, head.key), (Some(a), Some(b)) if !a.is_compatible(&b));
+    let mut clashes = Vec::new();
+    if gap.is_some_and(|gap| gap > FAR_TEMPO) {
+        clashes.push("tempos far apart");
+    }
+    if keys_clash {
+        clashes.push("keys clash");
+    }
+    if mix.duck_until.is_some() {
+        clashes.push("both sing");
+    }
+    (!clashes.is_empty()).then(|| clashes.join(", "))
+}
+
 /// AutoMix: a beat-matched transition of 8 to 32 beats that starts on an
 /// outgoing downbeat, brings the incoming song in on its own downbeat at the
 /// outgoing tempo, and ends before the outgoing song goes quiet. It starts

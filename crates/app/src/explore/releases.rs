@@ -8,10 +8,11 @@ use std::f32::consts::TAU;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::canvas::{Frame, Path, Stroke};
-use iced::widget::{Row, Space, button, column, container, pin, row, stack, svg, text};
+use iced::widget::{Row, Space, column, container, pin, row, stack, svg, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Point, Radians,
     Shadow, Size, Task, Vector,

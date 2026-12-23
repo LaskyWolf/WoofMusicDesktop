@@ -24,7 +24,7 @@ const TIME_BENDER: &str = "settings.timeBender";
 /// The synced keys this app has a setting for. It keeps the other ones
 /// (translation, Wi-Fi Only downloads, the Appearance settings older versions
 /// synced...) as they are.
-const KEYS: [&str; 27] = [
+const KEYS: [&str; 29] = [
     "settings.lyricsOffsetSeconds",
     "settings.showIntervalIndicator",
     "settings.romanizeCurrentTrack",
@@ -33,6 +33,8 @@ const KEYS: [&str; 27] = [
     "settings.persistentPlayPause",
     "settings.gaplessPlayback",
     "settings.autoplaySimilar",
+    "settings.infiniteRadio",
+    "settings.fadeOnSwitch",
     CROSSFADE,
     "settings.crossfadeSeconds",
     AUTO_MIX,

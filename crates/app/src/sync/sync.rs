@@ -6,8 +6,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{Row, Space, button, column, row, svg, text, text_input};
+use iced::widget::{Row, Space, column, row, svg, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Subscription, Task};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;

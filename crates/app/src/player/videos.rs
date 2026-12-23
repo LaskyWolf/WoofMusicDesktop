@@ -239,7 +239,7 @@ impl App {
                 let cover = same.thumbnail_url.clone();
                 self.player.queue.replace_current(same);
                 self.artwork = None;
-                self.fetch_artwork(cover)
+                Task::batch([self.fetch_covers(cover.clone()), self.fetch_artwork(cover)])
             }
             Some(video) => self.swap_in_video(song, video),
             None => Task::none(),

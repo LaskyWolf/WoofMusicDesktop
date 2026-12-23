@@ -43,7 +43,7 @@ impl App {
     /// the player's error, if any.
     fn play_resolved(
         &mut self,
-        player: &trop::player::player_controller::PlayerController,
+        player: &Arc<trop::player::player_controller::PlayerController>,
         url: &str,
         video_id: Option<&str>,
         loudness: Option<f64>,
@@ -52,25 +52,28 @@ impl App {
             let show = is_episode(song)
                 .then(|| self.services.episode_shows().remove(&song.video_id))
                 .flatten();
-            player.set_speed(self.speed.select(&song.video_id, show));
+            player.set_next_speed(self.speed.select(&song.video_id, show));
         }
         let mut resume_at = self.player.resume_at;
+        // The same song's video or audio goes on from its place; a guest
+        // follows the room.
+        let fades = self.settings.prefs.fade_on_switch
+            && !std::mem::take(&mut self.player.cuts)
+            && !self.player.keeps_time
+            && !self.together.is_guest();
         if std::mem::take(&mut self.player.keeps_time) {
             let length = self.player.song().map_or(0.0, |s| s.duration as f64);
             let time = player.active_deck().position().or(resume_at);
             resume_at = time.filter(|time| *time < length);
         }
         let error = player
-            .play(url, video_id, resume_at, loudness)
+            .play(url, video_id, resume_at, loudness, fades)
             .err()
             .map(|error| error.to_string());
         // A Listen Together guest waits for the room to say play.
         let holds = video_id.is_some_and(|id| self.together.holds(id));
         if std::mem::take(&mut self.player.starts_paused) || holds {
             player.set_paused(true);
-        }
-        if error.is_none() {
-            self.player.failures_in_a_row = 0;
         }
         error
     }

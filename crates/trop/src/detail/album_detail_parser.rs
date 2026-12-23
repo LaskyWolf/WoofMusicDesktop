@@ -95,6 +95,11 @@ impl AlbumDetailParser {
         // Album track rows carry no per-row thumbnail; fall back to the album art (same as Metrolist).
         info.songs = Self::songs(json, first_tab_section, info.thumbnail_url.as_deref());
 
+        // Tracks by the album's own artists come without any.
+        for song in info.songs.iter_mut().filter(|song| song.artists.is_empty()) {
+            song.artists.clone_from(&info.artists);
+        }
+
         // Set songCount from actual count if header value wasn't parsed
         if info.song_count == 0 {
             info.song_count = info.songs.len() as i64;

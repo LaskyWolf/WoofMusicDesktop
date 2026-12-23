@@ -18,13 +18,14 @@ use swiftytube::sync::browse_lens::BrowseLens;
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
 use swiftytube::sync::library_browse_parser::LibraryBrowseParser;
 use swiftytube::sync::library_sync_models::{
-    LibrarySyncOptions, SongMergeArgs, SongMetadata, SyncArtist, SyncPlaylist, SyncPlaylistEntry,
-    SyncSong,
+    LibrarySyncOptions, SongMergeArgs, SongMetadata, SyncArtist, SyncError, SyncPlaylist,
+    SyncPlaylistEntry, SyncSong,
 };
 use swiftytube::sync::library_sync_service::LibrarySyncService;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use swiftytube::sync::mutation_service::MutationService;
 use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
+use swiftytube::sync::youtube_music_playlist_parser::YouTubeMusicPlaylistParser;
 use swiftytube::sync::youtube_music_watch_parser::{
     YouTubeMusicWatchInfo, YouTubeMusicWatchParser,
 };
@@ -272,6 +273,14 @@ fn song_keeps_title_and_first_artist() {
         song.artists.first().map(String::as_str),
         Some("Boards of Canada")
     );
+}
+
+#[test]
+fn song_artists_leave_out_separators_and_view_counts() {
+    let subtitle = ["TheFatRat", ", ", "NEFFEX", " • ", "2.3M views"];
+    let item = dict(list_item("Song", &subtitle, None, Some("def456"), None));
+    let song = LibraryBrowseParser::parse_song(&item).unwrap();
+    assert_eq!(song.artists, ["TheFatRat", "NEFFEX"]);
 }
 
 #[test]
@@ -1232,4 +1241,202 @@ async fn failed_unlike_of_an_unliked_song_leaves_it_unliked() {
     fail.store(true, Ordering::SeqCst);
     assert!(mutations.unlike_song("abcdefghijk").await.is_err());
     assert!(liked_song_ids(&store).is_empty());
+}
+
+// MARK: - AddPlaylistRollbackTests.swift
+
+fn synced_playlist() -> SyncPlaylist {
+    SyncPlaylist {
+        id: "PLtarget".into(),
+        browse_id: Some("VLPLtarget".into()),
+        name: "Target".into(),
+        thumbnail_url: None,
+        is_editable: true,
+        bookmarked_at: None,
+        remote_song_count: None,
+        is_auto_sync: false,
+    }
+}
+
+fn kept_entry() -> SyncPlaylistEntry {
+    SyncPlaylistEntry {
+        playlist_id: "PLtarget".into(),
+        song_id: "kept".into(),
+        position: 3,
+        set_video_id: Some("set-1".into()),
+    }
+}
+
+/// `MutationService` over a store holding `PLtarget`, with `reply` answering every request.
+fn playlist_mutations(
+    reply: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static,
+) -> (MutationService, Arc<MemoryLibrarySyncStore>, Sent) {
+    let (client, sent) = fake_client(move |_, body| reply(body));
+    let store = open_store();
+    store.save_playlist(&synced_playlist()).unwrap();
+    (MutationService::new(client, store.clone()), store, sent)
+}
+
+#[tokio::test]
+async fn adding_a_playlist_sends_one_edit_with_bare_ids() {
+    let (mutations, store, sent) =
+        playlist_mutations(|_| Some(json!({ "status": "STATUS_SUCCEEDED" })));
+    mutations
+        .add_playlist_to_playlist("PLtarget", "VLPLsource", &["a".into(), "b".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [(
+            "browse/edit_playlist".to_string(),
+            json!({ "playlistId": "PLtarget", "actions": [
+                { "action": "ACTION_ADD_PLAYLIST", "addedFullListId": "PLsource" },
+            ] })
+        )]
+    );
+    assert_eq!(store.snapshot().playlist_maps.len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_playlist_add_removes_only_the_songs_it_added() {
+    // HTTP 400, then HTTP 200 with a status that isn't success.
+    for reply in [None, Some(json!({ "status": "STATUS_FAILED" }))] {
+        let refused_politely = reply.is_some();
+        let (mutations, store, _) = playlist_mutations(move |_| reply.clone());
+        store.insert_map_ignoring_conflicts(&kept_entry()).unwrap();
+        let songs = ["kept".into(), "new".into()];
+        let error = mutations
+            .add_playlist_to_playlist("PLtarget", "PLsource", &songs)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            matches!(&error, SyncError::PlaylistEditRefused { status } if status == "STATUS_FAILED"),
+            refused_politely
+        );
+        assert!(
+            mutations
+                .add_to_playlist("PLtarget", "single", None)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.snapshot().playlist_maps, [kept_entry()]);
+    }
+}
+
+#[tokio::test]
+async fn overlapping_edits_of_one_playlist_run_in_turn() {
+    // Refuses the first edit, then accepts every edit.
+    let first = AtomicBool::new(true);
+    let (mutations, store, _) =
+        playlist_mutations(move |_| (!first.swap(false, Ordering::SeqCst)).then(|| json!({})));
+    let songs = ["shared".to_string()];
+    let (one, two) = tokio::join!(
+        mutations.add_playlist_to_playlist("PLtarget", "PLone", &songs),
+        mutations.add_playlist_to_playlist("PLtarget", "PLtwo", &songs),
+    );
+    assert!(one.is_err());
+    two.unwrap();
+    assert!(
+        store
+            .fetch_map_entry("PLtarget", "shared")
+            .unwrap()
+            .is_some()
+    );
+}
+
+// MARK: - RecapPlaylistTests.swift
+
+/// A Recap playlist page: editable header in the tab, tracks in the secondary shelf.
+fn recap_page(listed: Option<&str>, rows: Vec<Value>) -> Value {
+    let mut header = json!({ "title": { "runs": [{ "text": "2026 Recap" }] } });
+    if let Some(listed) = listed {
+        header["secondSubtitle"] = json!({ "runs": [
+            { "text": listed }, { "text": " • " }, { "text": "6 hours, 21 minutes" },
+        ] });
+    }
+    json!({ "contents": { "twoColumnBrowseResultsRenderer": {
+        "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+            { "musicEditablePlaylistDetailHeaderRenderer": {
+                "header": { "musicResponsiveHeaderRenderer": header },
+            } },
+        ] } } } }],
+        "secondaryContents": { "sectionListRenderer": { "contents": [
+            { "musicPlaylistShelfRenderer": { "contents": rows } },
+        ] } },
+    } } })
+}
+
+fn recap_rows() -> Vec<Value> {
+    ["recapSong1", "recapSong2"]
+        .map(|id| json!({ "musicResponsiveListItemRenderer": { "playlistItemData": { "videoId": id } } }))
+        .to_vec()
+}
+
+/// Rows fetched and requests made when the pages are served in turn; the last one repeats.
+async fn fetch_recap(playlist_id: &str, pages: Vec<Value>) -> (Option<usize>, Vec<Value>) {
+    let served = Mutex::new(pages.into_iter());
+    let last = Mutex::new(Value::Null);
+    let (client, sent) = fake_client(move |_, _| {
+        let mut last = last.lock().unwrap();
+        if let Some(page) = served.lock().unwrap().next() {
+            *last = page;
+        }
+        Some(last.clone())
+    });
+    let fetched = PlaylistDetailService::new(&client)
+        .fetch_playlist_rows(playlist_id, 100, false)
+        .await;
+    let sent = sent.lock().unwrap().iter().map(|s| s.1.clone()).collect();
+    (fetched.ok().map(|f| f.rows.len()), sent)
+}
+
+#[tokio::test]
+async fn a_playlist_page_that_lists_songs_but_has_none_is_fetched_once_more() {
+    let listed = Some("100 songs");
+    let ask = json!({ "browseId": "VLLRYRx" });
+    let full = || recap_page(listed, recap_rows());
+    let empty = || recap_page(listed, vec![]);
+    let without_ids = recap_page(
+        listed,
+        vec![json!({ "musicResponsiveListItemRenderer": { "flexColumns": [] } })],
+    );
+    for (id, pages, rows, requests) in [
+        ("VLLRYRx", vec![full()], Some(2), 1),
+        ("LRYRx", vec![full()], Some(2), 1),
+        ("LRYRx", vec![empty(), full()], Some(2), 2),
+        ("LRYRx", vec![empty()], None, 2),
+        ("LRYRx", vec![without_ids], None, 2),
+        // Lists no songs: truly empty, no retry.
+        ("LRYRx", vec![recap_page(None, vec![])], Some(0), 1),
+    ] {
+        let (fetched, sent) = fetch_recap(id, pages).await;
+        assert_eq!(fetched, rows);
+        assert_eq!(sent, vec![ask.clone(); requests]);
+    }
+}
+
+#[tokio::test]
+async fn a_playlist_page_without_its_songs_keeps_the_stored_ones() {
+    let (client, _) = fake_client(|_, _| Some(recap_page(Some("1 song"), vec![])));
+    let store = open_store();
+    store.insert_map_ignoring_conflicts(&kept_entry()).unwrap();
+    let fetched = PlaylistDetailService::new(&client)
+        .fetch_playlist(&*store, "PLtarget", 100, true)
+        .await;
+    assert!(fetched.is_err());
+    assert_eq!(store.snapshot().playlist_maps, [kept_entry()]);
+}
+
+#[test]
+fn header_song_count_reads_the_second_subtitle() {
+    let count =
+        |listed| YouTubeMusicPlaylistParser::header_song_count(&dict(recap_page(listed, vec![])));
+    assert_eq!(count(Some("100 songs")), Some(100));
+    assert_eq!(count(Some("1,234 tracks")), Some(1234));
+    assert_eq!(count(Some("No songs")), None);
+    assert_eq!(count(None), None);
+    assert_eq!(
+        YouTubeMusicPlaylistParser::header_song_count(&JsonDict::new()),
+        None
+    );
 }

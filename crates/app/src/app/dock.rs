@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::{
-    Space, button, column, container, mouse_area, opaque, row, stack, svg, text, text_input,
+    Space, column, container, mouse_area, opaque, row, stack, svg, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Point, Radians,
@@ -68,7 +69,8 @@ const SEARCH_GLASS: u64 = 13;
 const PANEL_GLASS: u64 = 18;
 const LENS_GLASS: u64 = 19;
 const PANEL_RADIUS: f32 = 34.0;
-/// The risen panel's blur, logical px: its text stays readable over any page.
+/// The blur of the risen panel, menus and popovers, logical px: their text
+/// stays readable over any page.
 const BLUR: f32 = 24.0;
 /// The dock bar is clear glass, like iOS's bars: the page shows through it,
 /// barely softened.
@@ -2052,15 +2054,12 @@ fn minutes_left(songs: &[SongItem]) -> String {
 pub(crate) fn left_behind<'a>(glow: glass::Glow) -> Option<Element<'a, Message>> {
     let id = glow.on?;
     let (rect, radius, fade) = glass::left_behind(glow)?;
-    Some(at(
-        rect,
-        glass::fading(id, radius, bar_tint(), BAR_BLUR, fade),
-    ))
+    Some(at(rect, glass::fading(id, radius, bar_tint(), BLUR, fade)))
 }
 
-/// Menus' and popovers' glass: the bar's.
+/// Menus' and popovers' glass: thick, in the bar's tint.
 pub fn surface<'a>(id: u64, radius: f32) -> Element<'a, Message> {
-    glass::clear(id, radius, bar_tint(), BAR_BLUR)
+    glass::menu(id, radius, bar_tint(), BLUR)
 }
 
 /// `glyph`, blurred by `blur` px: faint copies on two rings around it,

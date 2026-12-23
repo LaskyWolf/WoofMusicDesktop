@@ -7,7 +7,9 @@ use super::player_request_options::PlayerRequestOptions;
 use super::player_response::{Format, PlayerResponse};
 use super::stream_cache::StreamCache;
 use super::stream_error::StreamError;
-use super::stream_resolver::{StreamResolveOptions, StreamResolveProviders, StreamResolver};
+use super::stream_resolver::{
+    StreamCheck, StreamResolveOptions, StreamResolveProviders, StreamResolver,
+};
 use crate::core::swiftytube_log::SwiftyTubeLog;
 use crate::networking::http_client::Session;
 use crate::networking::inner_tube_client::{InnerTubeClient, PlayerArgs};
@@ -130,13 +132,13 @@ impl StreamFallback {
         if needs_visitor_data(&request.chain) {
             inner_tube.prime_visitor_data().await;
         }
-        let is_guest = inner_tube.current_auth().sapisid.is_none();
 
         let mut last_error = None;
         let mut non_aac_fallback: Option<PlaybackResult> = None;
         let mut progress = ChainProgress::new(&inner_tube.retired_clients);
+        let failing = &inner_tube.failing_clients;
 
-        for entry in &request.chain {
+        for entry in &failing.ordered(&request.chain) {
             if progress.should_skip(&entry.client) {
                 continue;
             }
@@ -147,7 +149,6 @@ impl StreamFallback {
                 providers,
                 &mut minted,
                 &mut progress,
-                is_guest,
             )
             .await;
             let result = match tried {
@@ -168,7 +169,11 @@ impl StreamFallback {
             return Ok(result);
         }
 
-        Self::after_chain_failed(request, cache, non_aac_fallback, last_error)
+        // The bot check is the reason, not what the last client said.
+        let bot_check = progress
+            .bot_check
+            .map(|reason| StreamError::Unplayable { reason });
+        Self::after_chain_failed(request, cache, non_aac_fallback, bot_check.or(last_error))
     }
 
     /// One client's stream, once it passes validation. A failed request is
@@ -180,8 +185,8 @@ impl StreamFallback {
         providers: &StreamResolveProviders,
         minted: &mut Option<Option<PoTokenResult>>,
         progress: &mut ChainProgress<'_>,
-        is_guest: bool,
     ) -> Result<PlaybackResult, StreamError> {
+        let failing = &inner_tube.failing_clients;
         let options = Self::entry_options(request, entry, providers, minted).await;
         let resolved = StreamResolver::resolve(
             &request.video_id,
@@ -193,11 +198,12 @@ impl StreamFallback {
         .await;
         let result = resolved.inspect_err(|error| {
             SwiftyTubeLog::error(&format!("{} failed: {error}", entry.client.client_name));
-            progress.note(error, &entry.client);
+            progress.note(error, &entry.client, Some(failing));
         })?;
-        if !Self::passes_validation(request, entry, &result, providers, is_guest).await {
+        if !Self::passes_validation(request, entry, &result, inner_tube, providers).await {
             return Err(StreamError::ValidationFailed(result.client_name));
         }
+        failing.succeeded(&entry.client);
         Ok(result)
     }
 
@@ -225,47 +231,51 @@ impl StreamFallback {
     }
 
     /// Whether the stream URL answers a range request, when the policy and
-    /// the client ask for validation. Signed out, a web client that skips
-    /// validation still gets its last KiB checked (`tail_range`).
+    /// the client ask for validation. A web client that skips validation still
+    /// gets its last KiB checked (`tail_range`).
     async fn passes_validation(
         request: &StreamResolveRequest,
         entry: &FallbackClient,
         result: &PlaybackResult,
+        inner_tube: &InnerTubeClient,
         providers: &StreamResolveProviders,
-        is_guest: bool,
     ) -> bool {
         if !request.policy.validate_streams {
             return true;
         }
         if entry.skip_validation {
             let tail = StreamResolver::tail_range(&result.stream_url, 1_100_000);
-            let Some(tail) = tail.filter(|_| is_guest && entry.client.use_web_po_tokens) else {
+            let Some(tail) = tail.filter(|_| entry.client.use_web_po_tokens) else {
                 return true;
             };
             // Not a cipher failure, so no on_stream_rejection.
             let valid = StreamResolver::validate_stream(
                 &result.stream_url,
                 &Session::shared(),
-                &tail,
+                Some(&tail),
                 None,
             )
             .await;
             if !valid {
                 SwiftyTubeLog::notice(&format!(
-                    "{} stream stops after the first MB signed out (PoToken not accepted)",
+                    "{} stream stops after the first MB (PoToken not accepted)",
                     result.client_name
                 ));
             }
             return valid;
         }
-        let valid = StreamResolver::validate_stream(
+        let check = StreamResolver::check_stream(
             &result.stream_url,
             &Session::shared(),
-            "bytes=0-1023",
+            None,
             providers.on_stream_rejection.as_ref(),
         )
         .await;
+        let valid = check == StreamCheck::Opens;
         if !valid {
+            inner_tube
+                .failing_clients
+                .failed_after(&entry.client, check);
             SwiftyTubeLog::debug(&format!(
                 "{} Range validation failed, trying next",
                 result.client_name
@@ -331,23 +341,27 @@ impl StreamFallback {
     ) -> Result<VideoStream, StreamError> {
         let mut last_error = None;
         let mut progress = ChainProgress::new(&inner_tube.retired_clients);
+        let failing = &inner_tube.failing_clients;
         if needs_visitor_data(&request.chain) {
             inner_tube.prime_visitor_data().await;
         }
 
-        for entry in &request.chain {
+        for entry in &failing.ordered(&request.chain) {
             if progress.should_skip(&entry.client) {
                 continue;
             }
             match Self::resolve_video_with(request, entry, inner_tube, providers).await {
-                Ok(Some(stream)) => return Ok(stream),
+                Ok(Some(stream)) => {
+                    failing.succeeded(&entry.client);
+                    return Ok(stream);
+                }
                 Ok(None) => {}
                 Err(error) => {
                     SwiftyTubeLog::error(&format!(
                         "Video resolution failed for {}: {error}",
                         entry.client.client_name
                     ));
-                    progress.note(&error, &entry.client);
+                    progress.note(&error, &entry.client, Some(failing));
                     last_error = Some(error);
                 }
             }

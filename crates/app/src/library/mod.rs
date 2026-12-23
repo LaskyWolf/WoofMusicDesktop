@@ -10,11 +10,12 @@ pub(crate) mod playlist_edit;
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::time::Duration;
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::image::FilterMethod;
 use iced::widget::operation::scroll_to;
 use iced::widget::{
-    Row, Space, button, column, container, hover, image, pin, row, scrollable, stack, svg, text,
+    Row, Space, column, container, hover, image, pin, row, scrollable, stack, svg, text,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Radians,

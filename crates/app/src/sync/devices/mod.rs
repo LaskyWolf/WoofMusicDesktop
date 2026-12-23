@@ -6,9 +6,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::futures::StreamExt;
-use iced::widget::{Column, Space, button, column, container, row, svg, text};
+use iced::widget::{Column, Space, column, container, row, svg, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding, Subscription, Task, window};
 use tokio::sync::Notify;
 use trop::data::to_millis;

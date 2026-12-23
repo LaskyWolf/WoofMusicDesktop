@@ -1,10 +1,9 @@
 //! The frame around every page: the top bar with its title, filters and
 //! account, and the window's own buttons.
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{
-    Row, Space, button, column, container, mouse_area, row, scrollable, stack, text,
-};
+use iced::widget::{Row, Space, column, container, mouse_area, row, scrollable, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Point, Radians};
 use trop::network::models::yt_item::YTItem;
 

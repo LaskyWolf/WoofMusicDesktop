@@ -143,6 +143,14 @@ fn count_format() {
         Some(12_345)
     );
     assert_eq!(CountFormat::parse_compact_count("views"), None);
+    assert_eq!(
+        CountFormat::parse_compact_count("99999999999999999999T views"),
+        None
+    );
+    assert_eq!(
+        CountFormat::parse_compact_count(&format!("{} views", "9".repeat(400))),
+        None
+    );
     assert_eq!(1_234_567_i64.formatted_views(" views"), "1,234,567 views");
 }
 
@@ -152,7 +160,24 @@ fn duration_format() {
     assert_eq!(DurationFormat::parse_clock("1:02:03"), Some(3723));
     assert_eq!(DurationFormat::parse_clock("1,234"), None);
     assert_eq!(DurationFormat::parse_spoken("1 hr 23 mins"), Some(4980));
+    assert_eq!(DurationFormat::parse_spoken("45 mins"), Some(2700));
+    assert_eq!(DurationFormat::parse_spoken("2 hours"), Some(7200));
+    for bad in [
+        "Mar 3, 2026",
+        "9223372036854775807 hr",
+        "99999999999999999999 sec",
+        "9223372036854775807 sec 1 sec",
+    ] {
+        assert_eq!(DurationFormat::parse_spoken(bad), None, "{bad}");
+    }
     assert_eq!(DurationFormat::playback_time(-5.0), "0:00");
+    assert_eq!(DurationFormat::playback_time(-1e300), "0:00");
+    assert_eq!(DurationFormat::playback_time(f64::NAN), "0:00");
+    assert!(!DurationFormat::playback_time(1e300).is_empty());
+    for bad in [json!("-5"), json!(-5), json!("99999999999999999999")] {
+        let renderer = dict(json!({ "lengthSeconds": bad }));
+        assert_eq!(DurationFormat::parse_renderer_duration(&renderer), 0);
+    }
     assert_eq!(DurationFormat::playback_time(3725.9), "1:02:05");
     assert_eq!(DurationFormat::short_duration(125), "2m 5s");
     assert_eq!(3723_i64.formatted_duration(), "1:02:03");

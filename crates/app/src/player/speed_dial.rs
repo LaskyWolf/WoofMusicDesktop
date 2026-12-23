@@ -4,10 +4,11 @@
 
 use std::time::{Duration, Instant};
 
+use crate::design::focus::button;
 use iced::alignment::Vertical;
 use iced::font::Weight;
 use iced::widget::canvas::{self, Canvas, Frame, Path};
-use iced::widget::{Space, button, canvas::Stroke, column, container, row, svg, text};
+use iced::widget::{Space, canvas::Stroke, column, container, row, svg, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Pixels, Point, Rectangle, Size,
     mouse,

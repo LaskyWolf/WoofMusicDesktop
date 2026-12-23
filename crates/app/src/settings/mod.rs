@@ -17,10 +17,9 @@ pub(crate) use widgets::*;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::design::focus::button;
 use iced::font::Weight;
-use iced::widget::{
-    Space, button, column, container, pick_list, row, slider, text, text_input, toggler,
-};
+use iced::widget::{Space, column, container, pick_list, row, slider, text, text_input, toggler};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
 use trop::integrations::discord::discord_activity_builder::DiscordActivityBuilder;
 use trop::integrations::discord::discord_defaults::{DiscordDefaults, DiscordSettings};
@@ -156,6 +155,8 @@ pub(crate) mod icons {
     pub const PALETTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M12 3.5c-4.9 0-8.5 3.6-8.5 8.2 0 4.3 3.4 7.8 7.9 7.8 1.4 0 2.1-.8 2.1-1.8 0-1.3-1.1-1.7-1.1-2.9 0-1 .8-1.6 1.8-1.6h2.2c2.4 0 4.1-1.6 4.1-4C20.5 6.3 16.8 3.5 12 3.5z"/><g fill="#fff"><circle cx="7.6" cy="11.5" r="1.4"/><circle cx="10" cy="7.6" r="1.4"/><circle cx="14.6" cy="7.6" r="1.4"/></g></svg>"##;
     /// `play.circle`.
     pub const PLAY_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#fff" stroke-width="2"/><path fill="#fff" d="M10 8.4v7.2a.6.6 0 0 0 .9.5l5.7-3.6a.6.6 0 0 0 0-1l-5.7-3.6a.6.6 0 0 0-.9.5z"/></svg>"##;
+    /// `keyboard`.
+    pub const KEYBOARD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none" stroke="#fff" stroke-width="2"/><path d="M6.5 10h.01M10.2 10h.01M13.9 10h.01M17.5 10h.01M8 14h8" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>"##;
     /// `globe`.
     pub const GLOBE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.6" ry="8.5"/><path d="M3.5 12h17M5 7.5h14M5 16.5h14"/></g></svg>"##;
     /// `arrow.triangle.2.circlepath`.
@@ -684,6 +685,10 @@ impl State {
                 self.toggle(self.prefs.autoplay_similar, |p, on| p.autoplay_similar = on),
             ),
             plain(
+                "Infinite Radio",
+                self.toggle(self.prefs.infinite_radio, |p, on| p.infinite_radio = on),
+            ),
+            plain(
                 "Persist Queue",
                 self.toggle(self.prefs.persist_queue, |p, on| p.persist_queue = on),
             ),
@@ -698,7 +703,7 @@ impl State {
             ("Audio", "", audio),
             (
                 "Queue",
-                "Persist Queue restores your queue, shuffle, and repeat state when the app relaunches.",
+                "Infinite Radio adds more songs when a radio has 5 left. Persist Queue restores your queue, shuffle, and repeat state when the app relaunches.",
                 queue,
             ),
             (
@@ -716,10 +721,17 @@ impl State {
             )]),
         ));
         if let Some(transitions) = transitions {
+            let fade = setting(
+                "Fade When Switching Songs",
+                caption(
+                    "Blends into a song you pick while another one plays. Click twice to switch at once.",
+                ),
+                Some(self.toggle(self.prefs.fade_on_switch, |p, on| p.fade_on_switch = on)),
+            );
             list.push((
                 "Transitions",
                 "AutoMix and Smart Crossfade start from the next song.",
-                playback(transitions),
+                playback(transitions, fade),
             ));
         }
         sections(list)
@@ -782,7 +794,10 @@ impl State {
             (
                 "Region",
                 "The country YouTube Music answers for: charts, Explore and Home.",
-                group(vec![plain("Country", region.into())]),
+                group(vec![plain(
+                    "Country",
+                    crate::design::focus::picks(region, 10.0),
+                )]),
             ),
             (
                 "Privacy",
@@ -923,7 +938,10 @@ impl State {
 }
 
 /// Swift `PlayerSettingsView`'s transitions: AutoMix, Smart Crossfade and its length.
-fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
+fn playback<'a>(
+    settings: &'a TransitionSettings,
+    fade: Element<'a, crate::Message>,
+) -> Element<'a, crate::Message> {
     let set = move |change: fn(&mut TransitionSettings, bool)| {
         let settings = settings.clone();
         move |on| {
@@ -937,7 +955,8 @@ fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
             "AutoMix",
             caption(
                 "Blends songs like a DJ: matches their tempo, keeps the beats together and \
-                 swaps the bass on the bar. Songs without a steady beat get a Smart Crossfade.",
+                 swaps the bass on the bar. When the next song clashes too much, this one plays to \
+                 its end, at most twice in a row.",
             ),
             Some(toggle(
                 settings.auto_mix_enabled,
@@ -960,6 +979,7 @@ fn playback(settings: &TransitionSettings) -> Element<'_, crate::Message> {
     if settings.crossfade_enabled {
         rows.push(fade_length(settings));
     }
+    rows.push(fade);
     group(rows)
 }
 
@@ -982,9 +1002,13 @@ fn transition_effects<'a>(settings: &TransitionSettings) -> Element<'a, crate::M
         ))
         .size(14)
         .width(Length::Fixed(190.0)),
-        slider(0.0..=1.0, effects, change)
-            .step(0.05)
-            .style(crate::seek_style),
+        crate::design::focus::slides(
+            1,
+            None,
+            slider(0.0..=1.0, effects, change)
+                .step(0.05)
+                .style(crate::seek_style)
+        ),
     ]
     .spacing(16)
     .padding([14, 18])
@@ -1008,9 +1032,13 @@ fn fade_length<'a>(settings: &TransitionSettings) -> Element<'a, crate::Message>
         text(format!("Fade {} s", seconds.round() as i64))
             .size(14)
             .width(Length::Fixed(72.0)),
-        slider(1.0..=12.0, seconds, length)
-            .step(1.0)
-            .style(crate::seek_style),
+        crate::design::focus::slides(
+            1,
+            None,
+            slider(1.0..=12.0, seconds, length)
+                .step(1.0)
+                .style(crate::seek_style)
+        ),
     ]
     .spacing(16)
     .padding([14, 18])

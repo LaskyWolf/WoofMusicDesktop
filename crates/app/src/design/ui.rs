@@ -3,10 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::{
-    Space, Stack, button, column, container, image, pin, row, scrollable, stack, svg, text,
-    text_input,
+    Space, Stack, column, container, image, pin, row, scrollable, stack, svg, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Size};
 use trop::network::models::yt_item::{EpisodeItem, SongItem, YTArtist, YTItem};
@@ -1077,7 +1077,7 @@ fn chip_button<'a>(
     label: impl text::IntoFragment<'a>,
     selected: bool,
     message: Message,
-) -> iced::widget::Button<'a, Message> {
+) -> button::Button<'a, Message> {
     button(text(label).size(14).font(theme::weight(Weight::Medium)))
         .padding([7, 16])
         .on_press(message)

@@ -21,6 +21,7 @@ use super::library_sync_models::{
     SongMergeArgs, SyncError, SyncPlaylist, SyncPlaylistEntry, SyncSong,
 };
 use super::library_sync_store::LibrarySyncStore;
+use super::youtube_music_playlist_parser::YouTubeMusicPlaylistParser;
 
 /// All raw track rows of a playlist, plus the first page for header parsing.
 #[derive(Clone, Debug, Default)]
@@ -115,8 +116,53 @@ impl<'a> PlaylistDetailService<'a> {
     /// header parsing. Markers are stripped; each row carries a
     /// `musicResponsiveListItemRenderer`. With `throw_on_truncation`, a repeat
     /// token or page cap fails instead of returning partial rows.
+    /// Refetches once when the header lists songs but no row has a video id,
+    /// then fails rather than return an empty playlist.
     /// Swift defaults: `max_pages: 100`, `throw_on_truncation: false`.
     pub async fn fetch_playlist_rows(
+        &self,
+        playlist_id: &str,
+        max_pages: usize,
+        throw_on_truncation: bool,
+    ) -> Result<PlaylistRows, InnerTubeError> {
+        let fetched = self
+            .fetch_all_rows(playlist_id, max_pages, throw_on_truncation)
+            .await?;
+        let Some(listed) = Self::missing_track_count(&fetched) else {
+            return Ok(fetched);
+        };
+        SwiftyTubeLog::notice(&format!(
+            "fetchPlaylist {playlist_id}: header lists {listed} songs but no row came back, retrying"
+        ));
+        let retried = self
+            .fetch_all_rows(playlist_id, max_pages, throw_on_truncation)
+            .await?;
+        if let Some(listed) = Self::missing_track_count(&retried) {
+            SwiftyTubeLog::error(&format!(
+                "fetchPlaylist {playlist_id}: still no row for {listed} listed songs"
+            ));
+            return Err(InnerTubeError::InvalidResponseContent(format!(
+                "playlist lists {listed} songs but its page had none"
+            )));
+        }
+        Ok(retried)
+    }
+
+    /// The header's song count when it lists songs but no row has a video id
+    fn missing_track_count(fetched: &PlaylistRows) -> Option<i64> {
+        let has_track = fetched.rows.iter().any(|row| {
+            as_dict(row.get("musicResponsiveListItemRenderer"))
+                .and_then(Self::playlist_row_video_id)
+                .is_some()
+        });
+        if has_track {
+            return None;
+        }
+        YouTubeMusicPlaylistParser::header_song_count(&fetched.first_page)
+    }
+
+    /// Every page's rows, following continuations; fails when no page had a playlist shelf
+    async fn fetch_all_rows(
         &self,
         playlist_id: &str,
         max_pages: usize,
