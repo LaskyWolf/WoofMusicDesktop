@@ -681,6 +681,10 @@ pub fn songs<'a>(
 ) -> Element<'a, Message> {
     let (title, empty) = match route {
         Route::LikedSongs => ("Liked Songs", "Songs you like show up here."),
+        Route::Uploads => (
+            "Uploaded Songs",
+            "Music files you upload to YouTube Music show up here.",
+        ),
         Route::Similar(_) => ("Similar Songs", "No similar tracks. Try again later."),
         _ => ("My Top 100", "The songs you play most show up here."),
     };
@@ -713,6 +717,9 @@ pub fn songs<'a>(
         )),
         key.and_then(|key| crate::downloads::downloads::confirm(&key, songs)),
     )];
+    if *route == Route::Uploads {
+        page.extend(crate::downloads::downloads::upload_controls());
+    }
     if is_saved {
         page.push(order_chips(route, order));
     }
@@ -743,9 +750,9 @@ fn songs_line(songs: &[SongItem]) -> String {
         .join(" • ")
 }
 
-/// Liked Songs' sort chips, or My Top 100's period chips.
+/// Liked Songs' and Uploaded Songs' sort chips, or My Top 100's period chips.
 fn order_chips<'a>(route: &Route, order: SongOrder) -> Element<'a, Message> {
-    let chips: Vec<Element<'a, Message>> = if *route == Route::LikedSongs {
+    let chips: Vec<Element<'a, Message>> = if *route != Route::TopSongs {
         let chip = |sort: LibrarySongSort| {
             let picked = SongOrder { sort, ..order };
             ui::chip(

@@ -109,6 +109,7 @@ impl PlayerController {
     fn silence(&self, deck: &MpvDeck) {
         let _ = deck.command("stop", &[]);
         let _ = deck.set("speed", "1");
+        let _ = deck.set("pitch", "1");
     }
 
     /// Runs the fade `id` on a thread of its own, until it's over or replaced.

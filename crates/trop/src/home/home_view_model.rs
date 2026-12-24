@@ -24,6 +24,7 @@ use crate::home::personalization_service as personalization;
 use crate::network::models::home_page::{HomePage, HomePageChip, HomePageSection, HomeSection};
 use crate::network::models::home_page_parser::HomePageParser;
 use crate::network::models::yt_item::YTItem;
+use crate::player::block_list::BlockList;
 
 /// Lowercased fragments of YouTube shelf titles Home doesn't show.
 /// "daily discover" only matches YouTube's shelf: the app's own
@@ -355,13 +356,14 @@ impl HomeViewModel {
 
     fn apply_filters(&self, section: HomeSection) -> HomeSection {
         let hide_explicit = self.hide_explicit;
+        let blocked = BlockList::shared();
         let keep = |item: &YTItem| {
-            !hide_explicit
-                || match item {
-                    YTItem::Song(s) => !s.is_explicit,
-                    YTItem::Album(a) => !a.is_explicit,
-                    _ => true,
-                }
+            let is_explicit = match item {
+                YTItem::Song(s) => s.is_explicit,
+                YTItem::Album(a) => a.is_explicit,
+                _ => false,
+            };
+            !(hide_explicit && is_explicit) && !blocked.blocks_item(item)
         };
         let filter = |items: Vec<YTItem>| items.into_iter().filter(|i| keep(i)).collect();
         match section {

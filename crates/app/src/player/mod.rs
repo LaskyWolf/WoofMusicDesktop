@@ -798,8 +798,10 @@ impl App {
         }
         // The dial unfolds downward under the times, keeping its size.
         if face.dial.height > 0.0 {
+            let has_pitch = (self.services.player.as_ref()).is_some_and(|it| it.has_pitch());
             let view = speed_dial::view(
                 self.speed.rate,
+                has_pitch.then_some(self.speed.pitch),
                 (duration > 0.0).then_some(duration - time),
                 u,
             );
@@ -1029,6 +1031,7 @@ impl App {
         // Swift's chip: accent-filled away from 1×; the open dial stands in for it.
         let rate = self.speed.rate;
         let changed = (rate - 1.0).abs() > 0.001;
+        let lit = changed || self.speed.pitch != 0;
         let dial = self.speed_dial.map_or(0.0, |dial| dial.amount());
         let shown = 1.0 - dial.clamp(0.0, 1.0);
         let speed = button(
@@ -1040,7 +1043,7 @@ impl App {
         .on_press_maybe((shown == 1.0).then_some(Message::SpeedDial(true)))
         .style(move |_, status| {
             let white = |a| Color::from_rgba(1.0, 1.0, 1.0, a);
-            let (fill, edge) = if changed {
+            let (fill, edge) = if lit {
                 (
                     Color {
                         a: 0.55,
@@ -1560,7 +1563,7 @@ fn volume_row<'a>(volume: f32, u: f32) -> Element<'a, Message> {
     .into()
 }
 
-fn thick_seek(theme: &iced::Theme, status: slider::Status) -> slider::Style {
+pub(crate) fn thick_seek(theme: &iced::Theme, status: slider::Status) -> slider::Style {
     let mut style = crate::seek_style(theme, status);
     style.rail.width = 6.0;
     style.rail.border = Border::default().rounded(3);

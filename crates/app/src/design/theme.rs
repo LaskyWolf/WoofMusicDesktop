@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::advanced::widget::{Operation, Tree};
@@ -244,8 +244,18 @@ pub fn accent_named(name: &str) -> Color {
 /// Index into `ACCENTS` of the chosen accent.
 static ACCENT_INDEX: AtomicUsize = AtomicUsize::new(0);
 
-/// The accent picked in Settings: the playing song, focus rings, the Play button.
+/// Match Artwork's accent as 0xRRGGBB, or `NO_ARTWORK`.
+static ARTWORK_ACCENT: AtomicU32 = AtomicU32::new(NO_ARTWORK);
+const NO_ARTWORK: u32 = u32::MAX;
+
+/// The accent: the playing song, focus rings, the Play button. It's the one
+/// picked in Settings, or the cover's with Match Artwork.
 pub fn accent() -> Color {
+    let artwork = ARTWORK_ACCENT.load(Ordering::Relaxed);
+    if artwork != NO_ARTWORK {
+        let [_, r, g, b] = artwork.to_be_bytes();
+        return Color::from_rgb8(r, g, b);
+    }
     ACCENTS[ACCENT_INDEX.load(Ordering::Relaxed)].1
 }
 
@@ -291,6 +301,38 @@ pub fn accent_hover() -> Color {
 pub fn set_accent(name: &str) {
     let index = ACCENTS.iter().position(|(n, _)| *n == name).unwrap_or(0);
     ACCENT_INDEX.store(index, Ordering::Relaxed);
+}
+
+/// Takes the accent from a cover's `color`; `None` goes back to the picked one.
+pub fn set_artwork_accent(color: Option<[f64; 3]>) {
+    let packed = color.map_or(NO_ARTWORK, |color| {
+        let [r, g, b, _] = accent_tone(color).into_rgba8();
+        u32::from_be_bytes([0, r, g, b])
+    });
+    ARTWORK_ACCENT.store(packed, Ordering::Relaxed);
+}
+
+/// Swift `Color.accentTone`: a cover's colour made strong enough for buttons
+/// in light and dark mode. Greys stay grey.
+fn accent_tone(rgb: [f64; 3]) -> Color {
+    let max = rgb.into_iter().fold(0.0, f64::max);
+    let min = rgb.into_iter().fold(1.0, f64::min);
+    let brightness = max.clamp(0.6, 0.88);
+    if max == min {
+        return Color::from_rgb(brightness as f32, brightness as f32, brightness as f32);
+    }
+    let saturation = (max - min) / max;
+    let strong = if saturation < 0.12 {
+        saturation
+    } else {
+        saturation.max(0.45)
+    };
+    // Each channel keeps its place between the lowest and the highest: the hue.
+    let [r, g, b] = rgb.map(|v| {
+        let place = (v - min) / (max - min);
+        (brightness * (1.0 - strong * (1.0 - place))) as f32
+    });
+    Color::from_rgb(r, g, b)
 }
 /// Cover placeholder while the image downloads.
 pub fn placeholder() -> Color {
@@ -609,6 +651,24 @@ mod tests {
         let mut all = ACCENTS.map(|(name, _)| name);
         all.sort_unstable();
         assert_eq!(named, all);
+    }
+
+    #[test]
+    fn a_covers_accent_is_strong_and_keeps_its_hue() {
+        let close = |rgb, want: [f32; 3]| {
+            let c = accent_tone(rgb);
+            let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+            assert!(
+                near(c.r, want[0]) && near(c.g, want[1]) && near(c.b, want[2]),
+                "{c:?}"
+            );
+        };
+        // A dark, dull red gets brighter and more saturated.
+        close([0.2, 0.15, 0.15], [0.6, 0.33, 0.33]);
+        // A strong orange stays; white and black become greys.
+        close([0.8, 0.4, 0.0], [0.8, 0.4, 0.0]);
+        close([1.0, 1.0, 1.0], [0.88, 0.88, 0.88]);
+        close([0.0, 0.0, 0.0], [0.6, 0.6, 0.6]);
     }
 
     #[test]

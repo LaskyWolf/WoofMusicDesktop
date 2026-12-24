@@ -106,6 +106,69 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 
 ## Log
 
+### 2026-12-24 · Explore
+- For You, first in Explore's row of genres: songs picked from what you played and liked in this app.
+- Desktop: `crates/trop/src/explore/for_you.rs`, `crates/trop/src/explore/mod.rs`.
+- iOS: `ported` (it came from iOS `48321c3`).
+
+### 2026-12-24 · Sleep timer
+- Sleep Session plays calm music for the time picked, then fades out. It doesn't count in History.
+- Desktop: `crates/trop/src/player/sleep_timer.rs`, `crates/app/src/design/song_menu.rs`.
+- iOS: `ported` (it came from iOS `48321c3`).
+
+### 2026-12-24 · Playback
+- A Pitch slider beside the speed, from 12 semitones down to 12 up. It needs libmpv 0.39 or newer: the Flatpak has it, the AppImage says that pitch needs a newer libmpv.
+- Shuffle on an album, playlist, artist or Downloads turns the player's own shuffle on, so turning it off brings the list's order back. Before, the order was lost.
+- Desktop: `crates/trop/src/player/playback_speed.rs`, `crates/app/src/player/speed_dial.rs`, `crates/trop/src/player/now_playing.rs` (`set_unshuffled`), `crates/app/src/main.rs` (`play_shuffled`).
+- iOS: `ported` (they came from iOS `b1f4149` and `48321c3`).
+
+### 2026-12-24 · Blocked songs and artists
+- Song menu → More blocks a song or an artist: they are left out of radios, suggestions and Home, and the queue passes over them. Picking a blocked song still plays it. Settings → Content lists them and allows them again.
+- Desktop: `crates/trop/src/player/block_list.rs`, `crates/app/src/app/menu_actions.rs`, `crates/app/src/settings/mod.rs`.
+- iOS: `ported` (it came from iOS `b1f4149`).
+
+### 2026-12-24 · Uploads
+- Downloads → Uploaded Songs sends your own music files to YouTube Music, plays them and deletes them.
+- Desktop: `crates/swiftytube/src/networking/inner_tube_client_uploads.rs`, `crates/trop/src/library/upload_library.rs`, `crates/app/src/downloads/downloads.rs`, `crates/app/src/detail/pages.rs`.
+- iOS: `ported` (it came from iOS `b1f4149` and `57b5886`).
+
+### 2026-12-24 · Account
+- TV Sign-In, under Sign Out on the account page: signs in to the YouTube TV app with a code. The app then also asks it for each song and plays its stream when it sounds better.
+- Desktop: `crates/swiftytube/src/auth/tv_sign_in.rs`, `crates/swiftytube/src/streaming/stream_fallback.rs`, `crates/app/src/account/tv.rs`.
+- iOS: `ported` (it came from iOS `993f1e7`).
+
+### 2026-12-24 · Playlists
+- Add to Playlist ticks the playlists that already have the song. A click on a ticked one removes it.
+- Remove Cover also works on the custom cover of a playlist from your account.
+- Many songs added to a playlist go in a few requests, not one for each song.
+- Desktop: `crates/trop/src/library/playlist_song_edits.rs`, `crates/swiftytube/src/networking/playlist_edits.rs`, `crates/trop/src/library/playlist_cover_uploader.rs`, `crates/app/src/library/playlist_edit.rs`.
+- iOS: `ported` (they came from iOS `257ba7b` and `3cb7eae`).
+
+### 2026-12-24 · Lyrics
+- YouTube Music is a lyrics provider, second in the default order. It finds lyrics by the song's id, so they can't be another song's. Its place in the order stays on each device, since older versions refuse a synced list that has it.
+- Desktop: `crates/trop/src/player/lyrics/providers/youtube_music_provider.rs`, `crates/trop/src/sync/settings_sync.rs` (`with_own_provider`).
+- iOS: `ported` (it came from iOS `48321c3`).
+
+### 2026-12-24 · Downloads
+- Downloads are faster: a song is saved in pieces of 1 MB, 3 at a time. A piece that fails is asked for again, up to 3 times.
+- Desktop: `crates/trop/src/downloads/download_manager.rs` (`fetch`, `piece`).
+- iOS: `ported` (it came from iOS `48321c3`).
+
+### 2026-12-24 · Accent colours
+- Settings → Appearance → Match Artwork takes the accent from the playing song's cover. The app icon keeps the chosen colour.
+- Desktop: `crates/app/src/design/theme.rs` (`set_artwork_accent`, `accent_tone`), `crates/app/src/main.rs` (`follow_accent`).
+- iOS: `ported` (it came from iOS `b1f4149`).
+
+### 2026-12-24 · Radio
+- Start Radio's options have the Infinite Radio switch. It applies to every radio and is saved on Start Radio.
+- Desktop: `crates/app/src/design/song_menu.rs` (`radio_items`).
+- iOS: `ported` (it came from iOS `993f1e7`).
+
+### 2026-12-24 · Library
+- A round button after the filters sorts the Library by recently saved or by name.
+- Desktop: `crates/app/src/app/shell.rs` (`sort_button`).
+- iOS: `ported` (it came from iOS `57b5886`).
+
 ### 2026-12-23 · Keyboard
 - The whole app works from the keyboard. Tab and Shift+Tab go from one control to the next, the arrows go to the nearest one in that direction, Enter presses it, and Shift+F10 or the Menu key opens a song's menu. On a slider, the arrows change its value. A ring shows where you are.
 - Shortcuts for playback (Space, Ctrl+arrows, Shift+arrows, M, S, R, L), pages (Ctrl+1/2/3, Ctrl+comma, Ctrl+K), panels (B, H, N, Y, Q) and the full-screen cover (F11). `?`, or Keyboard Shortcuts in the account card, lists them all. They don't act while you type in a field.

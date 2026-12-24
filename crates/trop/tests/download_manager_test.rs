@@ -420,3 +420,60 @@ async fn the_same_song_twice_downloads_once() {
     assert_eq!(manager.tracks().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Serves ranges of `body` until dropped. The piece at `fails_at` fails once.
+fn serve_ranges(body: Vec<u8>, fails_at: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/audio", listener.local_addr().unwrap());
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, body, failed) = (stream.unwrap(), body.clone(), failed.clone());
+            std::thread::spawn(move || {
+                let mut request = [0; 2048];
+                let read = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..read]).to_lowercase();
+                let range = request.split("bytes=").nth(1).unwrap();
+                let (start, rest) = range.split_once('-').unwrap();
+                let start: usize = start.parse().unwrap();
+                let last: usize = rest.lines().next().unwrap().trim().parse().unwrap();
+                let end = (last + 1).min(body.len());
+                if start == fails_at && !failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let head =
+                        "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    stream.write_all(head.as_bytes()).unwrap();
+                    return;
+                }
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n",
+                    end - start,
+                    end - 1,
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body[start..end]);
+            });
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn pieces_land_in_order_and_a_failed_one_is_asked_again() {
+    const MB: usize = 1024 * 1024;
+    let (manager, dir) = manager_in("pieces");
+    let body: Vec<u8> = (0..5 * MB + 321).map(|at| (at / 1000) as u8).collect();
+    let url = serve_ranges(body.clone(), 2 * MB);
+    let song = SongItem {
+        video_id: "vid_pieces".into(),
+        title: "Song".into(),
+        ..SongItem::default()
+    };
+    let saved = manager
+        .download(song, async { Ok(resolved(url, "audio/webm")) })
+        .await;
+    assert_eq!(saved, Ok(true));
+    let path = manager.local_path("vid_pieces").unwrap();
+    assert!(std::fs::read(path).unwrap() == body);
+    let _ = std::fs::remove_dir_all(&dir);
+}

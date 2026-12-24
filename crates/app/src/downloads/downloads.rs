@@ -10,17 +10,19 @@ use crate::design::focus::button;
 use iced::font::Weight;
 use iced::widget::{Row, Space, column, container, progress_bar, row, stack, svg, text, tooltip};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task};
+use swiftytube::networking::inner_tube_client_uploads::MusicUploads;
 use trop::data::entities::downloaded_track_entity::DownloadedTrackEntity;
 use trop::downloads::download_covers::LocalSong;
 use trop::downloads::download_manager::{ActiveDownload, BatchProgress, DownloadState};
 use trop::downloads::downloaded_collections::DownloadedCollections;
 use trop::downloads::song_files;
+use trop::library::upload_library::Sent;
 use trop::network::connectivity::Connectivity;
 use trop::network::models::yt_item::{SongItem, YTArtist};
 
 use crate::services::{Saved, Services};
 use crate::ui::{self, Covers};
-use crate::{App, Message, Route, collections, theme, woof_look};
+use crate::{App, Message, Route, Session, collections, theme, woof_look};
 
 /// What the app knows about downloads between two reads of the manager.
 #[derive(Clone, Default)]
@@ -37,6 +39,14 @@ pub struct Downloads {
     pub is_adding: bool,
     /// Names of the files that couldn't be added, until they're closed.
     failed_files: Vec<String>,
+    /// Files on their way to YouTube Music.
+    pub uploading: usize,
+    /// Runs of files that went up and aren't listed yet.
+    processing: usize,
+    /// Why uploads or their deletion failed, until they're closed.
+    upload_problems: Vec<String>,
+    /// The account can upload music.
+    pub can_upload: bool,
     /// The run of several songs the Library card follows.
     pub batch: Option<BatchProgress>,
     /// Which albums and playlists have their songs saved.
@@ -162,6 +172,17 @@ pub enum Msg {
     /// The names of the files that couldn't be added.
     Added(Vec<String>),
     CloseFailedFiles,
+    OpenUploads,
+    /// Opens the file picker for music to send to YouTube Music.
+    PickUploads,
+    Upload(Vec<PathBuf>),
+    /// How many files these were, and what became of them.
+    Uploaded(usize, Sent),
+    /// YouTube Music had time to list a run of new uploads.
+    UploadsListed,
+    DeleteUpload(String),
+    UploadDeleted(Result<(), String>),
+    CloseUploadProblems,
     Tick,
     /// A page's songs as one run (Swift `download(songs:)`).
     StartAll(Arc<Vec<SongItem>>),
@@ -199,14 +220,14 @@ pub fn fill_covers(services: &Arc<Services>) -> Task<Message> {
 }
 
 /// The system file picker, for music.
-async fn pick_files() -> Vec<PathBuf> {
+async fn pick_files(title: &str, extensions: &[&str]) -> Vec<PathBuf> {
     // Some pickers tell MP3 from mp3.
-    let extensions: Vec<String> = song_files::EXTENSIONS
+    let extensions: Vec<String> = extensions
         .iter()
         .flat_map(|extension| [(*extension).to_owned(), extension.to_uppercase()])
         .collect();
     let files = rfd::AsyncFileDialog::new()
-        .set_title("Add music to Downloads")
+        .set_title(title)
         .add_filter("Music", &extensions)
         .pick_files()
         .await;
@@ -247,6 +268,7 @@ impl App {
         if storage_changed {
             task = Task::batch([task, self.settings.stats(&self.services)]);
         }
+        self.downloads.can_upload = matches!(self.session, Session::SignedIn(_));
         self.downloads.batch = self.services.downloads.batch_progress();
         *VIEW
             .write()
@@ -329,8 +351,8 @@ impl App {
                 ])
             }
             Msg::Shuffle => {
-                let songs = crate::collections::shuffled(&self.downloads.listed.songs);
-                self.play(Arc::new(songs), 0)
+                let songs = self.downloads.listed.songs.clone();
+                self.play_shuffled(&songs)
             }
             Msg::Finished(id, result) => {
                 self.downloads.active = downloads.downloads();
@@ -371,7 +393,8 @@ impl App {
             }
             Msg::CoversFilled => self.retry_covers(),
             Msg::PickFiles => {
-                Task::perform(pick_files(), |files| Message::Download(Msg::Picked(files)))
+                let files = pick_files("Add music to Downloads", song_files::EXTENSIONS);
+                Task::perform(files, |files| Message::Download(Msg::Picked(files)))
             }
             Msg::Picked(files) if files.is_empty() || self.changing_account() => Task::none(),
             Msg::Picked(files) => {
@@ -388,6 +411,58 @@ impl App {
             }
             Msg::CloseFailedFiles => {
                 self.downloads.failed_files.clear();
+                Task::none()
+            }
+            Msg::OpenUploads => {
+                // Files sent from another device show up too.
+                self.details.remove("uploaded");
+                Task::done(Message::Navigate(Route::Uploads))
+            }
+            Msg::PickUploads => {
+                let files = pick_files("Upload to YouTube Music", &MusicUploads::EXTENSIONS);
+                Task::perform(files, |files| Message::Download(Msg::Upload(files)))
+            }
+            Msg::Upload(files) if files.is_empty() || self.switching => Task::none(),
+            Msg::Upload(files) => {
+                let count = files.len();
+                self.downloads.uploading += count;
+                self.downloads.upload_problems.clear();
+                Task::perform(self.services.clone().upload(files), move |sent| {
+                    Message::Download(Msg::Uploaded(count, sent))
+                })
+            }
+            Msg::Uploaded(count, sent) => {
+                self.downloads.uploading -= count;
+                (self.downloads.upload_problems).extend(sent.problems.iter().cloned());
+                if sent.count == 0 {
+                    return Task::none();
+                }
+                self.downloads.processing += 1;
+                Task::perform(self.services.clone().uploads_listed(sent), |()| {
+                    Message::Download(Msg::UploadsListed)
+                })
+            }
+            Msg::UploadsListed => {
+                self.downloads.processing -= 1;
+                self.reload_page(Route::Uploads)
+            }
+            Msg::DeleteUpload(id) => {
+                self.downloads.upload_problems.clear();
+                Task::perform(self.services.clone().delete_upload(id), |result| {
+                    Message::Download(Msg::UploadDeleted(result))
+                })
+            }
+            Msg::UploadDeleted(Ok(())) => {
+                let page = self.reload_page(Route::Uploads);
+                Task::batch([page, self.notify("Upload deleted")])
+            }
+            Msg::UploadDeleted(Err(error)) => {
+                let notice = self.notify(&error);
+                self.downloads.upload_problems = vec![error];
+                notice
+            }
+            Msg::CloseUploadProblems => {
+                self.downloads.upload_problems.clear();
                 Task::none()
             }
             Msg::StartAll(songs) => {
@@ -621,16 +696,15 @@ fn saved_row<'a>(
 
 fn nothing_yet<'a>() -> Element<'a, Message> {
     let settings = Message::Navigate(Route::SettingsTab(crate::settings::Tab::Downloads));
-    let buttons = row![
-        add_files_button(),
-        ui::pill_button("Download Settings", settings),
-    ];
+    let buttons = row![add_files_button()]
+        .push(uploads_button())
+        .push(ui::pill_button("Download Settings", settings));
     woof_look::empty(
         woof_look::Page::Downloads,
         "No Downloads Yet",
         "Right-click a song and choose Download, or turn on auto-download for the songs you \
          like. You can also add music files from this computer.",
-        Some(buttons.spacing(8).into()),
+        Some(buttons.spacing(8).wrap().into()),
     )
 }
 
@@ -866,13 +940,55 @@ fn more_actions(songs: &Arc<Vec<SongItem>>, confirming: bool) -> Element<'static
             "Add to Queue",
             Message::Download(Msg::QueueAll(songs.clone()))
         ),
-        ui::pill_button(
-            "Remove All Downloads",
-            Message::Download(Msg::Ask(Some(ALL.to_owned()))),
-        ),
     ]
+    .push(uploads_button())
+    .push(ui::pill_button(
+        "Remove All Downloads",
+        Message::Download(Msg::Ask(Some(ALL.to_owned()))),
+    ))
     .spacing(8)
+    .wrap()
     .into()
+}
+
+/// Opens the account's own files on YouTube Music, for a signed-in account.
+fn uploads_button() -> Option<Element<'static, Message>> {
+    let open = Message::Download(Msg::OpenUploads);
+    view(|d| d.can_upload).then(|| ui::pill_button("Uploaded Songs", open))
+}
+
+/// Above the uploaded songs: Upload Files, what's going up and what failed.
+pub fn upload_controls() -> Vec<Element<'static, Message>> {
+    let (uploading, processing) = view(|d| (d.uploading, d.processing > 0));
+    let status = match uploading {
+        0 if processing => Some(
+            "YouTube Music is processing your files. They show up here when they're ready."
+                .to_owned(),
+        ),
+        0 => None,
+        1 => Some("Uploading 1 file…".to_owned()),
+        count => Some(format!("Uploading {count} files…")),
+    };
+    let can_upload = view(|d| d.can_upload) && !Connectivity::is_offline();
+    let pick = can_upload.then_some(Message::Download(Msg::PickUploads));
+    let mut controls: Vec<Element<'static, Message>> = vec![
+        row![ui::pill_button("Upload Files…", pick)]
+            .push(status.map(|status| text(status).size(14).color(theme::secondary())))
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into(),
+    ];
+    let problems = view(|d| d.upload_problems.clone());
+    if !problems.is_empty() {
+        let title = "Something went wrong with your uploads".to_owned();
+        controls.push(problem_card(
+            title,
+            problems,
+            None,
+            Msg::CloseUploadProblems,
+        ));
+    }
+    controls
 }
 
 /// Swift `AddSongFilesButton`. While files are being added it says so.
@@ -886,8 +1002,6 @@ pub fn add_files_button() -> Element<'static, Message> {
 
 /// The files that couldn't be added, until it's closed.
 pub fn failed_files() -> Option<Element<'static, Message>> {
-    /// More names than this would fill the page.
-    const MAX_NAMES: usize = 5;
     let failed = view(|d| d.failed_files.clone());
     if failed.is_empty() {
         return None;
@@ -896,6 +1010,24 @@ pub fn failed_files() -> Option<Element<'static, Message>> {
         1 => "Couldn't add this file".to_owned(),
         count => format!("Couldn't add {count} files"),
     };
+    let hint = "Use audio files without copy protection, and check this computer's free space.";
+    Some(problem_card(
+        title,
+        failed,
+        Some(hint),
+        Msg::CloseFailedFiles,
+    ))
+}
+
+/// What went wrong with these files, until it's closed.
+fn problem_card(
+    title: String,
+    failed: Vec<String>,
+    advice: Option<&'static str>,
+    close: Msg,
+) -> Element<'static, Message> {
+    /// More names than this would fill the page.
+    const MAX_NAMES: usize = 5;
     let mut names = failed.iter().take(MAX_NAMES).cloned().collect::<Vec<_>>();
     if failed.len() > MAX_NAMES {
         names.push(format!("and {} more", failed.len() - MAX_NAMES));
@@ -905,29 +1037,25 @@ pub fn failed_files() -> Option<Element<'static, Message>> {
         column![
             text(title).size(14).font(theme::weight(Weight::Bold)),
             text(names.join("\n")).size(13),
-            text("Use audio files without copy protection, and check this computer's free space.")
-                .size(13)
-                .color(theme::secondary()),
         ]
+        .push(advice.map(|advice| text(advice).size(13).color(theme::secondary())))
         .spacing(4)
         .width(Length::Fill),
         hint(
-            icon_button(icons::CLOSE, Message::Download(Msg::CloseFailedFiles)),
+            icon_button(icons::CLOSE, Message::Download(close)),
             "Close".to_owned(),
         ),
     ]
     .spacing(12);
-    Some(
-        container(content)
-            .padding([12, 14])
-            .max_width(744)
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::hover())),
-                border: Border::default().rounded(14),
-                ..container::Style::default()
-            })
-            .into(),
-    )
+    container(content)
+        .padding([12, 14])
+        .max_width(744)
+        .style(|_| container::Style {
+            background: Some(Background::Color(theme::hover())),
+            border: Border::default().rounded(14),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// A running or failed download: cover, title, progress or why it failed, actions.

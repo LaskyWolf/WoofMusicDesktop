@@ -6,8 +6,8 @@
 //!
 //! Desktop differences: actions are pills instead of a "⋯" menu, rename and
 //! delete confirm inline instead of in sheets and alerts, and every playlist
-//! is synced (no local playlists, so no sync switch). YouTube Music has no
-//! known way to remove a cover: only one just picked can be.
+//! is synced (no local playlists, so no sync switch). Remove Cover
+//! shows on every owned playlist: YouTube Music doesn't say which have one.
 
 use std::sync::{Arc, LazyLock};
 
@@ -178,6 +178,7 @@ pub enum Msg {
     LibrarySongs(Vec<SongItem>),
     Add(String),
     PickCover,
+    RemoveCover,
     /// The file dialog closed: the playlist it was opened for, `None` for the
     /// new one, and the photo.
     CoverPicked(Option<String>, Picked),
@@ -721,6 +722,21 @@ impl App {
                 }
                 return pick_cover(Some(id));
             }
+            Msg::RemoveCover => {
+                if page.busy {
+                    return Task::none();
+                }
+                page.busy = true;
+                page.error = None;
+                return Task::perform(
+                    async move {
+                        PlaylistCoverUploader::remove_cover(&services.sync, &id)
+                            .await
+                            .map_err(|error| error.to_string())
+                    },
+                    done,
+                );
+            }
             Msg::People => {
                 if page.people.take().is_some() {
                     return Task::none();
@@ -999,6 +1015,11 @@ fn edit_entries(
             icons::IMAGE,
             "Change Cover",
             msg(Msg::PickCover),
+        ));
+        edits.push(Entry::new(
+            icons::IMAGE,
+            "Remove Cover",
+            msg(Msg::RemoveCover),
         ));
     }
     if info.collaborators_panel_params.is_some() {

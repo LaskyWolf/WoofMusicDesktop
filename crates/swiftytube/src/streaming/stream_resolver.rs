@@ -22,6 +22,9 @@ use crate::po_token::po_token_result::PoTokenResult;
 pub struct StreamResolveOptions {
     /// PoToken for web clients (playerRequestPoToken).
     pub po_token: Option<String>,
+    /// Set for the TV sign-in's stream only; the player request then uses the
+    /// TV account.
+    pub tv_access_token: Option<String>,
     /// PoToken appended to stream URLs (`&pot=`).
     pub streaming_data_po_token: Option<String>,
     /// Caller-preferred format (used when still present in the response).
@@ -55,6 +58,9 @@ pub struct StreamResolveProviders {
     /// Persist hook per resolve. Never fails.
     pub resolved_format_handler:
         Option<Arc<dyn Fn(ResolvedFormatInfo) -> BoxFuture<()> + Send + Sync>>,
+    /// A current TV sign-in access token, or None when signed out; see
+    /// `StreamFallback::resolve_first_valid`.
+    pub tv_access_token: Option<Arc<dyn Fn() -> BoxFuture<Option<String>> + Send + Sync>>,
 }
 
 impl StreamResolveProviders {
@@ -102,6 +108,7 @@ impl StreamResolver {
                 options: PlayerRequestOptions {
                     signature_timestamp,
                     po_token: options.po_token.clone(),
+                    tv_access_token: options.tv_access_token.clone(),
                 },
                 ..PlayerArgs::default()
             })

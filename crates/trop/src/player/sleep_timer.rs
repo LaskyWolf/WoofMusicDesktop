@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 /// Shown in turn when the timer ends.
 pub const MESSAGES: [&str; 3] = ["Good night", "Sleep well", "Sweet dreams"];
 
+/// How long the music fades before a countdown ends.
+const FADE_SECONDS: f64 = 8.0;
+
 /// The countdowns the desktop menu offers beside a typed one.
 pub const PRESETS: [u64; 4] = [15, 30, 45, 60];
 
@@ -27,6 +30,8 @@ pub struct SleepTimer {
     pub minutes: Option<u64>,
     /// How many times the timer ended, to pick the next message.
     ended: usize,
+    /// The music is quieter than the player's volume.
+    has_faded: bool,
 }
 
 impl SleepTimer {
@@ -63,6 +68,16 @@ impl SleepTimer {
             return true;
         }
         false
+    }
+
+    /// The share of the player's volume to play at, when it changes: down over
+    /// the countdown's last seconds, and back to 1 once it's over or off.
+    pub fn volume(&mut self, now: Instant) -> Option<f64> {
+        let left = self
+            .left(now)
+            .map_or(1.0, |left| left.as_secs_f64() / FADE_SECONDS);
+        let had_faded = std::mem::replace(&mut self.has_faded, left < 1.0);
+        (self.has_faded || had_faded).then_some(left.min(1.0))
     }
 
     /// The message for the timer that just ended; the next one comes next time.

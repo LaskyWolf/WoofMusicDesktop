@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 use swiftytube::formatting::duration_format::DurationFormat;
 use swiftytube::networking::inner_tube_client::{BrowseArgs, InnerTubeClient, NextArgs};
+use swiftytube::networking::inner_tube_client_uploads::MusicUploads;
 use swiftytube::networking::inner_tube_decode::{
     InnerTubeDecode, JsonDict, as_dict, as_dict_list, as_string,
 };
@@ -25,6 +26,7 @@ use crate::network::models::home_page::HomeSection;
 use crate::network::models::yt_item::{
     AlbumItem, ArtistItem, PlaylistItem, SongItem, YTArtist, YTItem, has_explicit_badge,
 };
+use crate::player::block_list::BlockList;
 
 /// The music video type the player gives podcast episodes.
 pub const PODCAST_EPISODE: &str = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE";
@@ -48,7 +50,11 @@ pub fn song_item(entity: &SongEntity) -> SongItem {
         album: entity.album_name.clone(),
         duration: entity.duration,
         thumbnail_url: entity.thumbnail_url.clone(),
-        music_video_type: entity.is_episode.then(|| PODCAST_EPISODE.to_owned()),
+        music_video_type: match entity {
+            _ if entity.is_episode => Some(PODCAST_EPISODE.to_owned()),
+            _ if entity.is_uploaded => Some(MusicUploads::VIDEO_TYPE.to_owned()),
+            _ => None,
+        },
         is_unavailable: entity.is_unavailable.then_some(true),
         ..SongItem::default()
     }
@@ -284,11 +290,30 @@ impl Default for RadioOptions {
     }
 }
 
-/// The radio for `video_id` and the index of that song in it.
+/// The radio for `video_id`, without the blocked songs, and the index of that
+/// song in it. The song itself stays, even when it's blocked.
 pub async fn fetch_radio(
     client: &InnerTubeClient,
     video_id: &str,
     options: RadioOptions,
+) -> Result<(Vec<SongItem>, usize), String> {
+    radio(client, video_id, options, true).await
+}
+
+/// `fetch_radio` from one answer, without the songs of its automix.
+pub async fn fetch_radio_only(
+    client: &InnerTubeClient,
+    video_id: &str,
+    options: RadioOptions,
+) -> Result<(Vec<SongItem>, usize), String> {
+    radio(client, video_id, options, false).await
+}
+
+async fn radio(
+    client: &InnerTubeClient,
+    video_id: &str,
+    options: RadioOptions,
+    with_automix: bool,
 ) -> Result<(Vec<SongItem>, usize), String> {
     let json = next(
         client,
@@ -301,7 +326,8 @@ pub async fn fetch_radio(
     if songs.is_empty() {
         return Err("The radio has no songs.".into());
     }
-    if let Some((auto_id, playlist_id)) = automix_endpoint(&panel)
+    if with_automix
+        && let Some((auto_id, playlist_id)) = automix_endpoint(&panel)
         && let Ok(json) = next(client, auto_id, playlist_id).await
         && let Some(panel) = playlist_panel(&json)
     {
@@ -312,7 +338,13 @@ pub async fn fetch_radio(
             .collect();
         songs.extend(more);
     }
-    shape(songs, current, options).ok_or_else(|| "The radio has no songs.".into())
+    let (mut songs, current) = shape(songs, current, options).ok_or("The radio has no songs.")?;
+    let playing = songs.get(current).map(|song| song.video_id.clone());
+    let is_playing = |song: &SongItem| Some(&song.video_id) == playing.as_ref();
+    let blocked = BlockList::shared();
+    songs.retain(|song| is_playing(song) || !blocked.blocks(song));
+    let current = songs.iter().position(is_playing).unwrap_or(0);
+    Ok((songs, current))
 }
 
 async fn next(

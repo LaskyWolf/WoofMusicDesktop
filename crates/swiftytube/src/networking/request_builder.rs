@@ -23,6 +23,7 @@ impl RequestBuilder {
         body: &JsonDict,
         client: &YouTubeClient,
         auth: &AuthState,
+        bearer_token: Option<&str>,
     ) -> Request {
         let url = Url::parse(config.service.base_url())
             .and_then(|base| base.join(endpoint))
@@ -31,12 +32,12 @@ impl RequestBuilder {
         let headers = request.headers_mut();
         set(headers, "Content-Type", "application/json");
         set(headers, "X-Goog-Api-Format-Version", "1");
-        if client.login_supported {
+        if client.login_supported && bearer_token.is_none() {
             // YouTube's web client expects the active Google account index on
             // authenticated InnerTube requests. The default account is 0.
             set(headers, "X-Goog-AuthUser", "0");
         }
-        Self::apply_headers(headers, config, client, auth);
+        Self::apply_headers(headers, config, client, auth, bearer_token);
         *request.body_mut() = Some(
             serde_json::to_vec(body)
                 .expect("JSON body always serializes")
@@ -77,16 +78,17 @@ impl RequestBuilder {
         }
         let mut request = Request::new(Method::GET, url);
         *request.timeout_mut() = Some(Self::PLAYBACK_TRACKING_TIMEOUT);
-        Self::apply_headers(request.headers_mut(), config, client, auth);
+        Self::apply_headers(request.headers_mut(), config, client, auth, None);
         Some(request)
     }
 
     /// Swift `SignedInnerTube.sign`: what both kinds of request send.
-    fn apply_headers(
+    pub(super) fn apply_headers(
         headers: &mut HeaderMap,
         config: &SwiftyTubeConfig,
         client: &YouTubeClient,
         auth: &AuthState,
+        bearer_token: Option<&str>,
     ) {
         set(
             headers,
@@ -102,7 +104,11 @@ impl RequestBuilder {
             set(headers, "X-Goog-Visitor-Id", visitor_data);
         }
 
-        if client.login_supported {
+        if let Some(token) = bearer_token {
+            // The TV sign-in stands in for the cookies, which would name a
+            // different session.
+            set(headers, "Authorization", &format!("Bearer {token}"));
+        } else if client.login_supported {
             if !auth.cookies.is_empty() {
                 let cookie_string = auth
                     .cookies

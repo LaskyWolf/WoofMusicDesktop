@@ -310,6 +310,9 @@ pub struct SettingsStore {
     /// iOS follows the system's Liquid Glass setting instead, so it isn't synced.
     #[serde(rename = "desktop.glassFrost")]
     pub glass_frost: f64,
+    /// The accent follows the playing song's cover. Not synced, like the accent.
+    #[serde(rename = "settings.matchArtwork")]
+    pub match_artwork: bool,
     #[serde(rename = "settings.libraryLayout")]
     pub library_layout: LibraryLayout,
     #[serde(rename = "settings.librarySort")]
@@ -451,6 +454,7 @@ impl Default for SettingsStore {
             theme_mode: ThemeMode::System,
             accent_name: "Default".to_owned(),
             glass_frost: 0.5,
+            match_artwork: false,
             library_layout: LibraryLayout::Grid,
             library_sort: LibrarySort::Saved,
             player_style: PlayerStyle::Immersive,
@@ -716,12 +720,20 @@ mod tests {
         settings.move_lyrics_provider("lrclib", -1);
         assert_eq!(
             settings.lyrics_settings().provider_order,
-            ["lrclib", "musixmatch", "netease", "kugou", "genius"]
+            [
+                "musixmatch",
+                "lrclib",
+                "youtubemusic",
+                "netease",
+                "kugou",
+                "genius"
+            ]
         );
+        settings.move_lyrics_provider("lrclib", -1);
         settings.move_lyrics_provider("lrclib", -1);
         assert_eq!(settings.lyrics_provider_order[0], "lrclib");
         settings.move_lyrics_provider("genius", 1);
-        assert_eq!(settings.lyrics_provider_order[4], "genius");
+        assert_eq!(settings.lyrics_provider_order[5], "genius");
     }
 
     #[test]

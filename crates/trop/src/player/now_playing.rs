@@ -17,6 +17,8 @@ pub struct Queue {
     pub is_repeat_on: bool,
     /// The queue came from a radio, so Infinite Radio keeps it going.
     pub is_radio: bool,
+    /// The queue is a sleep session's: its plays aren't counted. Not saved.
+    pub is_sleep: bool,
     /// The last song added with Play Next that has not played yet.
     play_next_end: Option<usize>,
     /// The order before shuffle, so turning it off restores it.
@@ -71,6 +73,14 @@ impl Queue {
         self.original = None;
         self.is_shuffle_on = false;
         self.is_radio = false;
+        self.is_sleep = false;
+    }
+
+    /// Turns shuffle on for a queue that was set already shuffled. `list` is
+    /// the order that comes back when shuffle goes off.
+    pub fn set_unshuffled(&mut self, list: &[SongItem]) {
+        self.original = Some(list.iter().filter(|s| s.is_available()).cloned().collect());
+        self.is_shuffle_on = true;
     }
 
     /// Adds `song` after the current one and the songs already added with Play Next.
@@ -255,6 +265,7 @@ impl Queue {
             index,
             is_shuffle_on: saved.is_shuffle_on,
             is_radio: saved.is_radio,
+            is_sleep: false,
             is_repeat_on: false,
             play_next_end: saved
                 .play_next_end

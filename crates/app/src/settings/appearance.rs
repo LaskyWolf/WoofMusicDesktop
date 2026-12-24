@@ -13,11 +13,17 @@ impl State {
             (
                 "Accent Color",
                 if cfg!(target_os = "linux") {
-                    "Applies to buttons, highlights and the app icon."
+                    "Applies to buttons, highlights and the app icon. Match Artwork takes the colour from the playing song's cover; the app icon keeps yours."
                 } else {
-                    "Applies to buttons and highlights."
+                    "Applies to buttons and highlights. Match Artwork takes the colour from the playing song's cover."
                 },
-                group(vec![self.accents()]),
+                group(vec![
+                    self.accents(),
+                    plain(
+                        "Match Artwork",
+                        self.toggle(self.prefs.match_artwork, |p, on| p.match_artwork = on),
+                    ),
+                ]),
             ),
             (
                 "Glass",
@@ -53,7 +59,7 @@ impl State {
     /// The accent families, with the chosen one open.
     pub(super) fn accents(&self) -> Element<'_, crate::Message> {
         container(ui::accent_picker(
-            theme::accent(),
+            theme::accent_named(&self.prefs.accent_name),
             theme::ACCENT_FAMILIES.len(),
             |name| self.set(move |p| p.accent_name = name.to_owned()),
         ))

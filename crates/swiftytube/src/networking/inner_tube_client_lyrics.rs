@@ -156,7 +156,7 @@ fn seconds(value: Option<&Value>) -> Option<f64> {
 }
 
 /// Every object stored under `key` anywhere in the tree
-fn objects<'a>(key: &str, json: &'a JsonDict) -> Vec<&'a JsonDict> {
+pub(crate) fn objects<'a>(key: &str, json: &'a JsonDict) -> Vec<&'a JsonDict> {
     let mut found: Vec<&JsonDict> = as_dict(json.get(key)).into_iter().collect();
     let mut stack: Vec<&Value> = json.values().collect();
     while let Some(next) = stack.pop() {

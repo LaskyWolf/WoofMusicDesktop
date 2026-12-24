@@ -84,6 +84,44 @@ impl App {
         }
     }
 
+    /// Songs went into a playlist or out of it, or couldn't.
+    fn changed_playlist(
+        &mut self,
+        id: &str,
+        name: &str,
+        added: bool,
+        result: Result<(), String>,
+    ) -> Task<Message> {
+        if let Err(error) = result {
+            log::warn!("Changing a playlist's songs failed: {error}");
+            if let Some(menu) = &mut self.menu {
+                if added {
+                    menu.having.remove(id);
+                } else {
+                    menu.having.insert(id.to_owned());
+                }
+            }
+            let failed = if added { "add to" } else { "remove from" };
+            return self.notify(&format!("Could not {failed} {name}."));
+        }
+        // Read again when they open. The one on screen keeps its rows meanwhile.
+        let route = self.route().clone();
+        let open = route.key();
+        self.details.retain(|key, _| Some(key) == open.as_ref());
+        let page = if matches!(route, Route::Playlist(_)) {
+            self.reload_page(route)
+        } else {
+            Task::none()
+        };
+        let done = if added { "Added to" } else { "Removed from" };
+        // The Library lists a new playlist and the new song count.
+        Task::batch([
+            page,
+            self.notify(&format!("{done} {name}")),
+            self.reload_library(),
+        ])
+    }
+
     pub(crate) fn handle_autoplay_radio(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::AutoplayRadio(video_id, result) => {
@@ -107,32 +145,12 @@ impl App {
                 self.player.queue.is_radio = true;
                 self.start()
             }
-            Message::AddedToPlaylist(id, name, result) => match result {
-                Ok(()) => {
-                    // Read again when they open. The one on screen keeps its rows meanwhile.
-                    let route = self.route().clone();
-                    let open = route.key();
-                    self.details.retain(|key, _| Some(key) == open.as_ref());
-                    let page = if matches!(route, Route::Playlist(_)) {
-                        self.reload_page(route)
-                    } else {
-                        Task::none()
-                    };
-                    // The Library lists a new playlist and the new song count.
-                    Task::batch([
-                        page,
-                        self.notify(&format!("Added to {name}")),
-                        self.reload_library(),
-                    ])
+            Message::ChangedPlaylist(id, name, added, result) => {
+                if let Some(menu) = &mut self.menu {
+                    menu.changing.remove(&id);
                 }
-                Err(error) => {
-                    log::warn!("Add to playlist failed: {error}");
-                    if let Some(menu) = &mut self.menu {
-                        menu.added.remove(&id);
-                    }
-                    self.notify(&format!("Could not add to {name}."))
-                }
-            },
+                self.changed_playlist(&id, &name, added, result)
+            }
             Message::ClearNotice(id) => {
                 if self.notice.as_ref().is_some_and(|(shown, _)| *shown == id) {
                     self.notice = None;

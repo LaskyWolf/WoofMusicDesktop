@@ -191,9 +191,13 @@ impl InnerTubeClient {
     }
 
     pub async fn player(&self, args: PlayerArgs) -> Result<JsonDict, InnerTubeError> {
+        let bearer = args.options.tv_access_token.clone();
         let (body, client) = self.make_player_body(args);
-        self.post("player", body, Some(client), RetryPolicy::INNER_TUBE)
-            .await
+        let retry = RetryPolicy::INNER_TUBE;
+        let data = self
+            .send("player", &body, Some(client), retry, bearer.as_deref())
+            .await?;
+        self.parse(&data)
     }
 
     /// Typed `/player` decode.
@@ -209,7 +213,13 @@ impl InnerTubeClient {
             return Box::pin(guest.player_response(args)).await;
         }
         let data = match self
-            .post_data("player", &body, Some(client), RetryPolicy::INNER_TUBE)
+            .send(
+                "player",
+                &body,
+                Some(client),
+                RetryPolicy::INNER_TUBE,
+                args.options.tv_access_token.as_deref(),
+            )
             .await
         {
             Err(InnerTubeError::HttpError { status_code, data })
@@ -303,7 +313,11 @@ impl InnerTubeClient {
         let data = self
             .post_data(endpoint, &body, client, retry_policy)
             .await?;
-        let Ok(Value::Object(json)) = serde_json::from_slice(&data) else {
+        self.parse(&data)
+    }
+
+    fn parse(&self, data: &[u8]) -> Result<JsonDict, InnerTubeError> {
+        let Ok(Value::Object(json)) = serde_json::from_slice(data) else {
             return Err(InnerTubeError::DecodingFailed);
         };
         // Every response carries the visitor id; keep the latest for later calls.
@@ -324,11 +338,24 @@ impl InnerTubeClient {
         client: Option<YouTubeClient>,
         retry_policy: RetryPolicy,
     ) -> Result<Vec<u8>, InnerTubeError> {
+        self.send(endpoint, body, client, retry_policy, None).await
+    }
+
+    /// `bearer_token`: a TV sign-in's, sent instead of the cookies.
+    async fn send(
+        &self,
+        endpoint: &str,
+        body: &JsonDict,
+        client: Option<YouTubeClient>,
+        retry_policy: RetryPolicy,
+        bearer_token: Option<&str>,
+    ) -> Result<Vec<u8>, InnerTubeError> {
         let config = self.config();
         let auth = self.current_auth();
         let client = client.unwrap_or(config.default_client);
         let request_id = format!("{:08X}", random_u64() as u32);
-        let request = RequestBuilder::build_request(&config, endpoint, body, &client, &auth);
+        let request =
+            RequestBuilder::build_request(&config, endpoint, body, &client, &auth, bearer_token);
         let has_cookie = request.headers().contains_key("Cookie");
         let has_auth = request.headers().contains_key("Authorization");
         let has_auth_user = request.headers().contains_key("X-Goog-AuthUser");
@@ -355,7 +382,7 @@ impl InnerTubeClient {
                 || {
                     // A reqwest::Request is consumed on send; retries send a copy.
                     let copy = request.try_clone().expect("JSON body is clonable bytes");
-                    self.post_once(copy, &request_id, endpoint)
+                    self.post_once(copy, &request_id, endpoint, bearer_token.is_none())
                 },
                 Self::is_retryable,
                 |attempt, error| {
@@ -373,9 +400,13 @@ impl InnerTubeClient {
         request: reqwest::Request,
         request_id: &str,
         endpoint: &str,
+        uses_cookies: bool,
     ) -> Result<Vec<u8>, InnerTubeError> {
         let response = HttpClient::data(request, &self.session).await?;
-        self.absorb_rotated_cookies(&response.headers);
+        // The TV account's cookies aren't this session's.
+        if uses_cookies {
+            self.absorb_rotated_cookies(&response.headers);
+        }
         let status = response.status;
         let mut header_names: Vec<&str> = response.headers.keys().map(|k| k.as_str()).collect();
         header_names.sort();
@@ -404,7 +435,7 @@ impl InnerTubeClient {
     /// Folds cookies the server rotated (`__Secure-*PSIDTS`, `*PSIDCC`) back
     /// into `auth.cookies`, so the next request's Cookie header carries them.
     /// Swift keeps a private cookie jar and copies it back the same way.
-    fn absorb_rotated_cookies(&self, headers: &reqwest::header::HeaderMap) {
+    pub(crate) fn absorb_rotated_cookies(&self, headers: &reqwest::header::HeaderMap) {
         let mut auth = None;
         for cookie in headers
             .get_all(reqwest::header::SET_COOKIE)

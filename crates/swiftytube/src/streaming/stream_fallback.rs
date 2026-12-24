@@ -1,7 +1,10 @@
+use std::pin::pin;
+use std::time::Duration;
+
 use super::client_fallback_chain::{ClientFallbackChain, FallbackClient, needs_visitor_data};
 use super::client_health::ChainProgress;
 use super::format_selector::FormatSelector;
-use super::playback_quality::VideoQuality;
+use super::playback_quality::{AudioQuality, VideoQuality};
 use super::playback_result::PlaybackResult;
 use super::player_request_options::PlayerRequestOptions;
 use super::player_response::{Format, PlayerResponse};
@@ -11,9 +14,15 @@ use super::stream_resolver::{
     StreamCheck, StreamResolveOptions, StreamResolveProviders, StreamResolver,
 };
 use crate::core::swiftytube_log::SwiftyTubeLog;
+use crate::core::youtube_client::YouTubeClient;
 use crate::networking::http_client::Session;
 use crate::networking::inner_tube_client::{InnerTubeClient, PlayerArgs};
 use crate::po_token::po_token_result::PoTokenResult;
+
+/// How long the TV app may take after the chain already has a stream.
+const TV_UPGRADE_GRACE: Duration = Duration::from_secs(2);
+/// How long it may take when it's the only stream left.
+const TV_ONLY_LIMIT: Duration = Duration::from_secs(20);
 
 /// Loop behavior for `StreamFallback::resolve_first_valid`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,9 +127,98 @@ impl StreamFallback {
             .use_cache
             .then(|| cache.get(&request.video_id));
         if let Some(cached) = fresh.flatten() {
-            return Ok(cached);
+            // A TV sign-in's stream plays only while that sign-in lasts.
+            if !cache.is_signed_in_tv(&request.video_id)
+                || Self::tv_token(request, providers).await.is_some()
+            {
+                return Ok(cached);
+            }
+            cache.remove(&request.video_id);
         }
 
+        // With a TV sign-in the TV app is asked alongside the chain: a Premium
+        // account can get better audio there.
+        let generation = cache.signed_in_generation();
+        let mut chain = pin!(Self::resolve_chain(request, inner_tube, cache, providers));
+        let mut tv = pin!(Self::tv_stream(request, inner_tube, providers));
+        let mut tv_answer = None;
+        let chain = loop {
+            tokio::select! {
+                result = &mut chain => break result,
+                answer = &mut tv, if tv_answer.is_none() => tv_answer = Some(answer),
+            }
+        };
+        let limit = match chain {
+            Ok(_) => TV_UPGRADE_GRACE,
+            Err(_) => TV_ONLY_LIMIT,
+        };
+        let upgrade = match tv_answer {
+            Some(answer) => answer,
+            None => (tokio::time::timeout(limit, tv).await).unwrap_or_default(),
+        };
+        match (upgrade, chain) {
+            (Some(tv), chain) if chain.as_ref().map_or(true, |it| tv.bitrate > it.bitrate) => {
+                SwiftyTubeLog::notice(&format!(
+                    "TV sign-in stream chosen: itag {} at {} kbps",
+                    tv.itag,
+                    tv.bitrate / 1000
+                ));
+                if request.policy.store_in_cache {
+                    cache.set_signed_in(&request.video_id, tv.clone(), generation);
+                }
+                Ok(tv)
+            }
+            (_, chain) => chain,
+        }
+    }
+
+    /// The token, for songs the TV app can play at the quality asked for.
+    async fn tv_token(
+        request: &StreamResolveRequest,
+        providers: &StreamResolveProviders,
+    ) -> Option<String> {
+        let source = providers.tv_access_token.as_ref()?;
+        let can_play = !request.options.for_download
+            && matches!(
+                request.options.audio_quality,
+                AudioQuality::Auto | AudioQuality::High
+            )
+            && (request.chain.iter()).any(|entry| entry.client == YouTubeClient::TV_HTML5);
+        if can_play { source().await } else { None }
+    }
+
+    /// The TV app's stream for the signed-in account, or None when signed out
+    /// or it has none that opens.
+    async fn tv_stream(
+        request: &StreamResolveRequest,
+        inner_tube: &InnerTubeClient,
+        providers: &StreamResolveProviders,
+    ) -> Option<PlaybackResult> {
+        let options = StreamResolveOptions {
+            tv_access_token: Some(Self::tv_token(request, providers).await?),
+            ..request.options.clone()
+        };
+        let client = YouTubeClient::TV_HTML5;
+        let resolved =
+            StreamResolver::resolve(&request.video_id, client, inner_tube, &options, providers);
+        let result = (resolved.await)
+            .inspect_err(|error| {
+                SwiftyTubeLog::debug(&format!("TV sign-in stream unavailable: {error}"));
+            })
+            .ok()?;
+        let session = Session::shared();
+        let opens = !request.policy.validate_streams
+            || StreamResolver::validate_stream(&result.stream_url, &session, None, None).await;
+        opens.then_some(result)
+    }
+
+    /// The fallback chain itself, first valid URL wins.
+    async fn resolve_chain(
+        request: &StreamResolveRequest,
+        inner_tube: &InnerTubeClient,
+        cache: &StreamCache,
+        providers: &StreamResolveProviders,
+    ) -> Result<PlaybackResult, StreamError> {
         // ponytail: Swift starts minting in a Task before the loop; here the
         // token is minted when the first token client is reached, then reused.
         // Spawn it ahead when a real PoToken generator exists.
@@ -389,6 +487,7 @@ impl StreamFallback {
                 options: PlayerRequestOptions {
                     signature_timestamp,
                     po_token: request.options.po_token.clone(),
+                    tv_access_token: None,
                 },
                 ..PlayerArgs::default()
             })

@@ -560,14 +560,27 @@ impl DatabaseService {
 
     /// Default sort: recently added.
     pub fn fetch_all_liked_songs(&self, sort: Option<LibrarySongSort>) -> Result<Vec<SongEntity>> {
-        let order = match sort.unwrap_or_default() {
+        self.fetch_songs_where("liked = 1", sort.unwrap_or_default())
+    }
+
+    /// The account's own files on YouTube Music.
+    pub fn fetch_uploaded_songs(&self, sort: LibrarySongSort) -> Result<Vec<SongEntity>> {
+        self.fetch_songs_where("is_uploaded = 1 AND in_library IS NOT NULL", sort)
+    }
+
+    fn fetch_songs_where(
+        &self,
+        condition: &'static str,
+        sort: LibrarySongSort,
+    ) -> Result<Vec<SongEntity>> {
+        let order = match sort {
             LibrarySongSort::Title => "title ASC",
             LibrarySongSort::Artist => "artist_name ASC, title ASC",
             LibrarySongSort::RecentlyAdded => "create_date DESC",
             LibrarySongSort::MostPlayed => "total_play_time DESC",
         };
         self.fetch_all_sql(
-            &format!("SELECT * FROM song WHERE liked = 1 ORDER BY {order}"),
+            &format!("SELECT * FROM song WHERE {condition} ORDER BY {order}"),
             [],
         )
     }

@@ -12,12 +12,12 @@ use iced::widget::{Row, Space, column, container, mouse_area, row, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding, Point, Task};
 use swiftytube::sync::library_sync_models::SyncArtist;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
-use trop::data::entities::playlist_entity::PlaylistEntity;
 use trop::downloads::download_covers::LocalSong;
 use trop::library::playlist_song_edits::PlaylistSongEdits;
 use trop::network::models::yt_item::{EpisodeItem, SongItem, YTItem};
 use trop::player::episode_playback_store::{EpisodePlaybackStore, EpisodePosition};
 
+use crate::PlaylistChoices;
 use crate::playlist_edit::pill;
 use crate::services::Services;
 use crate::song_menu::icons;
@@ -70,7 +70,7 @@ pub enum Msg {
     CardRun(Do),
     CardSongs(Do, Result<Arc<Detail>, String>),
     Open(Route),
-    Playlists(Vec<PlaylistEntity>),
+    Playlists(PlaylistChoices),
     AddTo(String, String),
     /// Adds them to a new playlist.
     NewPlaylist,
@@ -150,7 +150,7 @@ enum Kind {
         asking: Option<CardRemoval>,
     },
     /// The songs to add, and the playlists to pick from.
-    Playlists(Vec<SongItem>, Option<Vec<PlaylistEntity>>),
+    Playlists(Vec<SongItem>, Option<PlaylistChoices>),
     More(PageMenu),
 }
 
@@ -653,7 +653,7 @@ impl App {
         match message {
             Msg::AddTo(playlist_id, name) => {
                 let Some(Overlay {
-                    kind: Kind::Playlists(songs, _),
+                    kind: Kind::Playlists(songs, choices),
                     ..
                 }) = self.collections.overlay.take()
                 else {
@@ -661,19 +661,13 @@ impl App {
                 };
                 self.collections.selecting = false;
                 self.collections.picked.clear();
-                let services = self.services.clone();
+                // One that has them all gives them up.
+                let adds = choices.is_none_or(|it| !it.having.contains(&playlist_id));
                 let id = playlist_id.clone();
+                let songs = songs.into_iter().map(|song| song.video_id).collect();
                 Task::perform(
-                    async move {
-                        for song in songs {
-                            services
-                                .clone()
-                                .add_to_playlist(playlist_id.clone(), song.video_id)
-                                .await?;
-                        }
-                        Ok(())
-                    },
-                    move |result| Message::AddedToPlaylist(id.clone(), name.clone(), result),
+                    (self.services.clone()).change_playlist(playlist_id, songs, adds),
+                    move |result| Message::ChangedPlaylist(id.clone(), name.clone(), adds, result),
                 )
             }
             Msg::NewPlaylist => {
@@ -723,7 +717,11 @@ impl App {
         let route = self.route();
         if !matches!(
             route,
-            Route::Album(_) | Route::Playlist(_) | Route::LikedSongs | Route::TopSongs
+            Route::Album(_)
+                | Route::Playlist(_)
+                | Route::LikedSongs
+                | Route::TopSongs
+                | Route::Uploads
         ) {
             return None;
         }
@@ -785,8 +783,7 @@ impl App {
         }
         match what {
             Do::Play => self.play(Arc::new(songs), 0),
-            // ponytail: shuffles the list once; the queue's own shuffle switch stays off.
-            Do::Shuffle => self.play(Arc::new(shuffled(&songs)), 0),
+            Do::Shuffle => self.play_shuffled(&songs),
             Do::PlayNext => {
                 for song in songs.into_iter().rev() {
                     self.player.queue.enqueue_next(song);
@@ -831,14 +828,15 @@ impl App {
                     Task::none()
                 };
                 let at = Point::new((self.window.width / 2.0 - 116.0).max(0.0), 96.0);
+                let ids = songs.iter().map(|song| song.video_id.clone()).collect();
                 self.collections.overlay = Some(Overlay {
                     at,
                     kind: Kind::Playlists(songs, None),
                 });
-                let playlists = Task::perform(self.services.clone().playlists(), |list| {
-                    let list = list.into_iter().map(|(playlist, _)| playlist).collect();
-                    Message::Pages(Msg::Playlists(list))
-                });
+                let playlists =
+                    Task::perform(self.services.clone().playlist_choices(ids), |choices| {
+                        Message::Pages(Msg::Playlists(choices))
+                    });
                 Task::batch([notice, playlists])
             }
             Do::Remove | Do::Delete => Task::none(),
@@ -1503,7 +1501,7 @@ fn sections(kind: &Kind) -> Vec<Vec<Element<'_, Message>>> {
         Kind::Card {
             item: card, owned, ..
         } => card_items(card, *owned),
-        Kind::Playlists(_, list) => playlist_items(list.as_deref()),
+        Kind::Playlists(_, list) => playlist_items(list.as_ref()),
         Kind::More(menu) => more_items(menu),
     }
 }
@@ -1625,17 +1623,23 @@ fn card_removals<'a>(card: &YTItem, owned: Option<bool>) -> Vec<Element<'a, Mess
 }
 
 /// New Playlist and the playlists to add the songs to.
-fn playlist_items<'a>(list: Option<&[PlaylistEntity]>) -> Vec<Vec<Element<'a, Message>>> {
+fn playlist_items<'a>(choices: Option<&PlaylistChoices>) -> Vec<Vec<Element<'a, Message>>> {
     let mut items = vec![song_menu::row_button(
         icons::PLUS,
         "New Playlist…",
         Message::Pages(Msg::NewPlaylist),
     )];
-    match list {
+    match choices {
         None => items.push(song_menu::note("Loading playlists…")),
-        Some(list) => items.extend(list.iter().map(|playlist| {
+        Some(choices) => items.extend(choices.playlists.iter().map(|(playlist, _)| {
             let add = Msg::AddTo(playlist.id.clone(), playlist.name.clone());
-            song_menu::row_button(icons::PLAYLIST, &playlist.name, Message::Pages(add))
+            // A tick for one that has them all: it gives them up.
+            let icon = if choices.having.contains(&playlist.id) {
+                icons::CHECK
+            } else {
+                icons::PLAYLIST
+            };
+            song_menu::row_button(icon, &playlist.name, Message::Pages(add))
         })),
     }
     vec![items]

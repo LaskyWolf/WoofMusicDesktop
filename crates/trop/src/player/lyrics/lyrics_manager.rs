@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use swiftytube::networking::http_client::Session;
+use swiftytube::networking::inner_tube_client::InnerTubeClient;
 use tokio::task::JoinSet;
 
 use super::lyrics_service::LyricLine;
@@ -14,6 +15,7 @@ use super::providers::lrclib_provider::{LRCLIBProvider, LyricsError};
 use super::providers::lyrics_provider::{LyricsParsing, LyricsProvider, LyricsQuery};
 use super::providers::musixmatch_provider::MusixmatchProvider;
 use super::providers::netease_provider::NeteaseProvider;
+use super::providers::youtube_music_provider::YouTubeMusicLyricsProvider;
 use crate::network::models::home_page::next_id;
 
 /// Swift `LyricsSettings` plus `SettingsStore.disabledLyricsProviders`;
@@ -56,12 +58,21 @@ impl LyricsSettings {
 pub struct LyricsProviderRegistry;
 
 impl LyricsProviderRegistry {
-    pub const DEFAULT_ORDER: [&str; 5] = ["musixmatch", "lrclib", "netease", "kugou", "genius"];
+    pub const DEFAULT_ORDER: [&str; 6] = [
+        "musixmatch",
+        YouTubeMusicLyricsProvider::ID,
+        "lrclib",
+        "netease",
+        "kugou",
+        "genius",
+    ];
 
-    pub fn all() -> Vec<Arc<dyn LyricsProvider>> {
+    /// `client` asks YouTube Music; `None` is enough for the names.
+    pub fn all(client: Option<Arc<InnerTubeClient>>) -> Vec<Arc<dyn LyricsProvider>> {
         vec![
             Arc::new(LRCLIBProvider),
             Arc::new(MusixmatchProvider),
+            Arc::new(YouTubeMusicLyricsProvider { client }),
             Arc::new(NeteaseProvider),
             Arc::new(KugouProvider),
             Arc::new(GeniusProvider),
@@ -126,8 +137,8 @@ impl LyricsManager {
     const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// Every provider in the registry, over `session` (`Session::shared()` for the network).
-    pub fn new(session: Session) -> Self {
-        Self::with_providers(LyricsProviderRegistry::all(), session)
+    pub fn new(client: Arc<InnerTubeClient>, session: Session) -> Self {
+        Self::with_providers(LyricsProviderRegistry::all(Some(client)), session)
     }
 
     pub fn with_providers(providers: Vec<Arc<dyn LyricsProvider>>, session: Session) -> Self {

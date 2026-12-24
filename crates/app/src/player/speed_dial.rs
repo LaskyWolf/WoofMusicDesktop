@@ -1,6 +1,6 @@
 //! Swift `PlaybackSpeedDial`: the player's speed chip opens a glass card
 //! under the timeline. On it the speed and the time left, a knob, a tuning
-//! scale dragged sideways under a fixed needle, and the presets.
+//! scale dragged sideways under a fixed needle, the presets, and the pitch.
 
 use std::time::{Duration, Instant};
 
@@ -8,7 +8,7 @@ use crate::design::focus::button;
 use iced::alignment::Vertical;
 use iced::font::Weight;
 use iced::widget::canvas::{self, Canvas, Frame, Path};
-use iced::widget::{Space, canvas::Stroke, column, container, row, svg, text};
+use iced::widget::{Space, canvas::Stroke, column, container, row, slider, svg, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Pixels, Point, Rectangle, Size,
     mouse,
@@ -19,8 +19,9 @@ use crate::{Message, theme, ui};
 
 /// The glass shader's id for the card.
 const GLASS: u64 = 16;
-/// The card's height in Swift points: header, scale, presets and padding.
-pub const HEIGHT: f32 = 137.0;
+/// The card's height in Swift points: header, scale, presets, pitch and padding.
+pub const HEIGHT: f32 = 137.0 + PITCH + 6.0;
+const PITCH: f32 = 26.0;
 /// Room it takes from the cover: its height and the gap under it.
 pub const ROOM: f32 = HEIGHT + 12.0;
 /// Swift's `spring(duration: 0.42, bounce: 0.22)`, settled after this.
@@ -70,8 +71,9 @@ impl Dial {
 }
 
 /// The card at `u` pixels per Swift point. `left`: the song's seconds left
-/// at 1×, when it has a length.
-pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
+/// at 1×, when it has a length. `pitch`: semitones, `None` when libmpv can't
+/// change it.
+pub fn view<'a>(rate: f64, pitch: Option<i32>, left: Option<f64>, u: f32) -> Element<'a, Message> {
     let header = header(rate, left, u);
     let presets = presets(rate, u);
     let card = column![
@@ -80,6 +82,7 @@ pub fn view<'a>(rate: f64, left: Option<f64>, u: f32) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(46.0 * u),
         container(presets).center_x(Length::Fill),
+        pitch_row(pitch, u),
     ]
     .spacing(6.0 * u)
     .padding([10.0 * u, 0.0]);
@@ -158,6 +161,54 @@ fn presets<'a>(rate: f64, u: f32) -> Element<'a, Message> {
     }))
     .spacing(6.0 * u)
     .into()
+}
+
+/// The pitch's slider, and its number, which puts it back to 0.
+fn pitch_row<'a>(pitch: Option<i32>, u: f32) -> Element<'a, Message> {
+    let label = |words: &'static str| {
+        text(words)
+            .size(12.0 * u)
+            .font(theme::weight(Weight::Semibold))
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7))
+    };
+    let content = match pitch {
+        Some(pitch) => row![
+            label("Pitch"),
+            crate::design::focus::slides(
+                1,
+                None,
+                slider(
+                    -playback_speed::PITCH_RANGE..=playback_speed::PITCH_RANGE,
+                    pitch,
+                    Message::SetPitch,
+                )
+                .style(|theme, status| {
+                    let mut style = crate::player::thick_seek(theme, status);
+                    style.rail.backgrounds.0 = Background::Color(theme::accent());
+                    style.handle.shape = slider::HandleShape::Circle { radius: 7.0 };
+                    style
+                }),
+            ),
+            button(
+                text(PlaybackSpeed::pitch_label(pitch))
+                    .size(14.0 * u)
+                    .font(theme::weight(Weight::Semibold))
+                    .width(40.0 * u)
+                    .align_x(Alignment::End),
+            )
+            .padding(0)
+            .on_press(Message::SetPitch(0))
+            .style(|_, _| button::Style {
+                text_color: theme::text(),
+                ..button::Style::default()
+            }),
+        ],
+        None => row![label("Pitch needs a newer libmpv")],
+    };
+    container(content.spacing(10.0 * u).align_y(Alignment::Center))
+        .center_y(PITCH * u)
+        .padding([0.0, 14.0 * u])
+        .into()
 }
 
 /// "32 min left", "1 hr, 5 min left" (Swift's abbreviated hours and minutes).

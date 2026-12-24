@@ -237,3 +237,79 @@ async fn a_refused_move_fails_and_keeps_the_saved_order() {
         .unwrap();
     assert_eq!(order(), order_saved);
 }
+
+/// How many songs each edit adds, among what was sent.
+fn edits(sent: &Sent) -> Vec<usize> {
+    (sent.lock().unwrap().iter())
+        .filter(|(endpoint, _)| endpoint == "browse/edit_playlist")
+        .map(|(_, body)| body["actions"].as_array().unwrap().len())
+        .collect()
+}
+
+#[tokio::test]
+async fn many_songs_join_a_synced_playlist_in_few_edits() {
+    let (bridge, sent) = bridge(|_| 200);
+    save(&bridge, "VLPLx", Some("VLPLx"));
+    bridge.store.append_to_playlist("first", "VLPLx").unwrap();
+    let mut songs: Vec<String> = (0..60).map(|n| format!("song-{n}")).collect();
+    songs.push("song-0".into());
+    songs.push("local-file".into());
+
+    let result = PlaylistSongEdits::add_all(&bridge, &songs, "VLPLx").await;
+
+    assert!(result.is_err(), "a song from a file can't join");
+    assert_eq!(edits(&sent), [50, 10], "the others do, each once");
+    let saved = (bridge.store)
+        .liked_playlist_song_ids_ordered("VLPLx")
+        .unwrap();
+    assert_eq!((saved.len(), saved[0].as_str()), (61, "first"));
+    assert_eq!(saved[60], "song-59", "in their order, at the end");
+}
+
+#[tokio::test]
+async fn a_song_added_to_a_playlist_never_opened_is_not_its_whole_list() {
+    let (bridge, _) = bridge(|_| 200);
+    save(&bridge, "VLPLx", Some("VLPLx"));
+    PlaylistSongEdits::add(&bridge, "a", "VLPLx").await.unwrap();
+    let saved = bridge.store.liked_playlist_song_ids_ordered("VLPLx");
+    assert!(saved.unwrap().is_empty());
+}
+
+#[test]
+fn playlists_that_hold_every_song() {
+    let (bridge, _) = bridge(|_| 200);
+    for (song, playlist) in [("a", "one"), ("b", "one"), ("a", "two")] {
+        bridge.store.append_to_playlist(song, playlist).unwrap();
+    }
+    let having = |ids: &[&str]| {
+        let ids: Vec<String> = ids.iter().map(|id| (*id).into()).collect();
+        let mut found: Vec<_> = bridge
+            .store
+            .playlists_containing(&ids)
+            .unwrap()
+            .into_iter()
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(having(&["a"]), ["one", "two"]);
+    assert_eq!(having(&["a", "b"]), ["one"]);
+}
+
+#[tokio::test]
+async fn removing_a_cover_forgets_it_here_too() {
+    let (bridge, sent) = bridge_answering(|_| 200, br#"{"status":"STATUS_SUCCEEDED"}"#);
+    save(&bridge, "VLPLx", Some("VLPLx"));
+    let mut playlist = bridge.store.fetch_playlist("VLPLx").unwrap().unwrap();
+    playlist.thumbnail_url = Some("https://example.com/cover".into());
+    bridge.store.save_playlist(&playlist).unwrap();
+
+    PlaylistCoverUploader::remove_cover(&bridge, "VLPLx")
+        .await
+        .unwrap();
+
+    let action = sent.lock().unwrap()[0].1["actions"][0]["action"].clone();
+    assert_eq!(action, "ACTION_REMOVE_CUSTOM_THUMBNAIL");
+    let saved = bridge.store.fetch_playlist("VLPLx").unwrap().unwrap();
+    assert_eq!(saved.thumbnail_url, None);
+}

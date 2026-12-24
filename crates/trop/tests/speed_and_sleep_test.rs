@@ -42,6 +42,34 @@ fn speed_stays_in_range_for_bad_values() {
 }
 
 #[test]
+fn the_pitch_goes_back_to_normal_with_a_new_song() {
+    let mut speed = PlaybackSpeed::default();
+    speed.select("song", None);
+    assert!(speed.set_pitch(20), "at most an octave");
+    assert_eq!((speed.pitch, speed.pitch_factor()), (12, 2.0));
+    speed.select("song", None);
+    assert_eq!(speed.pitch, 12, "reloading keeps it");
+    speed.select("other", None);
+    assert_eq!((speed.pitch, speed.pitch_factor()), (0, 1.0));
+    assert_eq!(
+        [2, -3, 0].map(PlaybackSpeed::pitch_label),
+        ["+2", "−3", "0"]
+    );
+}
+
+#[test]
+fn the_music_fades_before_the_countdown_ends() {
+    let now = Instant::now();
+    let mut timer = SleepTimer::default();
+    timer.start(1, now);
+    assert_eq!(timer.volume(now), None);
+    assert_eq!(timer.volume(now + Duration::from_secs(56)), Some(0.5));
+    timer.cancel();
+    assert_eq!(timer.volume(now), Some(1.0), "the volume comes back");
+    assert_eq!(timer.volume(now), None);
+}
+
+#[test]
 fn sleep_timer_counts_down_once() {
     let now = Instant::now();
     let mut timer = SleepTimer::default();

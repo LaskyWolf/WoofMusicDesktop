@@ -112,6 +112,7 @@ impl App {
             video: self.video_choice(),
             sleep: &self.sleep,
             sleep_minutes: self.defaults.sleep_minutes,
+            sleep_session: self.player.queue.is_sleep,
             together: &self.together,
             prefs: &self.settings.prefs,
             profile: self.account_info(),

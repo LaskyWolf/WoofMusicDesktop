@@ -7,6 +7,8 @@
 //! stripped; local playlists keep using `MutationService`. Callers reload the
 //! playlist afterwards.
 
+use std::collections::{HashMap, HashSet};
+
 use swiftytube::networking::inner_tube_decode::JsonDict;
 use swiftytube::networking::playlist_edits::PlaylistEditAction;
 use swiftytube::sync::library_sync_models::SyncError;
@@ -14,6 +16,7 @@ use swiftytube::sync::library_sync_store::LibrarySyncStore;
 
 use super::playlist_reorder::PlaylistReorder;
 use super::sync_bridge::SyncBridge;
+use crate::detail::playlist_detail_parser::PlaylistDetailParser;
 use crate::downloads::download_covers::LocalSong;
 
 pub struct PlaylistSongEdits;
@@ -24,23 +27,103 @@ impl PlaylistSongEdits {
         song_id: &str,
         playlist_id: &str,
     ) -> Result<(), SyncError> {
+        if !Self::is_synced(bridge, playlist_id)? {
+            return Ok(bridge.store.append_to_playlist(song_id, playlist_id)?);
+        }
         if LocalSong::is_local(song_id) {
             return Err(SyncError::Store(LocalSong::NOT_ON_YOUTUBE.into()));
         }
-        if !Self::is_synced(bridge, playlist_id)? {
-            return bridge
-                .mutations
-                .add_to_playlist(playlist_id, song_id, None)
-                .await;
+        // Not `edit`: YouTube also refuses a song that's already there, and
+        // then there's nothing to do.
+        Self::send(bridge, playlist_id, vec![Self::adding(song_id)]).await?;
+        // Saved now, so the song counts as added before the playlist is opened
+        // again. A playlist that was never opened has no saved songs: one
+        // alone would pass for the whole list.
+        if Self::has_saved_songs(bridge, playlist_id)? {
+            bridge.store.append_to_playlist(song_id, playlist_id)?;
         }
+        Ok(())
+    }
+
+    /// Adds the songs that aren't in the playlist yet. A synced playlist gets
+    /// them in a few edits, not one per song. Fails when some can't be added;
+    /// the others are.
+    pub async fn add_all(
+        bridge: &SyncBridge,
+        song_ids: &[String],
+        playlist_id: &str,
+    ) -> Result<(), SyncError> {
+        if song_ids.len() < 2 || !Self::is_synced(bridge, playlist_id)? {
+            for id in song_ids {
+                Self::add(bridge, id, playlist_id).await?;
+            }
+            return Ok(());
+        }
+        // YouTube refuses the whole edit when one song is already there, or in
+        // it twice. A playlist made just now may not open yet.
+        let present = Self::online_row_ids(bridge, playlist_id).await.ok();
+        let is_new = present.as_ref().is_some_and(HashMap::is_empty);
+        let mut seen: HashSet<String> = present.unwrap_or_default().into_keys().collect();
+        let missing: Vec<&String> = (song_ids.iter())
+            .filter(|id| !LocalSong::is_local(id) && seen.insert((*id).clone()))
+            .collect();
+        let saves = is_new || Self::has_saved_songs(bridge, playlist_id)?;
+        for batch in missing.chunks(Self::SONGS_PER_EDIT) {
+            let actions = batch.iter().map(|id| Self::adding(id)).collect();
+            Self::edit(bridge, playlist_id, actions).await?;
+            for id in batch.iter().filter(|_| saves) {
+                bridge.store.append_to_playlist(id, playlist_id)?;
+            }
+        }
+        if song_ids.iter().any(|id| LocalSong::is_local(id)) {
+            return Err(SyncError::Store(LocalSong::NOT_ON_YOUTUBE.into()));
+        }
+        Ok(())
+    }
+
+    const SONGS_PER_EDIT: usize = 50;
+
+    fn adding(song_id: &str) -> JsonDict {
         let action = PlaylistEditAction::AddVideo {
             video_id: song_id.to_owned(),
             set_video_id: None,
         };
-        // Not `edit`: YouTube also refuses a song that's already there, and
-        // then there's nothing to do.
-        Self::send(bridge, playlist_id, vec![action.dictionary()]).await?;
-        Ok(())
+        action.dictionary()
+    }
+
+    fn has_saved_songs(bridge: &SyncBridge, playlist_id: &str) -> Result<bool, SyncError> {
+        let saved = bridge.store.liked_playlist_song_ids_ordered(playlist_id)?;
+        Ok(!saved.is_empty())
+    }
+
+    /// The row id of each song of a playlist on YouTube Music.
+    pub async fn online_row_ids(
+        bridge: &SyncBridge,
+        playlist_id: &str,
+    ) -> Result<HashMap<String, String>, SyncError> {
+        let service = bridge.playlist_detail();
+        let rows = (service.fetch_playlist_rows(playlist_id, 100, false).await?).rows;
+        let rows: Vec<&JsonDict> = rows.iter().collect();
+        Ok(PlaylistDetailParser::set_video_ids(&rows))
+    }
+
+    /// Removes a song without knowing its row id: a synced playlist's is
+    /// looked up on YouTube when it isn't saved.
+    pub async fn remove_song(
+        bridge: &SyncBridge,
+        song_id: &str,
+        playlist_id: &str,
+    ) -> Result<(), SyncError> {
+        let saved = bridge.store.fetch_map_entry(playlist_id, song_id)?;
+        let mut row_id = saved.and_then(|entry| entry.set_video_id);
+        if row_id.is_none() && Self::is_synced(bridge, playlist_id)? {
+            row_id = (Self::online_row_ids(bridge, playlist_id).await?).remove(song_id);
+            if row_id.is_none() {
+                // It's already gone from YouTube Music.
+                return Ok(bridge.store.delete_map_entry(playlist_id, song_id)?);
+            }
+        }
+        Self::remove(bridge, song_id, &row_id.unwrap_or_default(), playlist_id).await
     }
 
     pub async fn remove(

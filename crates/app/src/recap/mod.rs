@@ -26,6 +26,7 @@ use trop::recap::badge_tally::{BadgeKind, RecapBadge, grouped};
 use trop::recap::recap_service::{self as recap, Interval, RecapSong, RecapStats};
 use trop::settings::settings_store::SettingsStore;
 
+use crate::account::tv;
 use crate::badge_art::art;
 use crate::picture::{self, Painter};
 use crate::services::{Artwork, Services};
@@ -91,6 +92,7 @@ pub struct Profile {
     selected: Option<BadgeKind>,
     /// Sign Out was clicked and asks first.
     pub asks_sign_out: bool,
+    tv: tv::State,
     story: Option<Story>,
     /// The Recap paused the song that was playing; Close plays it again.
     pub paused_music: bool,
@@ -139,6 +141,7 @@ pub enum Msg {
     ShowAll(bool),
     Select(Option<BadgeKind>),
     AskSignOut(bool),
+    Tv(tv::Msg),
     Open(Interval),
     /// The stats, and whether YouTube Music's history is missing from them.
     StatsLoaded(Interval, Option<RecapStats>, bool),
@@ -268,6 +271,7 @@ impl Profile {
             | Msg::ShowAll(..)
             | Msg::Select(..)
             | Msg::AskSignOut(..)) => self.update_home_card(message),
+            Msg::Tv(message) => self.tv.update(message),
             message @ Msg::Open(..) => self.update_open(message, cx),
             message @ Msg::StatsLoaded(..) => self.update_stats_loaded(message, cx),
             message @ (Msg::MusicFound(..)
@@ -618,6 +622,7 @@ impl Profile {
             .push(synced)
             .push(accounts)
             .push(sign_out)
+            .push(self.tv.card())
             .push(diagnostics)
             .into()
     }

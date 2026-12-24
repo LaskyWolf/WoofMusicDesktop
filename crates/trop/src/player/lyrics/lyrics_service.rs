@@ -466,6 +466,7 @@ impl LyricsService {
         let (extracted_title, extracted_artist) =
             Self::extract_artist_title(&song.title, &song.artist);
         Some(LyricsQuery {
+            video_id: Some(song.video_id.clone()),
             title: Self::clean_title(&extracted_title),
             artist: Self::clean_artist(extracted_artist.as_deref().unwrap_or(&song.artist)),
             album: song

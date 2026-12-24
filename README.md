@@ -36,8 +36,10 @@ It plays YouTube Music with the same Google account, library and playlists as Wo
 
 ## Features
 
-- Home, Explore, Search, podcasts, and album, artist and playlist pages
-- Queue editing, radio, sleep timer, playback speed and equalizer
+- Home, Explore with a For You page, Search, podcasts, and album, artist and playlist pages
+- Queue editing, radio, sleep timer with calm music, playback speed, pitch and equalizer (pitch needs libmpv 0.39 or newer, which the AppImage doesn't have)
+- Blocking songs and artists
+- Uploading your own music files to YouTube Music
 - Playlist editing, history, Recap and several Google accounts
 - Media keys and the system media panel on Linux and Windows
 - Discord, Last.fm and ListenBrainz

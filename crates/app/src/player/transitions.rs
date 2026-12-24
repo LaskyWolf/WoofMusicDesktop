@@ -178,6 +178,7 @@ impl Transitions {
                 return;
             }
         };
+        let _ = deck.set("pitch", "1");
         for (name, value) in crossfade::incoming_properties(plan) {
             let _ = deck.set(name, &value);
         }
@@ -454,6 +455,7 @@ fn settle(player: &PlayerController, active: bool) {
         let _ = spare.command("stop", &[]);
         let _ = spare.set("volume", &crossfade::fmt(100.0 * player.volume()));
         let _ = spare.set("speed", "1");
+        let _ = spare.set("pitch", "1");
         clear_effects(player, &spare);
     }
     if active {

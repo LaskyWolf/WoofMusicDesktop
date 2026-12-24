@@ -48,12 +48,7 @@ impl App {
         video_id: Option<&str>,
         loudness: Option<f64>,
     ) -> Option<String> {
-        if let Some(song) = self.player.queue.song() {
-            let show = is_episode(song)
-                .then(|| self.services.episode_shows().remove(&song.video_id))
-                .flatten();
-            player.set_next_speed(self.speed.select(&song.video_id, show));
-        }
+        self.set_next_speed();
         let mut resume_at = self.player.resume_at;
         // The same song's video or audio goes on from its place; a guest
         // follows the room.
@@ -76,6 +71,19 @@ impl App {
             player.set_paused(true);
         }
         error
+    }
+
+    /// The current song's speed and pitch, for when it loads.
+    pub(crate) fn set_next_speed(&mut self) {
+        if let Some(song) = self.player.queue.song()
+            && let Some(player) = &self.services.player
+        {
+            let show = is_episode(song)
+                .then(|| self.services.episode_shows().remove(&song.video_id))
+                .flatten();
+            let rate = self.speed.select(&song.video_id, show);
+            player.set_next_speed(rate, self.speed.pitch_factor());
+        }
     }
 
     pub(crate) fn handle_toggle_play(&mut self, message: Message) -> Task<Message> {
