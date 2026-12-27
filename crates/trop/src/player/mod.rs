@@ -1,5 +1,6 @@
 //! `Trop/Audio/`, `Trop/Audio/PlayerController/` and `Trop/Playback/`.
 
+pub mod block_list;
 pub mod crossfade;
 pub mod episode_playback_store;
 pub mod equalizer;

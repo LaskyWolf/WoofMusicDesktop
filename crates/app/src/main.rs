@@ -24,8 +24,8 @@ mod together;
 pub(crate) use account::login;
 pub(crate) use app::{dock, links, services, shell, shortcuts, title_bar, welcome};
 pub(crate) use design::{
-    backdrop, corners, fade, frame, glass, glide, kinetic, liquid, picture, popover, pup,
-    song_menu, stickers, theme, tiles, ui, vote, wash, woof_look,
+    backdrop, corners, fade, frame, glass, glide, kinetic, liquid, page_cover, picture, popover,
+    pup, song_menu, stickers, theme, tiles, title_font, ui, vote, wash, woof_look,
 };
 pub(crate) use detail::{collections, pages};
 pub(crate) use explore::releases;
@@ -55,6 +55,7 @@ use iced::{
     window,
 };
 use swiftytube::streaming::stream_cache::StreamCache;
+use trop::covers::animated_cover_match::AnimatedCoverShape;
 use trop::data::entities::playlist_entity::PlaylistEntity;
 use trop::detail::detail_models::{
     AlbumDetailInfo, ArtistDetailInfo, PlaylistDetailInfo, PodcastDetailInfo,
@@ -64,7 +65,8 @@ use trop::home::personalization_service::RadioOptions;
 use trop::integrations::sponsor_block::sponsor_block::{Segment, SponsorBlock};
 use trop::network::connectivity::Connectivity;
 use trop::network::models::home_page::{ExploreSection, MoodItem};
-use trop::network::models::yt_item::{SongItem, YTItem};
+use trop::network::models::yt_item::{SongItem, YTArtist, YTItem};
+use trop::player::block_list::BlockList;
 use trop::player::crossfade::{NowPlayingState, TransitionSettings};
 use trop::player::episode_playback_store::{self, EpisodePlaybackStore};
 use trop::player::now_playing::{PlayerDefaults, Queue, SavedQueue};
@@ -166,6 +168,8 @@ pub enum Route {
     TopSongs,
     /// Saved songs and downloads in progress.
     Downloads,
+    /// The account's own files on YouTube Music.
+    Uploads,
     /// Songs like this one (Swift `SimilarSongsView`).
     Similar(String),
     /// One category of the settings.
@@ -195,6 +199,7 @@ impl Route {
             Route::LikedSongs => Some("liked".to_owned()),
             Route::TopSongs => Some("top100".to_owned()),
             Route::Downloads => Some("downloads".to_owned()),
+            Route::Uploads => Some("uploaded".to_owned()),
             Route::Similar(id) => Some(format!("similar:{id}")),
             Route::Home
             | Route::Library
@@ -392,6 +397,9 @@ struct App {
     /// The player's colours, from that cover.
     colors: now_playing::Colors,
     wash: wash::Wash,
+    song_fonts: player::song_fonts::SongFonts,
+    page_cover: page_cover::PageCover,
+    animated: page_cover::AnimatedCovers,
     /// The dock's platter, and what it marks.
     platter: Option<(liquid::Blob, dock::Spot)>,
     /// The last press on the dock's glass.
@@ -508,6 +516,8 @@ struct Player {
     /// The song `plays` counts. Its play time is saved after the queue may
     /// already hold other songs, so the row is named from here.
     tracked: Option<SongItem>,
+    /// `tracked` plays in a sleep session.
+    tracked_asleep: bool,
 }
 
 impl Player {
@@ -515,9 +525,9 @@ impl Player {
         self.queue.song()
     }
 
-    /// Songs that can't play now are passed over.
+    /// Songs that can't play now, and blocked ones, are passed over.
     fn next_index(&self) -> Option<usize> {
-        self.queue.next_index(downloads::downloads::is_playable)
+        self.queue.next_index(is_wanted)
     }
 
     fn previous_index(&self) -> Option<usize> {
@@ -558,6 +568,33 @@ enum Load<T> {
     Failed(String),
 }
 
+impl<T> Load<T> {
+    fn loaded(&self) -> Option<&T> {
+        match self {
+            Self::Loaded(loaded) => Some(loaded),
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+}
+
+/// What Add to Playlist offers.
+#[derive(Debug, Clone, Default)]
+pub struct PlaylistChoices {
+    /// Each with how many songs it has.
+    pub playlists: Vec<(PlaylistEntity, i64)>,
+    /// Ids of those with every song already.
+    pub having: HashSet<String>,
+    /// Ids of those never opened here, so what they hold isn't known.
+    pub unknown: Vec<String>,
+}
+
+/// One entry of the block list.
+#[derive(Debug, Clone)]
+pub enum Blocked {
+    Song(String),
+    Artist(YTArtist),
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     /// The player's volume row moved.
@@ -571,6 +608,19 @@ pub enum Message {
     Popover(Option<Popover>),
     /// This picture, blurred for behind its page.
     Wash(String, Option<Arc<wash::Picture>>),
+    /// The genres for the title font of the page with this key. `None` when
+    /// they take long: it gets a font without them until they come.
+    /// The large cover at this address, or `None` if it didn't load.
+    PageCover(String, Option<iced::widget::image::Handle>),
+    /// The video of the animated cover with this key, if there is one.
+    AnimatedCover(
+        page_cover::Place,
+        String,
+        AnimatedCoverShape,
+        Option<std::path::PathBuf>,
+    ),
+    /// Now and then while an animated cover plays.
+    AnimatedCoverTick,
     Resized(Size),
     /// The desktop switched between light and dark.
     SystemTheme(iced::theme::Mode),
@@ -608,6 +658,13 @@ pub enum Message {
     SpeedDial(bool),
     /// From the speed dial: clamped to 0.5...3 and snapped to 0.05.
     SetSpeed(f64),
+    /// From the speed dial: semitones, clamped to -12...12.
+    SetPitch(i32),
+    /// The songs for a sleep session of this many minutes, asked for while
+    /// this stream was the last one requested.
+    SleepSongs(u64, u64, Result<Vec<SongItem>, String>),
+    /// From the settings: a blocked song or artist can play again.
+    Allow(Blocked),
     Back,
     PageScrolled(f32),
     /// Scrolls the page to this offset, like the user did.
@@ -725,7 +782,7 @@ pub enum Message {
     MoreMenu,
     MenuAction(song_menu::Action),
     CloseMenu,
-    MenuPlaylists(Vec<(PlaylistEntity, i64)>),
+    MenuPlaylists(PlaylistChoices),
     /// An answer nobody needs to act on; the window still draws again (an artist kind arrived).
     Noop,
     MenuDetails(String, Box<services::SongDetails>),
@@ -737,7 +794,11 @@ pub enum Message {
     /// The queue ran out: a radio of the song that ended (Swift `autoplaySimilar`).
     AutoplayRadio(String, Result<(Vec<SongItem>, usize), String>),
     /// The playlist's id, empty for a new one, and its name.
-    AddedToPlaylist(String, String, Result<(), String>),
+    /// Id, name, and whether the song went in or out.
+    ChangedPlaylist(String, String, bool, Result<(), String>),
+    /// Whether the menu's song is in the first of these playlists, looked up
+    /// on YouTube Music. The rest are looked up next.
+    MenuPlaylistChecked(String, Vec<String>, bool),
     ClearNotice(u64),
     /// Shows a sentence above the dock.
     Notify(String),
@@ -780,11 +841,29 @@ impl App {
         let changed = self
             .sync
             .watch(&self.settings.prefs, self.defaults.skip_non_music);
+        self.follow_accent();
         self.follow_welcome();
         self.follow_disc();
         self.follow_platter();
         let late = self.follow_devices();
-        Task::batch([task, self.follow_video(), changed, self.follow_wash(), late])
+        Task::batch([
+            task,
+            self.follow_video(),
+            changed,
+            self.follow_wash(),
+            self.follow_song_fonts(),
+            self.follow_translation(),
+            self.follow_covers(),
+            late,
+        ])
+    }
+
+    /// Match Artwork: the accent is the playing song's cover's. The last
+    /// cover's stays while the next one loads.
+    fn follow_accent(&self) {
+        let matched = self.settings.prefs.match_artwork && self.player.song().is_some();
+        let cover = self.artwork.as_ref().filter(|_| matched);
+        theme::set_artwork_accent(cover.map(|(_, artwork)| artwork.colors[0]));
     }
 
     /// Swift `persistQueueState` after every change of the queue, while
@@ -819,15 +898,19 @@ impl App {
             | Message::PressAt(..)
             | Message::SongMenu(..)
             | Message::SpeedDial(..)
-            | Message::SetSpeed(..)) => self.handle_popover(message),
+            | Message::SetSpeed(..)
+            | Message::SetPitch(..)) => self.handle_popover(message),
             message @ (Message::MoreMenu
             | Message::CloseMenu
             | Message::MenuAction(..)
             | Message::Noop
             | Message::MenuDetails(..)
             | Message::MenuPlaylists(..)
+            | Message::MenuPlaylistChecked(..)
             | Message::Likes(..)
-            | Message::Like(..)) => self.handle_more_menu(message),
+            | Message::Like(..)
+            | Message::SleepSongs(..)
+            | Message::Allow(..)) => self.handle_more_menu(message),
             message @ (Message::Liked(..)
             | Message::Radio(..)
             | Message::PlayWithRadio(..)
@@ -835,7 +918,7 @@ impl App {
             Message::ExtendRadio => self.extend_queue(true),
             Message::Extended(last, is_asked, songs) => self.queue_extended(&last, is_asked, songs),
             message @ (Message::AutoplayRadio(..)
-            | Message::AddedToPlaylist(..)
+            | Message::ChangedPlaylist(..)
             | Message::ClearNotice(..)) => self.handle_autoplay_radio(message),
             message @ (Message::Shuffle
             | Message::Refresh
@@ -893,6 +976,9 @@ impl App {
             message @ (Message::Search(..)
             | Message::Retry
             | Message::Wash(..)
+            | Message::PageCover(..)
+            | Message::AnimatedCover(..)
+            | Message::AnimatedCoverTick
             | Message::Cover(..)
             | Message::ConnectionChanged
             | Message::PlayQueue(..)
@@ -1067,6 +1153,11 @@ impl App {
         self.load_detail(key, route)
     }
 
+    /// The song playing goes in the history, the stats and what's scrobbled.
+    fn counts_plays(&self) -> bool {
+        !self.settings.prefs.is_incognito && !self.player.tracked_asleep
+    }
+
     /// Saves play time and history off the UI thread.
     fn save_plays(&mut self, records: Vec<PlayRecord>) -> Task<Message> {
         let Some(PlayRecord::PlayTime { video_id, .. } | PlayRecord::Playback { video_id, .. }) =
@@ -1074,6 +1165,9 @@ impl App {
         else {
             return Task::none();
         };
+        if self.player.tracked_asleep {
+            return Task::none();
+        }
         let song = (self.player.tracked.clone()).filter(|song| song.video_id == *video_id);
         let played = records
             .iter()
@@ -1109,8 +1203,9 @@ impl App {
         if last {
             self.report = None;
         }
-        // Incognito: songs stay out of YouTube Music's history.
-        for record in records.iter().filter(|_| !self.settings.prefs.is_incognito) {
+        // Incognito or asleep: songs stay out of YouTube Music's history.
+        let counts = self.counts_plays();
+        for record in records.iter().filter(|_| counts) {
             // YouTube doesn't know the songs from the user's files.
             if let PlayRecord::Playback { video_id, ms, .. } = record
                 && !LocalSong::is_local(video_id)
@@ -1159,6 +1254,22 @@ impl App {
     }
 
     fn play(&mut self, songs: Arc<Vec<SongItem>>, index: usize) -> Task<Message> {
+        self.play_list(songs, index, None)
+    }
+
+    /// Plays `songs` in a random order. Turning shuffle off brings their own
+    /// order back.
+    fn play_shuffled(&mut self, songs: &[SongItem]) -> Task<Message> {
+        self.play_list(Arc::new(collections::shuffled(songs)), 0, Some(songs))
+    }
+
+    /// `unshuffled` is the list's own order, when `songs` are shuffled.
+    fn play_list(
+        &mut self,
+        songs: Arc<Vec<SongItem>>,
+        index: usize,
+        unshuffled: Option<&[SongItem]>,
+    ) -> Task<Message> {
         // A click in the queue panel moves within the queue, keeping shuffle
         // and Play Next (Swift `moveQueueIndex`).
         if Arc::ptr_eq(&songs, &self.player.queue.songs) {
@@ -1174,14 +1285,16 @@ impl App {
             self.player.queue.move_to(index);
             return self.start();
         }
-        if songs
-            .get(index)
-            .is_some_and(|song| self.cut_to(&song.video_id))
+        if unshuffled.is_none()
+            && (songs.get(index)).is_some_and(|song| self.cut_to(&song.video_id))
         {
             return Task::none();
         }
         let mut queue = self.player.queue.clone();
         queue.set(&songs, index);
+        if let Some(list) = unshuffled {
+            queue.set_unshuffled(list);
+        }
         // Offline, the first saved song from there on starts. With none,
         // what is playing goes on.
         let first = (queue.index..queue.songs.len())
@@ -1455,10 +1568,13 @@ impl App {
         songs.split_off(index + 1)
     }
 
-    /// Accounts can't change while one is opening, or while songs download or
-    /// are added: they would land in the wrong profile.
+    /// Accounts can't change while one is opening, or while songs download,
+    /// are added or go up: they would land in the wrong profile.
     fn changing_account(&self) -> bool {
-        self.switching || self.downloads.is_adding || self.services.downloads.is_downloading()
+        self.switching
+            || self.downloads.uploading > 0
+            || self.downloads.is_adding
+            || self.services.downloads.is_downloading()
     }
 
     /// Shows `message` above the dock for a few seconds.
@@ -1682,11 +1798,9 @@ impl App {
         if self.player.starts_paused {
             return Task::none();
         }
-        let next = self.player.after_failure(
-            is_network,
-            downloads::downloads::is_playable,
-            downloads::downloads::is_saved,
-        );
+        let next = self
+            .player
+            .after_failure(is_network, is_wanted, downloads::downloads::is_saved);
         let Some(index) = next else {
             return Task::none();
         };
@@ -1784,7 +1898,7 @@ impl App {
         self.sleep.cancel();
         self.read_player();
         // `Tick` stops without a song, so Discord hears of it here.
-        integrations::integrations::tick(&self.player, self.settings.prefs.is_incognito);
+        integrations::integrations::tick(&self.player, !self.counts_plays());
         let full = self.close_now_playing();
         let panel = if self.panels.open == Some(Panel::Song) {
             self.show_panel(None)
@@ -1812,6 +1926,7 @@ impl App {
             .chain(Task::done(Message::Sync(sync::sync::Msg::SongEnded)));
         let saved = Task::batch([saved, reported]);
         self.player.tracked = self.player.song().cloned();
+        self.player.tracked_asleep = self.player.queue.is_sleep;
         self.watch_heard();
         self.player.error = None;
         self.player.position = 0.0;
@@ -1913,6 +2028,7 @@ impl App {
         };
         self.player.queue.move_to(index);
         self.player.starting = false;
+        self.set_next_speed();
         let changed = self.song_changed();
         self.read_player();
         changed
@@ -2062,7 +2178,7 @@ impl App {
             || self.playlist_edit.crop.is_some()
             || self.popovers.open.is_some()
             || self.menu.is_some()
-            || self.lyrics_extras.overlay().is_some()
+            || self.lyrics_extras.overlay(&self.settings.prefs).is_some()
             || collections::overlay(&self.collections, self.window).is_some()
     }
 
@@ -2302,6 +2418,7 @@ fn named_route(page: &str) -> Option<Route> {
             "liked" => Some(Route::LikedSongs),
             "top100" => Some(Route::TopSongs),
             "downloads" => Some(Route::Downloads),
+            "uploads" => Some(Route::Uploads),
             "explore" => Some(Route::Explore),
             "library" => Some(Route::Library),
             "search" => Some(Route::Home),
@@ -2374,7 +2491,7 @@ fn is_music_link(text: &str) -> bool {
 
 /// Dev aid: WOOF_MENU=1 opens the playing song's menu;
 /// =radio, =new-playlist, =details and =artists open those pages of it; =share-card its studio;
-/// =more, =go-to, =remove and =sleep its submenus; =speed the speed dial.
+/// =more, =go-to, =remove, =delete-upload and =sleep its submenus; =speed the speed dial.
 /// Runs once a song starts, or at launch on a restored queue.
 fn dev_menu() -> Task<Message> {
     let page = |page| {
@@ -2386,7 +2503,9 @@ fn dev_menu() -> Task<Message> {
         Ok("more") => page(song_menu::Page::More),
         Ok("together") => page(song_menu::Page::Together(together::MenuPage::Main)),
         Ok("go-to") => page(song_menu::Page::GoTo),
+        Ok("block") => page(song_menu::Page::Block),
         Ok("remove") => page(song_menu::Page::Remove),
+        Ok("delete-upload") => page(song_menu::Page::ConfirmUpload),
         Ok("sleep") => page(song_menu::Page::Sleep("20".into())),
         Ok("speed") => Task::done(Message::ShowPanel(Some(Panel::Song)))
             .chain(Task::done(Message::SpeedDial(true))),
@@ -2558,6 +2677,11 @@ mod icons {
     pub const BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 }
 
+/// A song the queue may move on to by itself.
+fn is_wanted(song: &SongItem) -> bool {
+    downloads::downloads::is_playable(song) && !BlockList::shared().blocks(song)
+}
+
 /// Swift `isPodcastEpisode`: its speed and position are kept apart from songs.
 fn is_episode(song: &SongItem) -> bool {
     song.music_video_type.as_deref() == Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE")
@@ -2624,6 +2748,9 @@ mod tests {
             artwork: None,
             colors: now_playing::Colors::default(),
             wash: wash::Wash::default(),
+            song_fonts: Default::default(),
+            page_cover: Default::default(),
+            animated: Default::default(),
             platter: None,
             touch: dock::Touch::REST,
             plays: PlaybackStateService::default(),
@@ -3162,6 +3289,62 @@ mod tests {
         assert_eq!(app.popovers.open, None);
     }
 
+    /// The real window: what the keys send reaches the player.
+    #[test]
+    fn in_the_full_player_the_arrows_change_song_and_space_pauses() {
+        use iced::keyboard::key::Named;
+        use iced_test::simulator::Simulator;
+        // SAFETY: tests set it alike; only the test renderer reads it.
+        unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
+        let mut app = app();
+        let press = |app: &mut App, named: Named| {
+            let event = key(named, false);
+            let (taken, messages) = {
+                let mut ui =
+                    Simulator::with_size(iced::Settings::default(), app.window, app.view());
+                let taken = ui.simulate([iced::Event::Keyboard(event.clone())]);
+                (taken, ui.into_messages().collect::<Vec<_>>())
+            };
+            for message in messages {
+                let _ = app.update(message);
+            }
+            // As `keyboard::listen` does: only what nothing took.
+            let sent = (taken == [iced::event::Status::Ignored])
+                .then(|| shortcuts::shortcut(event))
+                .flatten();
+            if let Some(message) = sent.clone() {
+                let _ = app.update(message);
+            }
+            sent
+        };
+        let songs = ["a", "b", "c"].map(song);
+        app.player.queue.replace_with_radio(&songs, 0);
+        app.stream_volume = Some(0.5);
+        // On a page the arrows move the focus.
+        press(&mut app, Named::ArrowRight);
+        assert_eq!(app.player.queue.index, 0);
+
+        let _ = app.update(Message::ToggleNowPlaying);
+        press(&mut app, Named::ArrowRight);
+        assert_eq!(app.player.queue.index, 1);
+        press(&mut app, Named::ArrowLeft);
+        assert_eq!(app.player.queue.index, 0);
+        press(&mut app, Named::ArrowUp);
+        assert_eq!(app.stream_volume, Some(0.55));
+        press(&mut app, Named::ArrowDown);
+        assert!((app.stream_volume.unwrap() - 0.5).abs() < 0.001);
+        // Tests have no audio to pause: what Space sends is enough.
+        assert!(matches!(
+            press(&mut app, Named::Space),
+            Some(Message::TogglePlay)
+        ));
+
+        // Under a card they move the focus again.
+        let _ = app.update(Message::Key(shortcuts::Key::Help));
+        press(&mut app, Named::ArrowRight);
+        assert_eq!(app.player.queue.index, 0);
+    }
+
     /// A press on an open menu lights the menu's glass, not what's under it.
     #[test]
     fn a_press_on_a_menu_lights_the_menu() {
@@ -3390,6 +3573,7 @@ mod tests {
                         video: None,
                         sleep: &timer,
                         sleep_minutes: 15,
+                        sleep_session: false,
                         together: &shown.together,
                         prefs: &shown.settings.prefs,
                         profile: None,
@@ -3484,6 +3668,34 @@ mod tests {
         app.notice = None;
         let _ = app.update(Message::LinkOpened(first, Err("old".into())));
         assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn a_play_link_plays_what_it_found_or_searches() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let mut app = app();
+        let open = |app: &mut App, link: &str| {
+            let _ = app.update(Message::OpenLink(link.into()));
+            app.link_request
+        };
+        // Nothing has that name: Search, and nothing plays.
+        let request = open(&mut app, "woofmusic://play?q=Halo");
+        let nothing = services::LinkTarget::Search("Halo".into());
+        let _ = app.update(Message::LinkOpened(request, Ok(nothing)));
+        assert_eq!(app.search.submitted(), "Halo");
+        assert!(app.player.song().is_none());
+        // A search link sent meanwhile wins over the album found late.
+        let album = || services::LinkTarget::PlayAll(Arc::new(vec![song("A"), song("B")]));
+        let request = open(&mut app, "woofmusic://play?q=Portal");
+        open(&mut app, "woofmusic://search?q=Celeste");
+        let _ = app.update(Message::LinkOpened(request, Ok(album())));
+        assert!(app.player.song().is_none());
+        // The album plays from its first song, and ends where it ends.
+        let request = open(&mut app, "woofmusic://play?q=Portal");
+        let _ = app.update(Message::LinkOpened(request, Ok(album())));
+        assert_eq!(app.player.song().map(|s| s.video_id.as_str()), Some("A"));
+        assert!(!app.player.queue.is_radio && app.player.queue.songs.len() == 2);
     }
 
     #[test]

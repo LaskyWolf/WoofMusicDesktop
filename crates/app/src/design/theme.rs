@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::advanced::widget::{Operation, Tree};
@@ -13,6 +13,7 @@ use iced::widget::scrollable;
 use iced::{
     Background, Border, Color, Element, Event, Font, Length, Rectangle, Size, Theme, Vector,
 };
+use trop::detail::page_look::PageLook;
 use trop::settings::settings_store::ThemeMode;
 
 /// Light or dark, from the Theme Mode setting (Swift `ThemeMode`) and,
@@ -23,6 +24,61 @@ thread_local! {
     /// Set while a surface that is always dark (the player, over its
     /// darkened artwork) builds or draws: see `always_dark`.
     static FORCED_DARK: Cell<bool> = const { Cell::new(false) };
+    /// Set while a page with a style of its own builds or draws: see `page`.
+    static PAGE: Cell<PageStyle> = const { Cell::new(PageStyle { colors: None, title: None, cover: None }) };
+}
+
+/// What an album, playlist or artist page takes from its cover and genre.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PageStyle {
+    pub colors: Option<PageColors>,
+    /// The title's font and its size.
+    pub title: Option<(Font, f32)>,
+    /// The height of its big cover, which is behind the page.
+    pub cover: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PageColors {
+    ground: Color,
+    ink: Color,
+    soft_ink: Color,
+    accent: Color,
+    on_accent: Color,
+    accent_text: Color,
+}
+
+impl From<PageLook> for PageColors {
+    fn from(look: PageLook) -> Self {
+        Self {
+            ground: from_rgb(look.ground),
+            ink: from_rgb(look.ink),
+            soft_ink: from_rgb(look.soft_ink),
+            accent: from_rgb(look.accent),
+            on_accent: from_rgb(look.on_accent),
+            accent_text: from_rgb(look.accent_text),
+        }
+    }
+}
+
+pub fn from_rgb([r, g, b]: [f64; 3]) -> Color {
+    Color::from_rgb(r as f32, g as f32, b as f32)
+}
+
+/// The page's own colours, except on a surface that is always dark.
+fn page_colors() -> Option<PageColors> {
+    let forced_dark = FORCED_DARK.with(Cell::get);
+    PAGE.with(Cell::get).colors.filter(|_| !forced_dark)
+}
+
+/// The height of the big cover behind the page, when it has one.
+pub fn page_cover() -> Option<f32> {
+    PAGE.with(Cell::get).cover
+}
+
+/// The font and size of the page's title, when it has its own.
+pub fn page_title() -> Option<(Font, f32)> {
+    PAGE.with(Cell::get).title
 }
 
 /// The Theme Mode setting, and what the desktop prefers (for System).
@@ -79,13 +135,19 @@ pub fn background() -> Color {
         let [r, g, b] = parts[..] else { return None };
         Some(rgb(r, g, b))
     });
+    if let Some(page) = page_colors() {
+        return page.ground;
+    }
     test.unwrap_or_else(|| pick(Color::BLACK, rgb(0xF2, 0xF2, 0xF7)))
 }
 pub fn text() -> Color {
-    pick(Color::WHITE, Color::BLACK)
+    page_colors().map_or_else(|| pick(Color::WHITE, Color::BLACK), |page| page.ink)
 }
 /// iOS `secondaryLabel` in light mode, dark enough to read on `background`.
 pub fn secondary() -> Color {
+    if let Some(page) = page_colors() {
+        return page.soft_ink;
+    }
     pick(
         Color::from_rgba(1.0, 1.0, 1.0, 0.70),
         Color::from_rgba(0.24, 0.24, 0.26, 0.78),
@@ -136,7 +198,7 @@ pub fn menu() -> Color {
 /// A surface that stays dark in light mode (Swift forces `.dark` on the
 /// full player): built and drawn with the dark colours.
 pub fn dark<'a, Message: 'a>(build: impl FnOnce() -> Element<'a, Message>) -> Element<'a, Message> {
-    always_dark(dark_view(build))
+    scoped(Scope::Dark, build)
 }
 
 /// Runs `view` with the dark colours: those it picks while building.
@@ -145,6 +207,37 @@ fn dark_view<T>(view: impl FnOnce() -> T) -> T {
     let built = view();
     FORCED_DARK.with(|forced| forced.set(before));
     built
+}
+
+/// A page in `style`: built and drawn with its colours.
+pub fn page<'a, Message: 'a>(
+    style: PageStyle,
+    build: impl FnOnce() -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    scoped(Scope::Page(style), build)
+}
+
+/// Which colours a surface is built and drawn with.
+#[derive(Debug, Clone, Copy)]
+enum Scope {
+    AsAround,
+    Dark,
+    Page(PageStyle),
+}
+
+impl Scope {
+    fn run<T>(self, view: impl FnOnce() -> T) -> T {
+        match self {
+            Self::AsAround => view(),
+            Self::Dark => dark_view(view),
+            Self::Page(style) => {
+                let before = PAGE.with(|page| page.replace(style));
+                let built = view();
+                PAGE.with(|page| page.set(before));
+                built
+            }
+        }
+    }
 }
 
 /// Orange: a download run that finished with failures.
@@ -244,14 +337,27 @@ pub fn accent_named(name: &str) -> Color {
 /// Index into `ACCENTS` of the chosen accent.
 static ACCENT_INDEX: AtomicUsize = AtomicUsize::new(0);
 
-/// The accent picked in Settings: the playing song, focus rings, the Play button.
+/// Match Artwork's accent as 0xRRGGBB, or `NO_ARTWORK`.
+static ARTWORK_ACCENT: AtomicU32 = AtomicU32::new(NO_ARTWORK);
+const NO_ARTWORK: u32 = u32::MAX;
+
+/// The accent: the playing song, focus rings, the Play button. It's the one
+/// picked in Settings, or the cover's with Match Artwork.
 pub fn accent() -> Color {
+    if let Some(page) = page_colors() {
+        return page.accent;
+    }
+    let artwork = ARTWORK_ACCENT.load(Ordering::Relaxed);
+    if artwork != NO_ARTWORK {
+        let [_, r, g, b] = artwork.to_be_bytes();
+        return Color::from_rgb8(r, g, b);
+    }
     ACCENTS[ACCENT_INDEX.load(Ordering::Relaxed)].1
 }
 
 /// Text and icons on the accent: black, or white on the dark ones.
 pub fn on_accent() -> Color {
-    on(accent())
+    page_colors().map_or_else(|| on(accent()), |page| page.on_accent)
 }
 
 /// Black or white, whichever reads better on `color`.
@@ -277,7 +383,7 @@ pub fn readable(color: Color) -> Color {
 
 /// The accent for text and icons.
 pub fn accent_text() -> Color {
-    readable(accent())
+    page_colors().map_or_else(|| readable(accent()), |page| page.accent_text)
 }
 
 /// The accent a little lighter, under the pointer.
@@ -291,6 +397,38 @@ pub fn accent_hover() -> Color {
 pub fn set_accent(name: &str) {
     let index = ACCENTS.iter().position(|(n, _)| *n == name).unwrap_or(0);
     ACCENT_INDEX.store(index, Ordering::Relaxed);
+}
+
+/// Takes the accent from a cover's `color`; `None` goes back to the picked one.
+pub fn set_artwork_accent(color: Option<[f64; 3]>) {
+    let packed = color.map_or(NO_ARTWORK, |color| {
+        let [r, g, b, _] = accent_tone(color).into_rgba8();
+        u32::from_be_bytes([0, r, g, b])
+    });
+    ARTWORK_ACCENT.store(packed, Ordering::Relaxed);
+}
+
+/// Swift `Color.accentTone`: a cover's colour made strong enough for buttons
+/// in light and dark mode. Greys stay grey.
+fn accent_tone(rgb: [f64; 3]) -> Color {
+    let max = rgb.into_iter().fold(0.0, f64::max);
+    let min = rgb.into_iter().fold(1.0, f64::min);
+    let brightness = max.clamp(0.6, 0.88);
+    if max == min {
+        return Color::from_rgb(brightness as f32, brightness as f32, brightness as f32);
+    }
+    let saturation = (max - min) / max;
+    let strong = if saturation < 0.12 {
+        saturation
+    } else {
+        saturation.max(0.45)
+    };
+    // Each channel keeps its place between the lowest and the highest: the hue.
+    let [r, g, b] = rgb.map(|v| {
+        let place = (v - min) / (max - min);
+        (brightness * (1.0 - strong * (1.0 - place))) as f32
+    });
+    Color::from_rgb(r, g, b)
 }
 /// Cover placeholder while the image downloads.
 pub fn placeholder() -> Color {
@@ -319,25 +457,28 @@ pub const DOCK_ROOM: f32 = 132.0;
 
 const INTER: &[u8] = include_bytes!("../../assets/InterVariable.ttf");
 
-/// Inter at each weight. cosmic-text only takes a font whose own weight is
-/// the one it's asked for, or else another family, and draws any weight of
-/// a variable one. So each copy says another weight.
+/// Inter at each weight.
 pub fn inter() -> impl Iterator<Item = Cow<'static, [u8]>> {
-    let heavier = [500_u16, 600, 700, 800, 900].into_iter().map(|weight| {
-        let mut font = INTER.to_vec();
-        // The table directory has 16 bytes a table: its name, its checksum,
-        // where it is and its length. `usWeightClass` is at 4 in OS/2.
-        let table = INTER[12..]
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .find(|it| it.starts_with(b"OS/2"));
-        let place = table.expect("every font has OS/2")[8..12].try_into();
-        let place = u32::from_be_bytes(place.expect("it's 4 bytes")) as usize;
-        font[place + 4..place + 6].copy_from_slice(&weight.to_be_bytes());
-        Cow::Owned(font)
-    });
+    let heavier = [500, 600, 700, 800, 900].map(|weight| Cow::Owned(at_weight(INTER, weight)));
     std::iter::once(Cow::Borrowed(INTER)).chain(heavier)
+}
+
+/// A variable font that says it has this weight. cosmic-text only takes a font
+/// whose own weight is the one it's asked for, or else another family, and
+/// draws any weight of a variable one. So each weight needs a copy.
+pub fn at_weight(font: &[u8], weight: u16) -> Vec<u8> {
+    let mut copy = font.to_vec();
+    // The table directory has 16 bytes a table: its name, its checksum,
+    // where it is and its length. `usWeightClass` is at 4 in OS/2.
+    let table = font[12..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .find(|it| it.starts_with(b"OS/2"));
+    let place = table.expect("every font has OS/2")[8..12].try_into();
+    let place = u32::from_be_bytes(place.expect("it's 4 bytes")) as usize;
+    copy[place + 4..place + 6].copy_from_slice(&weight.to_be_bytes());
+    copy
 }
 
 pub const FONT: Font = Font {
@@ -440,12 +581,15 @@ pub fn page_scroll_style(theme: &Theme, status: scrollable::Status) -> scrollabl
     style
 }
 
-/// `content` drawn with the dark colours whatever the theme: the styles of
-/// iced widgets are read while they draw, so the flag is set around that.
-fn always_dark<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    Element::new(AlwaysDark {
-        content: content.into(),
-        on: true,
+/// `build` in `scope`. The styles of iced widgets are read while they draw,
+/// so it's set around that too.
+fn scoped<'a, Message: 'a>(
+    scope: Scope,
+    build: impl FnOnce() -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    Element::new(Scoped {
+        content: scope.run(build),
+        scope,
     })
 }
 
@@ -455,16 +599,15 @@ pub fn dark_if<'a, Message: 'a>(
     on: bool,
     build: impl FnOnce() -> Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let content = if on { dark_view(build) } else { build() };
-    Element::new(AlwaysDark { content, on })
+    scoped(if on { Scope::Dark } else { Scope::AsAround }, build)
 }
 
-struct AlwaysDark<'a, Message> {
+struct Scoped<'a, Message> {
     content: Element<'a, Message>,
-    on: bool,
+    scope: Scope,
 }
 
-impl<Message> Widget<Message, Theme, iced::Renderer> for AlwaysDark<'_, Message> {
+impl<Message> Widget<Message, Theme, iced::Renderer> for Scoped<'_, Message> {
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
@@ -550,22 +693,11 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for AlwaysDark<'_, Message>
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if !self.on {
-            let content = self.content.as_widget();
-            return content.draw(
-                &tree.children[0],
-                renderer,
-                theme,
-                style,
-                layout,
-                cursor,
-                viewport,
-            );
-        }
-        let style = renderer::Style {
-            text_color: Color::WHITE,
-        };
-        dark_view(|| {
+        self.scope.run(|| {
+            let style = match self.scope {
+                Scope::AsAround => *style,
+                Scope::Dark | Scope::Page(_) => renderer::Style { text_color: text() },
+            };
             self.content.as_widget().draw(
                 &tree.children[0],
                 renderer,
@@ -609,6 +741,24 @@ mod tests {
         let mut all = ACCENTS.map(|(name, _)| name);
         all.sort_unstable();
         assert_eq!(named, all);
+    }
+
+    #[test]
+    fn a_covers_accent_is_strong_and_keeps_its_hue() {
+        let close = |rgb, want: [f32; 3]| {
+            let c = accent_tone(rgb);
+            let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+            assert!(
+                near(c.r, want[0]) && near(c.g, want[1]) && near(c.b, want[2]),
+                "{c:?}"
+            );
+        };
+        // A dark, dull red gets brighter and more saturated.
+        close([0.2, 0.15, 0.15], [0.6, 0.33, 0.33]);
+        // A strong orange stays; white and black become greys.
+        close([0.8, 0.4, 0.0], [0.8, 0.4, 0.0]);
+        close([1.0, 1.0, 1.0], [0.88, 0.88, 0.88]);
+        close([0.0, 0.0, 0.0], [0.6, 0.6, 0.6]);
     }
 
     #[test]

@@ -32,61 +32,51 @@ pub fn darkened(color: Rgb, max_luminance: f64) -> Rgb {
     [r * keep, g * keep, b * keep]
 }
 
-/// Swift `UIImage.extractDominantColors()`: the most vibrant colour and a
-/// second one far enough from it. `rgba` is the cover scaled to 8×8.
-pub fn extract_dominant_colors(rgba: &[u8]) -> [Rgb; 2] {
-    struct Pixel {
-        r: f64,
-        g: f64,
-        b: f64,
-    }
-    impl Pixel {
-        fn luminance(&self) -> f64 {
-            0.299 * self.r + 0.587 * self.g + 0.114 * self.b
-        }
-        fn saturation(&self) -> f64 {
-            let max = self.r.max(self.g).max(self.b);
-            let min = self.r.min(self.g).min(self.b);
-            if max == 0.0 { 0.0 } else { (max - min) / max }
-        }
-        fn vibrancy(&self) -> f64 {
-            self.saturation() * 0.8 + (1.0 - (self.luminance() - 0.5).abs()) * 0.2
-        }
-        fn rgb(&self) -> Rgb {
-            [self.r, self.g, self.b]
-        }
-    }
+/// How far from grey a colour is, 0 to 1.
+pub(crate) fn saturation(color: Rgb) -> f64 {
+    let max = color.into_iter().fold(0.0, f64::max);
+    let min = color.into_iter().fold(1.0, f64::min);
+    if max == 0.0 { 0.0 } else { (max - min) / max }
+}
 
-    let mut pixels: Vec<Pixel> = rgba
-        .as_chunks::<4>()
+/// Saturated colours near mid-grey brightness come first.
+pub(crate) fn vibrancy(color: Rgb) -> f64 {
+    let luminance = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
+    saturation(color) * 0.8 + (1.0 - (luminance - 0.5).abs()) * 0.2
+}
+
+/// `rgba`'s pixels, without the see-through ones: their colour is too dark.
+pub(crate) fn opaque_pixels(rgba: &[u8]) -> Vec<Rgb> {
+    rgba.as_chunks::<4>()
         .0
         .iter()
         .filter(|p| f64::from(p[3]) / 255.0 > 0.8)
-        .map(|p| Pixel {
-            r: f64::from(p[0]) / 255.0,
-            g: f64::from(p[1]) / 255.0,
-            b: f64::from(p[2]) / 255.0,
-        })
-        .collect();
-    if pixels.is_empty() {
-        return FALLBACK_COLORS;
-    }
-    // Stable sort, like Swift's `sorted`: ties keep their order.
-    pixels.sort_by(|a, b| b.vibrancy().total_cmp(&a.vibrancy()));
+        .map(|p| [p[0], p[1], p[2]].map(|part| f64::from(part) / 255.0))
+        .collect()
+}
 
-    let primary = &pixels[0];
+/// Swift `UIImage.extractDominantColors()`: the most vibrant colour and a
+/// second one far enough from it. `rgba` is the cover scaled to 8×8.
+pub fn extract_dominant_colors(rgba: &[u8]) -> [Rgb; 2] {
+    let mut pixels = opaque_pixels(rgba);
+    // Stable sort, like Swift's `sorted`: ties keep their order.
+    pixels.sort_by(|a, b| vibrancy(*b).total_cmp(&vibrancy(*a)));
+    let Some(&primary) = pixels.first() else {
+        return FALLBACK_COLORS;
+    };
+    let far = |p: &&Rgb| {
+        p.iter()
+            .zip(primary)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>()
+            > 0.4
+    };
     let secondary = pixels
         .iter()
-        .find(|p| (p.r - primary.r).abs() + (p.g - primary.g).abs() + (p.b - primary.b).abs() > 0.4)
-        .map(Pixel::rgb)
-        .unwrap_or_else(|| {
-            [
-                (primary.r - 0.2).max(0.0),
-                (primary.g - 0.2).max(0.0),
-                (primary.b - 0.2).max(0.0),
-            ]
-        });
-    [primary.rgb(), secondary]
+        .find(far)
+        .copied()
+        .unwrap_or_else(|| primary.map(|part| (part - 0.2).max(0.0)));
+    [primary, secondary]
 }
 
 /// Swift `UIImage.centerCroppedSquare()`: the largest centred square inside

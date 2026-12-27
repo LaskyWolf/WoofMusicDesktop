@@ -7,3 +7,4 @@ pub mod lyrics_service;
 pub mod lyrics_view;
 pub mod providers;
 pub mod romanizer;
+pub mod translator;

@@ -8,6 +8,9 @@ impl App {
         let settings = settings::State::new(&services);
         let stack = start_stack(&settings);
         let mut app = Self::fresh(&services, settings, stack);
+        if let Some(path) = BlockList::default_path() {
+            BlockList::set_shared(BlockList::load(&path));
+        }
         app.restore_queue();
         app.player.queue.is_repeat_on = app.defaults.repeat;
         app.open_dev_cards();
@@ -105,6 +108,9 @@ impl App {
             artwork: None,
             colors: now_playing::Colors::default(),
             wash: wash::Wash::default(),
+            song_fonts: Default::default(),
+            page_cover: Default::default(),
+            animated: Default::default(),
             platter: None,
             touch: crate::dock::Touch::REST,
             plays: PlaybackStateService::default(),

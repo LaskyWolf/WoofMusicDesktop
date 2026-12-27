@@ -853,7 +853,7 @@ impl canvas::Program<Message> for Unsnapped {
 
 /// The full-screen cover: it zooms from the player to the middle, with a soft
 /// shadow, and breathes there over the player's colours. A click anywhere,
-/// Escape or F11 sends it back.
+/// Escape, F or F11 sends it back.
 pub fn fullscreen_cover<'a>(
     cover: &FullCover,
     now: Instant,

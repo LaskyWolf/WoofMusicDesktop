@@ -19,11 +19,13 @@ use iced::widget::{
 use iced::{
     Alignment, Background, Border, Element, Event, Length, Padding, Point, Rectangle, Size, Vector,
 };
+use swiftytube::networking::inner_tube_client_uploads::MusicUploads;
 use trop::data::entities::playlist_entity::PlaylistEntity;
 use trop::detail::artist_kind_service;
 use trop::downloads::download_covers::LocalSong;
 use trop::home::personalization_service::{RadioOptions, RadioStyle};
 use trop::network::models::yt_item::{SongItem, YTArtist};
+use trop::player::block_list::BlockList;
 use trop::player::sleep_timer::{self, SleepTimer};
 
 use crate::glide::Glide;
@@ -51,8 +53,10 @@ pub struct Menu {
     pub opened_at: Point,
     /// The song's row, on a page where songs can be selected.
     pub row: Option<PageRow>,
-    /// The playlists picked since the menu opened.
-    pub added: HashSet<String>,
+    /// The playlists that have the song.
+    pub having: HashSet<String>,
+    /// Those the song is going into or out of.
+    pub changing: HashSet<String>,
     /// How far the panel has grown out of the click, and the submenu out of its row.
     pub grown: Glide,
     pub sub_grown: Glide,
@@ -74,7 +78,8 @@ impl Menu {
             page: Page::Actions,
             opened_at: at,
             row: None,
-            added: HashSet::new(),
+            having: HashSet::new(),
+            changing: HashSet::new(),
             grown: Self::growing(),
             sub_grown: Glide::at(1.0),
         }
@@ -116,12 +121,15 @@ pub enum Page {
     Sleep(String),
     /// Swift's More submenu: Start Radio, Pin, Share Lyrics Card.
     More,
+    /// The song's artists, to block or allow one.
+    Block,
     /// Swift's Remove from… submenu: the queue and the download.
     Remove,
     /// Swift's Go To submenu: Artist, Album, Similar Songs, Song Details.
     GoTo,
     /// Swift `RadioOptionsSheet`: the options Start Radio uses.
-    Radio(RadioOptions),
+    /// and whether Infinite Radio is on.
+    Radio(RadioOptions, bool),
     /// Swift `ArtistPickerSheet`: the song's artists, to open one.
     Artists,
     /// Swift `SongDetailsView`: `None` while the extras load.
@@ -130,6 +138,8 @@ pub enum Page {
     Together(crate::together::MenuPage),
     /// Remove Download asks before deleting the file.
     ConfirmRemove,
+    /// Delete Upload asks before deleting the account's file.
+    ConfirmUpload,
     /// And so does removing the song from the playlist on show.
     ConfirmUnlist,
 }
@@ -151,6 +161,8 @@ pub struct Context<'a> {
     pub sleep: &'a SleepTimer,
     /// The last countdown's length.
     pub sleep_minutes: u64,
+    /// A sleep session plays.
+    pub sleep_session: bool,
     /// The Listen Together room, and the name and server it uses.
     pub together: &'a crate::together::Room,
     pub prefs: &'a trop::settings::settings_store::SettingsStore,
@@ -180,6 +192,7 @@ pub enum Action {
     /// Tracks: 5...50 in steps of 5.
     RadioLimit(usize),
     RadioExplicit(bool),
+    RadioInfinite(bool),
     /// Starts the radio with the options on the page.
     RadioStart,
     GoTo(Route),
@@ -192,6 +205,8 @@ pub enum Action {
     Download,
     /// Deletes the saved file, after the confirmation page.
     RemoveDownload,
+    /// Deletes the account's own file, after the confirmation page.
+    DeleteUpload,
     /// Opens an artist; one without an id is looked up by name.
     OpenArtist(YTArtist),
     /// Loads the artists' kinds for the picker.
@@ -212,6 +227,11 @@ pub enum Action {
     Sleep(Option<u64>),
     SleepMinutes(String),
     SleepAtSongEnd,
+    /// Calm music for this many minutes, or the end of it.
+    SleepSession(Option<u64>),
+    /// Never plays the song by itself, or allows it again.
+    BlockSong(bool),
+    BlockArtist(YTArtist, bool),
 }
 
 /// Height of the Like, Add to Playlist and Share row, as the dock's tabs.
@@ -356,10 +376,11 @@ fn panel<'a>(
     let sections: Vec<Vec<Element<'a, Message>>> = match page {
         Page::Actions => actions(menu, context),
         Page::More => submenu(icons::MORE_CIRCLE, "More", more_items(menu, context)),
+        Page::Block => one(block_artist_items(&menu.song)),
         Page::Remove => submenu(icons::REMOVE, "Remove from…", remove_items(menu, context)),
         Page::GoTo => submenu(icons::GO_TO, "Go To", go_to_items(&menu.song)),
-        Page::Sleep(minutes) => one(sleep_items(context.sleep, minutes)),
-        Page::Radio(options) => one(radio_items(options)),
+        Page::Sleep(minutes) => one(sleep_items(context.sleep, context.sleep_session, minutes)),
+        Page::Radio(options, infinite) => one(radio_items(options, *infinite)),
         Page::Playlists(list) => one({
             let mut items = vec![item(icons::PLUS, "New Playlist…", Action::NewPlaylist)];
             match list {
@@ -369,7 +390,7 @@ fn panel<'a>(
                         context.covers,
                         playlist,
                         *count,
-                        menu.added.contains(&playlist.id),
+                        menu.having.contains(&playlist.id),
                     )
                 })),
             }
@@ -386,6 +407,12 @@ fn panel<'a>(
         Page::ConfirmRemove => one(vec![
             note("Remove this download?"),
             red_item(icons::DOWNLOAD, "Remove Download", Action::RemoveDownload),
+            item(icons::BACK, "Cancel", Action::Open(Page::Remove)),
+        ]),
+        Page::ConfirmUpload => one(vec![
+            note("Delete from YouTube Music?"),
+            note("This can't be undone."),
+            red_item(icons::REMOVE, "Delete Upload", Action::DeleteUpload),
             item(icons::BACK, "Cancel", Action::Open(Page::Remove)),
         ]),
         Page::ConfirmUnlist => one(vec![
@@ -684,7 +711,59 @@ fn more_items<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Element<'a, Message
     if menu.row.is_some() {
         items.push(item(icons::CHECK_CIRCLE, "Select", Action::Select));
     }
+    items.extend(block_items(&menu.song));
     items
+}
+
+/// Never Play This Song and Block Artist, or allowing them again.
+fn block_items<'a>(song: &SongItem) -> Vec<Element<'a, Message>> {
+    let is_blocked = BlockList::shared().has_song(&song.video_id);
+    let mut items = vec![if is_blocked {
+        item(
+            icons::CHECK_CIRCLE,
+            "Allow This Song",
+            Action::BlockSong(false),
+        )
+    } else {
+        item(
+            icons::BLOCK,
+            "Never Play This Song",
+            Action::BlockSong(true),
+        )
+    }];
+    match named_artists(song).as_slice() {
+        [] => {}
+        [artist] => items.push(block_artist_item(artist, None)),
+        _ => items.push(opens(
+            icons::BLOCK,
+            "Block Artist",
+            Page::Block,
+            theme::text(),
+        )),
+    }
+    items
+}
+
+/// Blocks the artist, or allows it. `name` stands for the usual label.
+fn block_artist_item<'a>(artist: &YTArtist, name: Option<&str>) -> Element<'a, Message> {
+    let is_blocked = BlockList::shared().blocks_artist(artist);
+    let (icon, label) = if is_blocked {
+        (icons::CHECK_CIRCLE, "Allow Artist")
+    } else {
+        (icons::BLOCK, "Block Artist")
+    };
+    let action = Action::BlockArtist(artist.clone(), !is_blocked);
+    item(icon, name.unwrap_or(label), action)
+}
+
+fn block_artist_items<'a>(song: &SongItem) -> Vec<Element<'a, Message>> {
+    (named_artists(song).into_iter())
+        .map(|artist| {
+            let is_blocked = BlockList::shared().blocks_artist(artist);
+            let verb = if is_blocked { "Allow" } else { "Block" };
+            block_artist_item(artist, Some(&format!("{verb} {}", artist.name)))
+        })
+        .collect()
 }
 
 /// Swift's Remove from…: the queue, when the menu came from it, and after
@@ -710,6 +789,13 @@ fn remove_items<'a>(menu: &Menu, context: &Context<'_>) -> Vec<Element<'a, Messa
             icons::DOWNLOAD,
             "from Downloads",
             Action::Open(Page::ConfirmRemove),
+        ));
+    }
+    if context.account && menu.song.music_video_type.as_deref() == Some(MusicUploads::VIDEO_TYPE) {
+        items.push(red_item(
+            icons::REMOVE,
+            "from YouTube Music",
+            Action::Open(Page::ConfirmUpload),
         ));
     }
     if context.playing {
@@ -985,15 +1071,16 @@ fn detail<'a>(label: &'a str, value: &str) -> Element<'a, Message> {
     .into()
 }
 
-/// A playlist to add the song to, or a tick once it's there.
+/// A playlist to add the song to. One that has it is grey with a tick, and
+/// takes it out.
 fn playlist_row<'a>(
     covers: &'a ui::Covers,
     playlist: &'a PlaylistEntity,
     count: i64,
-    is_added: bool,
+    has_song: bool,
 ) -> Element<'a, Message> {
     const COVER: f32 = 28.0;
-    let end: Element<'a, Message> = if is_added {
+    let end: Element<'a, Message> = if has_song {
         ui::icon(icons::CHECK, 18.0)
             .style(|_, _| svg::Style {
                 color: Some(theme::accent_text()),
@@ -1011,6 +1098,11 @@ fn playlist_row<'a>(
         text(ui::fit(&playlist.name, WIDTH - 124.0, 14.0))
             .size(14)
             .font(theme::weight(Weight::Semibold))
+            .color(if has_song {
+                theme::secondary()
+            } else {
+                theme::text()
+            })
             .wrapping(text::Wrapping::None)
             .width(Length::Fill),
         end,
@@ -1032,7 +1124,11 @@ fn playlist_row<'a>(
 
 /// Swift `SleepTimerSheet`: what's left, End of Song, the countdowns, any
 /// other length, and Off while one runs.
-fn sleep_items<'a>(timer: &SleepTimer, minutes: &'a str) -> Vec<Element<'a, Message>> {
+fn sleep_items<'a>(
+    timer: &SleepTimer,
+    in_session: bool,
+    minutes: &'a str,
+) -> Vec<Element<'a, Message>> {
     let now = Instant::now();
     let mut items = Vec::new();
     if let (Some(left), Some(clock)) = (timer.left(now), timer.clock(now)) {
@@ -1087,6 +1183,20 @@ fn sleep_items<'a>(timer: &SleepTimer, minutes: &'a str) -> Vec<Element<'a, Mess
             Action::Sleep(None),
         ));
     }
+    if in_session {
+        items.push(item(
+            icons::MOON_FILL,
+            "End Sleep Session",
+            Action::SleepSession(None),
+        ));
+    } else if let Some(minutes) = typed {
+        items.push(item(
+            icons::MOON,
+            "Sleep Session",
+            Action::SleepSession(Some(minutes)),
+        ));
+        items.push(note("Calm music, not in your history"));
+    }
     items
 }
 
@@ -1111,7 +1221,7 @@ fn new_playlist_items<'a>(name: &str) -> Vec<Element<'a, Message>> {
 pub const NEW_PLAYLIST_INPUT: &str = "menu-new-playlist";
 
 /// Swift `RadioOptionsSheet`: Style, Tracks and Include explicit, then Start.
-fn radio_items<'a>(options: &RadioOptions) -> Vec<Element<'a, Message>> {
+fn radio_items<'a>(options: &RadioOptions, infinite: bool) -> Vec<Element<'a, Message>> {
     let mut items: Vec<Element<'a, Message>> = RadioStyle::ALL
         .iter()
         .map(|&style| {
@@ -1170,6 +1280,12 @@ fn radio_items<'a>(options: &RadioOptions) -> Vec<Element<'a, Message>> {
         Action::RadioExplicit(!options.allow_explicit),
         options.allow_explicit,
     ));
+    items.push(checked(
+        "Infinite Radio",
+        Action::RadioInfinite(!infinite),
+        infinite,
+    ));
+    items.push(note("For every radio, when 5 are left"));
     items.push(item(icons::RADIO, "Start Radio", Action::RadioStart));
     items
 }
@@ -1246,6 +1362,7 @@ fn menu_row<'a>(
         .into()
 }
 
+/// One line: the menu counts a row's height for it, so a longer note is cut.
 pub(crate) fn note<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     container(text(label).size(14).color(theme::secondary()))
         .center_y(ITEM)
@@ -1441,6 +1558,8 @@ pub mod icons {
     /// `square.and.arrow.up`.
     pub const SHARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4M8 11H6v9h12v-9h-2"/></g></svg>"##;
     pub const INFO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.2"/></g></svg>"##;
+    /// `nosign`.
+    pub const BLOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M6.200 6.200l11.600 11.600"/></g></svg>"##;
     /// `chevron.right`: opens a submenu.
     pub const FORWARD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 5.5L16 12l-6.5 6.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
     /// `ellipsis.circle`.

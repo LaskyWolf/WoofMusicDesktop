@@ -20,6 +20,8 @@ pub enum PlaylistEditAction {
     AddPlaylist {
         playlist_id: String,
     },
+    /// Back to YouTube Music's own cover
+    RemoveCustomThumbnail,
 }
 
 impl PlaylistEditAction {
@@ -44,6 +46,13 @@ impl PlaylistEditAction {
             Self::AddPlaylist { playlist_id } => json!({
                 "action": "ACTION_ADD_PLAYLIST",
                 "addedFullListId": LibraryBrowseParser::normalize_playlist_id(playlist_id),
+            }),
+            Self::RemoveCustomThumbnail => json!({
+                "action": "ACTION_REMOVE_CUSTOM_THUMBNAIL",
+                "deletedCustomThumbnail": {
+                    "type": "PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL",
+                    "name": "studio_square_thumbnail"
+                },
             }),
         };
         match value {

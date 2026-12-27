@@ -5,11 +5,12 @@
 //! there is no transcode, no embedded cover and no AVFoundation check.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use futures_util::StreamExt;
 use swiftytube::networking::http_client::Session;
 use tokio::sync::Semaphore;
 
@@ -24,7 +25,11 @@ use crate::network::models::yt_item::SongItem;
 const MINIMUM_AUDIO_BYTES: u64 = 8_192;
 const MAX_CONCURRENT_DOWNLOADS: usize = 3;
 /// Bytes per request; YouTube serves pieces this size at full speed.
-const RANGE_CHUNK: u64 = 10 * 1024 * 1024;
+const PIECE: u64 = 1024 * 1024;
+/// Pieces of one song on their way at the same time.
+const AT_ONCE: usize = 3;
+const PIECE_ATTEMPTS: u64 = 3;
+const PIECE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Swift `DownloadState` without `notStarted` (no entry) and `completed`
 /// (the entry leaves; the song is in `tracks()`).
@@ -471,47 +476,73 @@ impl DownloadManager {
         Ok(())
     }
 
-    /// Saves `url` to `part` in `RANGE_CHUNK` pieces: YouTube slows a
-    /// request for the whole file down to playback speed.
+    /// Saves `url` to `part` in pieces of `PIECE` bytes, `AT_ONCE` at a time:
+    /// YouTube slows a long request down to playback speed, not a short one.
     async fn fetch(&self, url: &str, part: &Path, video_id: &str, token: u64) -> Result<(), Stop> {
         let mut file = std::fs::File::create(part)?;
         let mut written = 0_u64;
-        let mut total = None;
-        loop {
-            let mut response = self.request_range(url, written).await?;
-            // A server without ranges answers 200 with the whole file.
-            let ranged = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-            total = if ranged {
-                total.or_else(|| content_range_total(&response))
-            } else {
-                response.content_length()
-            };
-            let start = written;
-            while let Some(chunk) = response.chunk().await? {
-                written += self.write_chunk(&mut file, &chunk, video_id, token)?;
-                self.set_progress(video_id, token, progress(written, total));
-            }
-            if !ranged || written == start || total.is_none_or(|total| written >= total) {
-                break;
+        let mut first = self.request_range(url, 0, PIECE).send().await?;
+        first = first.error_for_status()?;
+        // A server without ranges answers 200 with the whole file.
+        let ranged = first.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let total = if ranged {
+            content_range_total(&first)
+        } else {
+            first.content_length()
+        };
+        while let Some(chunk) = first.chunk().await? {
+            written += self.write_chunk(&mut file, &chunk, video_id, token)?;
+            self.set_progress(video_id, token, progress(written, total));
+        }
+        if let Some(total) = total.filter(|total| ranged && *total > PIECE) {
+            // The rest starts at `PIECE`: a short first piece would leave a gap.
+            check_piece(written, PIECE)?;
+            let starts = (PIECE..total).step_by(PIECE as usize);
+            let mut pieces = futures_util::stream::iter(starts)
+                .map(|start| self.piece(url, start, (start + PIECE).min(total)))
+                .buffer_unordered(AT_ONCE);
+            while let Some(piece) = pieces.next().await {
+                let (start, bytes) = piece?;
+                file.seek(SeekFrom::Start(start))?;
+                written += self.write_chunk(&mut file, &bytes, video_id, token)?;
+                self.set_progress(video_id, token, progress(written, Some(total)));
             }
         }
         file.flush()?;
         check_complete(video_id, written, total)
     }
 
-    /// Asks for the `RANGE_CHUNK` bytes of `url` from `written` on.
-    async fn request_range(&self, url: &str, written: u64) -> Result<reqwest::Response, Stop> {
-        Ok(self
-            .http
+    /// The bytes of `url` from `start` up to `end`, asked for up to three times.
+    async fn piece(&self, url: &str, start: u64, end: u64) -> Result<(u64, Vec<u8>), Stop> {
+        let mut attempt = 1;
+        loop {
+            match self.try_piece(url, start, end).await {
+                Ok(bytes) => return Ok((start, bytes)),
+                Err(stop) if attempt == PIECE_ATTEMPTS => return Err(stop),
+                Err(_) => tokio::time::sleep(Duration::from_secs(attempt)).await,
+            }
+            attempt += 1;
+        }
+    }
+
+    async fn try_piece(&self, url: &str, start: u64, end: u64) -> Result<Vec<u8>, Stop> {
+        let request = self.request_range(url, start, end).timeout(PIECE_TIMEOUT);
+        let response = request.send().await?.error_for_status()?;
+        // 200 would be the whole file, not this piece.
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            check_piece(0, end - start)?;
+        }
+        let bytes = response.bytes().await?;
+        check_piece(bytes.len() as u64, end - start)?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Asks for the bytes of `url` from `start` up to `end`.
+    fn request_range(&self, url: &str, start: u64, end: u64) -> reqwest::RequestBuilder {
+        self.http
             .get(url)
             .header(reqwest::header::USER_AGENT, "Mozilla/5.0")
-            .header(
-                reqwest::header::RANGE,
-                format!("bytes={written}-{}", written + RANGE_CHUNK - 1),
-            )
-            .send()
-            .await?
-            .error_for_status()?)
+            .header(reqwest::header::RANGE, format!("bytes={start}-{}", end - 1))
     }
 
     /// Writes `chunk` unless the run was cancelled; returns its length.
@@ -726,6 +757,16 @@ impl DownloadManager {
 
 /// The full size in a `Content-Range: bytes 0-99/1234` header.
 /// A dropped connection can end the body early without an error.
+fn check_piece(got: u64, expected: u64) -> Result<(), Stop> {
+    if got == expected {
+        return Ok(());
+    }
+    log::warn!("A download piece has {got} of {expected} bytes");
+    Err(Stop::Failed(
+        "The download stopped early. Try again.".to_owned(),
+    ))
+}
+
 fn check_complete(video_id: &str, written: u64, total: Option<u64>) -> Result<(), Stop> {
     if total.is_some_and(|total| total != written) || written < MINIMUM_AUDIO_BYTES {
         log::error!("Download of {video_id} cut short: {written} of {total:?} bytes");

@@ -56,6 +56,8 @@ pub(super) struct Shared {
     gapless: bool,
     /// The speed songs load at (Swift `PlaybackSpeed.rate`).
     speed: f64,
+    /// The pitch factor songs load at.
+    pitch: f64,
     /// While true, the outgoing song's end finishes the crossfade instead of
     /// stopping playback.
     pub(super) is_crossfading: bool,
@@ -171,6 +173,7 @@ impl PlayerController {
             persistent_play_pause: false,
             gapless: true,
             speed: 1.0,
+            pitch: 1.0,
             is_crossfading: false,
             mix_promoted: false,
             events: DeckEvents::default(),
@@ -256,6 +259,8 @@ impl PlayerController {
         let volume = if fades { 0.0 } else { 100.0 * self.volume() };
         mpv.set_property("volume", volume)?;
         mpv.set_property("speed", self.speed())?;
+        // An older libmpv has no `pitch`.
+        let _ = mpv.set_property("pitch", lock(&self.shared).pitch);
         mpv.set_property("start", start.map_or("none".to_string(), fmt))?;
         self.apply_filters(&deck, None, None, loudness);
         if let Err(error) = mpv.command("loadfile", &[url, "replace"]) {
@@ -455,9 +460,26 @@ impl PlayerController {
         let _ = self.active_deck().set("speed", &fmt(rate));
     }
 
-    /// The speed the next song loads at. The playing one keeps its own.
-    pub fn set_next_speed(&self, rate: f64) {
-        lock(&self.shared).speed = rate;
+    /// The speed the next song loads at, at its own pitch. The playing one
+    /// keeps its own.
+    pub fn set_next_speed(&self, rate: f64, pitch: f64) {
+        let mut shared = lock(&self.shared);
+        (shared.speed, shared.pitch) = (rate, pitch);
+    }
+
+    /// The pitch of the playing song, as a factor. The app ends a running
+    /// mix first.
+    pub fn set_pitch(&self, factor: f64) {
+        lock(&self.shared).pitch = factor;
+        let _ = self.active_deck().set("pitch", &fmt(factor));
+    }
+
+    /// Whether this libmpv can change the pitch; versions before 0.40 can't.
+    pub fn has_pitch(&self) -> bool {
+        self.active_deck()
+            .handle
+            .get_property::<f64>("pitch")
+            .is_ok()
     }
 
     /// Turns the equalizer on with `gains`, or off with `None`. The playing
@@ -856,6 +878,7 @@ mod tests {
             persistent_play_pause: false,
             gapless: true,
             speed: 1.0,
+            pitch: 1.0,
             is_crossfading,
             mix_promoted,
             events: DeckEvents::default(),

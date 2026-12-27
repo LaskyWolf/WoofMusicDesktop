@@ -274,6 +274,13 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Stop<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        // iced's sliders take the arrows from under the pointer.
+        if matches!(self.kind, Kind::Slide(_))
+            && !CLICKING.get()
+            && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+        {
+            return;
+        }
         let state = tree.state.downcast_mut::<State>();
         if state.focused
             && !CLICKING.get()
@@ -669,11 +676,21 @@ fn across(a: Rectangle, b: Rectangle, vertical: bool) -> f32 {
     (b.0 - a.1).max(a.0 - b.1).max(0.0)
 }
 
-/// The window. While `moves`, Tab and the arrows move the focus, unless
-/// something took them; Enter clicks what has it, and the Menu key or
-/// Shift+F10 right-clicks it.
+/// Which keys move the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keys {
+    Off,
+    /// Tab; the arrows only change a slider or a menu that has it.
+    Tab,
+    /// Tab and the arrows.
+    All,
+}
+
+/// The window. `moves` says which keys move the focus, unless something took
+/// them; Enter clicks what has it, and the Menu key or Shift+F10
+/// right-clicks it.
 pub fn root<'a, Message: 'a>(
-    moves: bool,
+    moves: Keys,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     Element::new(Root {
@@ -683,7 +700,7 @@ pub fn root<'a, Message: 'a>(
 }
 
 struct Root<'a, Message> {
-    moves: bool,
+    moves: Keys,
     content: Element<'a, Message>,
 }
 
@@ -839,7 +856,23 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Root<'_, Message> {
             shell,
             viewport,
         );
-        let Some(press) = press_of(event).filter(|_| self.moves && !shell.is_event_captured())
+        // A click a layer took never reaches a text field under it, which
+        // would go on taking the keys.
+        if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)))
+            && let Some(at) = cursor.position()
+            && (self.read(tree, layout, renderer).iter())
+                .any(|place| place.focused && !place.rect.contains(at))
+        {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut iced::advanced::widget::operation::focusable::unfocus::<()>(),
+            );
+            shell.request_redraw();
+        }
+        let Some(press) =
+            press_of(event).filter(|_| self.moves != Keys::Off && !shell.is_event_captured())
         else {
             return;
         };
@@ -869,6 +902,11 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Root<'_, Message> {
                     }),
                     modifiers(keyboard::Modifiers::empty()),
                 ]
+            }
+            (Press::Go(way), _)
+                if self.moves == Keys::Tab && !matches!(way, Way::Next | Way::Back) =>
+            {
+                return;
             }
             (Press::Go(way), _) => {
                 let reached: Vec<bool> = places.iter().map(reaches).collect();
@@ -1075,12 +1113,20 @@ mod tests {
 
     /// `keys` pressed one after the other on `content`, and what it sent.
     fn typed<'a>(content: impl Into<Element<'a, Sent>>, keys: &[(Named, bool)]) -> Vec<Sent> {
+        typed_with(Keys::All, content, keys)
+    }
+
+    fn typed_with<'a>(
+        moves: Keys,
+        content: impl Into<Element<'a, Sent>>,
+        keys: &[(Named, bool)],
+    ) -> Vec<Sent> {
         // SAFETY: tests set it alike; only the test renderer reads it.
         unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
         let mut ui = Simulator::with_size(
             iced::Settings::default(),
             Size::new(300.0, 300.0),
-            root(true, content),
+            root(moves, content),
         );
         for (key, shift) in keys {
             let modifiers = if *shift {
@@ -1171,6 +1217,52 @@ mod tests {
         assert_eq!(typed(switch, &[TAB, ENTER]), [Sent::Toggled(true)]);
         let menu = iced::widget::mouse_area(named("a")).on_right_press(Sent::Menu);
         assert_eq!(typed(menu, &[TAB, (Named::F10, true)]), [Sent::Menu]);
+    }
+
+    #[test]
+    fn in_the_player_only_tab_moves_the_focus() {
+        let page = || {
+            let bar = slider(0..=10, 5, Sent::Slid);
+            column![named("a"), named("b"), slides(1, None, bar)]
+        };
+        let typed = |keys: &[(Named, bool)]| typed_with(Keys::Tab, page(), keys);
+        assert_eq!(typed(&[TAB, DOWN, ENTER]), [Sent::Pressed("a")]);
+        assert_eq!(typed(&[TAB, TAB, ENTER]), [Sent::Pressed("b")]);
+        assert_eq!(typed(&[TAB, TAB, TAB, RIGHT]), [Sent::Slid(6)]);
+    }
+
+    /// Space after a click pauses: a field under what was clicked lets go.
+    #[test]
+    fn a_click_on_a_layer_takes_the_focus_from_a_field_under_it() {
+        let taken = |over: Point| {
+            // SAFETY: tests set it alike; only the test renderer reads it.
+            unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
+            let field = iced::widget::text_input("", "").on_input(|_| Sent::Menu);
+            let page = stack![
+                container(field.width(100)).height(Length::Fill),
+                container(named("over")).padding(Padding::ZERO.top(200)),
+            ];
+            let mut ui = Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(300.0, 300.0),
+                root(Keys::All, page),
+            );
+            let click = |ui: &mut Simulator<'_, Sent>, at| {
+                ui.point_at(at);
+                ui.simulate(iced_test::simulator::click());
+            };
+            click(&mut ui, Point::new(20.0, 10.0));
+            click(&mut ui, over);
+            ui.typewrite("x");
+            let sent: Vec<Sent> = ui.into_messages().collect();
+            (
+                sent.contains(&Sent::Menu),
+                sent.contains(&Sent::Pressed("over")),
+            )
+        };
+        // Whether the field took the key, and whether the button was clicked.
+        assert_eq!(taken(Point::new(30.0, 10.0)), (true, false));
+        assert_eq!(taken(Point::new(20.0, 210.0)), (false, true));
     }
 
     #[test]

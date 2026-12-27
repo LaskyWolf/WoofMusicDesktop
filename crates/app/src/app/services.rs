@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::SystemTime;
 
 use iced::widget::image;
@@ -17,33 +18,41 @@ use swiftytube::networking::artwork_urls::ArtworkURLs;
 use swiftytube::networking::http_client::Session;
 use swiftytube::networking::inner_tube_client::InnerTubeClient;
 use swiftytube::networking::inner_tube_error::InnerTubeError;
+use swiftytube::streaming::client_fallback_chain::ClientFallbackChain;
 use swiftytube::streaming::client_health::UnplayableKind;
 use swiftytube::streaming::stream_cache::StreamCache;
 use swiftytube::streaming::stream_error::StreamError;
 use swiftytube::streaming::stream_fallback::{StreamFallback, StreamResolveRequest};
 use swiftytube::streaming::stream_resolver::{StreamResolveOptions, StreamResolveProviders};
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
+use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
+use trop::covers::animated_cover_match::{AnimatedCoverQuery, AnimatedCoverShape};
+use trop::covers::animated_covers::AnimatedCovers;
 use trop::data::database_service::{DatabaseService, LibrarySongSort, TopPeriod};
 use trop::data::entities::format_entity::FormatEntity;
 use trop::data::entities::playlist_entity::PlaylistEntity;
+use trop::data::entities::song_entity::SongEntity;
 use trop::detail::album_detail_parser::AlbumDetailParser;
 use trop::detail::artist_detail_parser::ArtistDetailParser;
 use trop::detail::playlist_detail_parser::PlaylistDetailParser;
 use trop::detail::podcast_detail_parser::PodcastDetailParser;
 use trop::detail::saved_playlist;
 use trop::explore::explore_view_model::{ExploreViewModel, NewReleases};
+use trop::explore::for_you::ForYou;
 use trop::home::home_view_model::{HomeViewModel, SavedHome};
 use trop::integrations::sponsor_block::sponsor_block::{self, Segment};
 use trop::network::models::home_page::{ExploreSection, HomePageChip, HomeSection};
 use trop::network::models::yt_item::{
     AlbumItem, ArtistItem, PlaylistItem, PodcastItem, SongItem, YTItem,
 };
+use trop::player::block_list::BlockList;
 use trop::player::lyrics::lyrics_manager::{LyricSearchResult, LyricsManager};
 use trop::player::lyrics::lyrics_service::{LyricLine, LyricsService, LyricsSong};
 use trop::player::lyrics::lyrics_view::{self, InstrumentalGap};
 use trop::player::lyrics::providers::lyrics_provider::LyricsQuery;
 use trop::player::lyrics::romanizer::lyrics_romanizer::LyricsRomanizer;
+use trop::player::lyrics::translator::{self, Outcome};
 use trop::player::music_videos::VIDEO_FILTER;
 use trop::player::now_playing::Queue;
 use trop::player::playback_state_service::{PlayRecord, save};
@@ -56,6 +65,8 @@ use trop::search::search_view_model;
 use trop::comments::comments_service::CommentsService;
 use trop::data::cover_cache::CoverCache;
 use trop::detail::artist_kind_service;
+use trop::detail::page_fonts;
+use trop::detail::title_font::PageFacts;
 use trop::downloads::download_covers::LocalSong;
 use trop::downloads::download_manager::{DownloadManager, Resolved};
 use trop::downloads::downloaded_collections::{DownloadedCollections, SavedPlaylist};
@@ -63,13 +74,16 @@ pub(crate) use trop::home::personalization_service::song_item;
 use trop::home::personalization_service::{self, RadioOptions};
 use trop::library::playlist_song_edits::PlaylistSongEdits;
 use trop::library::sync_bridge::SyncBridge;
+use trop::library::upload_library::{Sent, UploadLibrary};
 use trop::network::connectivity::Connectivity;
 use trop::settings::settings_store::{LibrarySort, SettingsStore};
 use trop::utilities::ui_image_color_extraction::{self as colors, Rgb};
 
+use crate::account::tv;
 use crate::crate_dig::Record;
 use crate::wash::Picture;
-use crate::{Detail, Route, ui};
+use crate::{Detail, PlaylistChoices, Route, ui};
+use trop::detail::page_look::CoverTones;
 use trop::integrations::odesli::odesli::Odesli;
 use trop::utilities::music_link::{self, MusicLink};
 
@@ -87,6 +101,10 @@ pub enum LinkTarget {
     Route(Route),
     /// A radio that starts on the linked song.
     Play(Arc<Vec<SongItem>>, usize),
+    /// An album or playlist, from its first song.
+    PlayAll(Arc<Vec<SongItem>>),
+    /// Nothing to play has this name: Search shows what there is.
+    Search(String),
 }
 
 /// What the Song Details page adds to the song row.
@@ -110,6 +128,7 @@ pub struct Services {
     providers: StreamResolveProviders,
     http: reqwest::Client,
     covers: CoverCache,
+    animated_covers: AnimatedCovers,
     /// A song's YouTube comments.
     pub comments: Arc<CommentsService>,
     /// The app's copy, for the requests that read a setting.
@@ -117,6 +136,8 @@ pub struct Services {
     song_order: std::sync::RwLock<SongOrder>,
     /// Home's pages and sections; one load, chip or next page at a time.
     home: tokio::sync::Mutex<HomeViewModel>,
+    /// The account's own files on YouTube Music.
+    pub uploads: UploadLibrary,
     /// Counts the Home loads started; an answer from an older one is stale.
     home_loads: std::sync::atomic::AtomicU64,
     /// When a report found the session signed out and renewed it.
@@ -184,6 +205,7 @@ impl Services {
             Some(path) => DatabaseService::open(&path),
             None => DatabaseService::open_in_memory(),
         });
+        std::thread::spawn(|| tv::Store::shared().load());
         let last_sync = IncrementalSyncService::default_defaults_path()
             .unwrap_or_else(|| std::env::temp_dir().join("woofmusic-sync.json"));
         let downloads_dir = DownloadManager::default_dir()
@@ -192,20 +214,31 @@ impl Services {
             downloads: DownloadManager::new(db.clone(), downloads_dir),
             sync: SyncBridge::new(client.clone(), db.clone(), last_sync),
             lyrics: Arc::new(LyricsService::new(
-                LyricsManager::new(Session::shared()),
+                LyricsManager::new(client.clone(), Session::shared()),
                 LyricsService::default_defaults_path()
                     .unwrap_or_else(|| std::env::temp_dir().join("woofmusic-lyrics.json")),
             )),
             comments: Arc::new(CommentsService::new(client.clone())),
             home: home_model(&client),
+            uploads: UploadLibrary::new(client.clone(), db.clone()),
             home_loads: Default::default(),
             renewed: Default::default(),
             client,
             player,
             db,
-            providers: StreamResolveProviders::live(),
+            providers: StreamResolveProviders {
+                tv_access_token: Some(Arc::new(|| Box::pin(tv::Store::shared().access_token()))),
+                ..StreamResolveProviders::live()
+            },
             http: Session::client(),
             covers: CoverCache(dirs::cache_dir().map(|dir| dir.join("WoofMusic").join("Covers"))),
+            animated_covers: AnimatedCovers::new(
+                dirs::cache_dir()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("WoofMusic")
+                    .join("AnimatedCovers"),
+                Session::client(),
+            ),
             settings: Default::default(),
             song_order: Default::default(),
         })
@@ -271,6 +304,27 @@ impl Services {
         .ok_or_else(|| "Romanizing the lyrics failed".to_owned())
     }
 
+    /// The lines in the language `to`, translated on this computer.
+    pub async fn translate(
+        self: Arc<Self>,
+        lyrics: Arc<Lyrics>,
+        to: &'static str,
+    ) -> Result<Outcome, String> {
+        let lines: Vec<String> = lyrics.lines.iter().map(|it| it.text.clone()).collect();
+        blocking(move || translator::translate(&lines, to))
+            .await
+            .unwrap_or_else(|| Err("The translator stopped.".to_owned()))
+    }
+
+    /// Counts the bytes it gets in `done`.
+    pub async fn download_languages(
+        self: Arc<Self>,
+        route: translator::Route,
+        done: Arc<AtomicU64>,
+    ) -> Result<(), String> {
+        translator::download(&self.http, route, &done).await
+    }
+
     /// Asks the providers again, replacing an edited or picked copy.
     pub async fn refetch_lyrics(self: Arc<Self>, song: SongItem) {
         self.lyrics.refetch(&lyrics_song(&song)).await;
@@ -294,6 +348,7 @@ impl Services {
         duration: f64,
     ) -> Vec<LyricSearchResult> {
         let query = LyricsQuery {
+            video_id: None,
             title,
             artist,
             album: None,
@@ -349,6 +404,11 @@ impl Services {
         home.load_local_sections(&self.db, QUICK_PICKS_COUNT);
         home.show_saved_home();
         HomeFeed::of(&home)
+    }
+
+    /// The page as it is, filtered again.
+    pub async fn home_again(self: Arc<Self>) -> HomeFeed {
+        HomeFeed::of(&*self.home.lock().await)
     }
 
     /// YouTube's first page, and more pages until Quick Picks shows up.
@@ -454,6 +514,9 @@ impl Services {
     /// A picture from the web, or saved from it. A song from the user's files
     /// has none there.
     async fn picture(&self, url: String, px: i64) -> Option<Vec<u8>> {
+        if url == LIKED_COVER {
+            return Some(include_bytes!("../../assets/liked-cover.png").to_vec());
+        }
         if LocalSong::is_local(&url) {
             return None;
         }
@@ -484,6 +547,7 @@ impl Services {
         let country = self.settings().content_country;
         let mut explore = ExploreViewModel::new(self.client.clone(), &country);
         explore.load().await.map_err(|error| error.to_string())?;
+        ForYou::lead(&mut explore.sections);
         Ok((explore.sections, explore.new_releases))
     }
 
@@ -525,6 +589,35 @@ impl Services {
             log::warn!("The video search failed: {error}");
             Vec::new()
         })
+    }
+
+    /// Songs for a sleep session, shuffled: one of YouTube Music's first
+    /// sleep playlists, a different one most nights.
+    pub async fn sleep_songs(self: Arc<Self>) -> Result<Vec<SongItem>, String> {
+        // The search filter for YouTube Music's own playlists.
+        const FEATURED: &str = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D";
+        let sections = self.web_search("sleep", Some(FEATURED)).await?;
+        let mut ids: Vec<&str> = (sections.iter().flat_map(|section| &section.items))
+            .filter_map(|item| match item {
+                YTItem::Playlist(playlist) => Some(playlist.id.as_str()),
+                _ => None,
+            })
+            .take(8)
+            .collect();
+        fastrand::shuffle(&mut ids);
+        for id in ids.into_iter().take(3) {
+            let service = PlaylistDetailService::new(&self.client);
+            let Ok(info) = PlaylistDetailParser::load(&service, id).await else {
+                continue;
+            };
+            let mut songs = info.songs;
+            songs.retain(|song| song.is_available() && !BlockList::shared().blocks(song));
+            if !songs.is_empty() {
+                fastrand::shuffle(&mut songs);
+                return Ok(songs);
+            }
+        }
+        Err("no playlist with songs".to_owned())
     }
 
     /// YouTube Music's completions for `query` in the content country.
@@ -571,6 +664,14 @@ impl Services {
                 .await
                 .map(Detail::podcast)
                 .map_err(|error| error.to_string()),
+            Route::Mood(mood) if ForYou::is(&mood) => {
+                let sections = ForYou::sections(client, self.db.clone()).await;
+                if sections.is_empty() {
+                    Err("Songs show up here once you play or like some.".to_owned())
+                } else {
+                    Ok(Detail::Mood(sections))
+                }
+            }
             Route::Mood(mood) => {
                 let sections = ExploreViewModel::load_mood_detail(client, &mood).await;
                 if sections.is_empty() {
@@ -580,6 +681,27 @@ impl Services {
                 }
             }
             Route::LikedSongs | Route::TopSongs => self.load_library_songs(route).await,
+            Route::Uploads => {
+                let mut problem = None;
+                if self.client.can_manage_uploads() && !Connectivity::is_offline() {
+                    problem = self.uploads.refresh().await.err();
+                }
+                let sort = self.song_order().sort;
+                let songs = blocking(move || self.db.fetch_uploaded_songs(sort))
+                    .await
+                    .ok_or("The library could not be read.")?
+                    .map_err(|error| error.to_string())?;
+                match problem {
+                    Some(problem) if songs.is_empty() => Err(problem),
+                    problem => {
+                        if let Some(problem) = problem {
+                            log::warn!("Loading the uploads failed: {problem}");
+                        }
+                        let songs = songs.iter().map(song_item).collect();
+                        Ok(Detail::Songs(Arc::new(songs)))
+                    }
+                }
+            }
             Route::Similar(id) => {
                 let options = RadioOptions::default();
                 let (songs, _) = personalization_service::fetch_radio(client, &id, options).await?;
@@ -674,6 +796,24 @@ impl Services {
         })
         .await
         .flatten()
+    }
+
+    /// A page's big cover, whole: `artwork` crops the black of a dark one. Its
+    /// pixels, as `bleed` needs.
+    pub async fn page_artwork(self: Arc<Self>, url: String) -> Option<image::Handle> {
+        const PX: i64 = 1000;
+        let cover = self.cover(url, PX).await?;
+        blocking(move || pixels(cover)).await.flatten()
+    }
+
+    /// The video of an album's official animated cover, if it has one.
+    pub async fn animated_cover(
+        self: Arc<Self>,
+        query: AnimatedCoverQuery,
+        shape: AnimatedCoverShape,
+    ) -> Option<std::path::PathBuf> {
+        let (country, _) = self.settings().locale();
+        self.animated_covers.video(&query, shape, &country).await
     }
 
     /// Swift `LibraryView.loadContent`: what the library tab shows, from the database.
@@ -1027,7 +1167,10 @@ impl Services {
             audio_quality: self.settings().audio_quality,
             ..StreamResolveOptions::default()
         };
-        let request = StreamResolveRequest::playback(&video_id, options);
+        let mut request = StreamResolveRequest::playback(&video_id, options);
+        if self.clone().is_upload(&video_id).await {
+            request.chain = ClientFallbackChain::uploads();
+        }
         StreamFallback::resolve_first_valid(
             &request,
             &self.client,
@@ -1039,13 +1182,38 @@ impl Services {
         .map_err(play_error)
     }
 
+    /// Only the account that uploaded a file can play it, through the web client.
+    async fn is_upload(self: Arc<Self>, video_id: &str) -> bool {
+        let id = video_id.to_owned();
+        blocking(move || self.db.fetch_one::<SongEntity>(id))
+            .await
+            .and_then(Result::ok)
+            .flatten()
+            .is_some_and(|song| song.is_uploaded)
+    }
+
+    pub async fn upload(self: Arc<Self>, files: Vec<std::path::PathBuf>) -> Sent {
+        self.uploads.upload(files).await
+    }
+
+    pub async fn uploads_listed(self: Arc<Self>, sent: Sent) {
+        self.uploads.wait_until_listed(&sent).await;
+    }
+
+    pub async fn delete_upload(self: Arc<Self>, video_id: String) -> Result<(), String> {
+        self.uploads.delete(&video_id).await
+    }
+
     /// Saves `song` for offline play: `Ok(true)` once saved, `Ok(false)` if cancelled.
     pub async fn download(self: Arc<Self>, song: SongItem) -> Result<bool, String> {
         let options = StreamResolveOptions {
             download_quality: self.settings().download_quality,
             ..StreamResolveOptions::default()
         };
-        let request = StreamResolveRequest::download(&song.video_id, options);
+        let mut request = StreamResolveRequest::download(&song.video_id, options);
+        if self.clone().is_upload(&song.video_id).await {
+            request.chain = ClientFallbackChain::uploads();
+        }
         let resolve = async {
             StreamFallback::resolve_first_valid(
                 &request,
@@ -1159,6 +1327,11 @@ impl Services {
         artist_kind_service::kind(&self.http, &name).await
     }
 
+    /// Saves the font picked for a title and looks up its artists' genres.
+    pub async fn settle_title_font(self: Arc<Self>, facts: PageFacts) {
+        page_fonts::settle(&self.http, facts).await;
+    }
+
     /// A podcast page was read: remembers its episodes and, with Auto-Download
     /// New Episodes on, returns the newest ten never seen before.
     pub async fn new_episodes(
@@ -1257,6 +1430,25 @@ impl Services {
         }
     }
 
+    /// What a `woofmusic://play` link opens: the album or playlist `text`
+    /// names, or Search, which also says what went wrong and can try again.
+    pub async fn play_named(self: Arc<Self>, text: String) -> LinkTarget {
+        let sections = self.web_search(&text, None).await.unwrap_or_default();
+        let route = match search_view_model::named_collection(&sections, &text) {
+            Some(YTItem::Album(album)) => Route::Album(album.browse_id.clone()),
+            Some(YTItem::Playlist(playlist)) => Route::Playlist(playlist.id.clone()),
+            _ => return LinkTarget::Search(text),
+        };
+        match self.load_detail(route).await {
+            Ok(Detail::Album { songs, .. } | Detail::Playlist { songs, .. })
+                if songs.iter().any(SongItem::is_available) =>
+            {
+                LinkTarget::PlayAll(songs)
+            }
+            _ => LinkTarget::Search(text),
+        }
+    }
+
     /// Swift `MusicLinkOpener.playShazam`: the first song result with the
     /// Shazam page's title, else the first song.
     async fn shazam_song(self: Arc<Self>, url: &str) -> Result<String, String> {
@@ -1327,19 +1519,59 @@ impl Services {
         .unwrap_or_default()
     }
 
-    pub async fn add_to_playlist(
+    /// The playlists the songs can join, and those that have them already.
+    pub async fn playlist_choices(self: Arc<Self>, songs: Vec<String>) -> PlaylistChoices {
+        let playlists = self.clone().playlists().await;
+        blocking(move || {
+            let store = &self.sync.store;
+            let having = store.playlists_containing(&songs).unwrap_or_default();
+            let unknown = (playlists.iter().map(|(playlist, _)| playlist))
+                .filter(|playlist| playlist.browse_id.is_some())
+                .map(|playlist| playlist.id.clone())
+                .filter(|id| {
+                    let saved = store.liked_playlist_song_ids_ordered(id);
+                    saved.is_ok_and(|songs| songs.is_empty())
+                })
+                .collect();
+            PlaylistChoices {
+                playlists,
+                having,
+                unknown,
+            }
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Whether the song is in a playlist on YouTube Music.
+    pub async fn is_in_playlist(self: Arc<Self>, playlist_id: String, video_id: String) -> bool {
+        let rows = PlaylistSongEdits::online_row_ids(&self.sync, &playlist_id).await;
+        rows.is_ok_and(|rows| rows.contains_key(&video_id))
+    }
+
+    /// Adds the songs to a playlist, or takes them out.
+    pub async fn change_playlist(
         self: Arc<Self>,
         playlist_id: String,
-        video_id: String,
+        songs: Vec<String>,
+        adds: bool,
     ) -> Result<(), String> {
-        if LocalSong::is_local(&video_id) {
-            return Err(LocalSong::NOT_ON_YOUTUBE.to_owned());
-        }
-        self.sync
-            .mutations
-            .add_to_playlist(&playlist_id, &video_id, None)
-            .await
-            .map_err(|error| error.to_string())
+        let result = if adds {
+            {
+                let on_top = self.settings().add_songs_to_top;
+                PlaylistSongEdits::add_all(&self.sync, &songs, &playlist_id, on_top).await
+            }
+        } else {
+            let mut result = Ok(());
+            for song in &songs {
+                result = PlaylistSongEdits::remove_song(&self.sync, song, &playlist_id).await;
+                if result.is_err() {
+                    break;
+                }
+            }
+            result
+        };
+        result.map_err(|error| error.to_string())
     }
 
     /// Swift `AddSongToPlaylistSheet.createAndAdd`. Once the playlist is made,
@@ -1359,12 +1591,8 @@ impl Services {
             .create_playlist(&title, None)
             .await
             .map_err(|error| error.to_string())?;
-        for song in songs {
-            if let Err(error) = self.clone().add_to_playlist(id.clone(), song).await {
-                return Ok((id, Err(error)));
-            }
-        }
-        Ok((id, Ok(())))
+        let added = self.change_playlist(id.clone(), songs, true).await;
+        Ok((id, added))
     }
 
     /// What plays offline; `None` when it can't be read.
@@ -1612,6 +1840,19 @@ fn lyrics_song(song: &SongItem) -> LyricsSong {
     }
 }
 
+/// The address of the app's own cover of Liked Songs, a heart sticker on pink.
+pub const LIKED_COVER: &str = "woofmusic:liked-cover";
+
+/// A picture decoded, all of it.
+fn pixels(cover: image::Handle) -> Option<image::Handle> {
+    let image::Handle::Bytes(_, bytes) = &cover else {
+        return Some(cover);
+    };
+    let picture = ::image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = picture.dimensions();
+    Some(image::Handle::from_rgba(width, height, picture.into_raw()))
+}
+
 /// The middle of a picture, without its black bars.
 fn square(bytes: &[u8]) -> Option<::image::RgbaImage> {
     let picture = ::image::load_from_memory(bytes).ok()?.into_rgba8();
@@ -1622,8 +1863,12 @@ fn square(bytes: &[u8]) -> Option<::image::RgbaImage> {
 
 /// Primary and secondary colours of a cover.
 fn colors_of(cover: &::image::RgbaImage) -> [Rgb; 2] {
-    let tiny = ::image::imageops::resize(cover, 8, 8, ::image::imageops::FilterType::Triangle);
-    colors::extract_dominant_colors(&tiny)
+    colors::extract_dominant_colors(&tiny(cover))
+}
+
+/// `cover` scaled down to its few colours.
+fn tiny(cover: &::image::RgbaImage) -> ::image::RgbaImage {
+    ::image::imageops::resize(cover, 8, 8, ::image::imageops::FilterType::Triangle)
 }
 
 /// The colours of a cover that's on a list.
@@ -1658,8 +1903,8 @@ pub async fn wash_picture(cover: image::Handle) -> Option<Arc<Picture>> {
         );
         Some(Arc::new(Picture {
             pixels: imageops::blur(&small, Picture::BLUR).into_raw(),
-            colors: colors_of(&cover)
-                .map(|[r, g, b]| iced::Color::from_rgb(r as f32, g as f32, b as f32)),
+            colors: colors_of(&cover).map(crate::theme::from_rgb),
+            tones: CoverTones::new(&tiny(&cover)),
         }))
     });
     found.await.flatten()
@@ -1982,11 +2227,12 @@ impl Services {
             downloads: DownloadManager::new(db.clone(), dir.join("downloads")),
             sync: SyncBridge::new(client.clone(), db.clone(), dir.join("sync.json")),
             lyrics: Arc::new(LyricsService::new(
-                LyricsManager::new(Session::shared()),
+                LyricsManager::new(client.clone(), Session::shared()),
                 dir.join("lyrics.json"),
             )),
             comments: Arc::new(CommentsService::new(client.clone())),
             home: tokio::sync::Mutex::new(HomeViewModel::new(client.clone())),
+            uploads: UploadLibrary::new(client.clone(), db.clone()),
             home_loads: Default::default(),
             renewed: Default::default(),
             client,
@@ -1995,6 +2241,7 @@ impl Services {
             providers: StreamResolveProviders::none(),
             http: Session::client(),
             covers: CoverCache(None),
+            animated_covers: AnimatedCovers::new(dir.join("AnimatedCovers"), Session::client()),
             settings: Default::default(),
             song_order: Default::default(),
         })
@@ -2016,6 +2263,23 @@ mod tests {
         let bot = refused("Sign in to confirm you\u{2019}re not a bot");
         assert!(bot.is_network && bot.message.starts_with("YouTube is blocking"));
         assert!(!refused("Video unavailable").is_network);
+    }
+
+    #[test]
+    fn a_dark_covers_black_stays_on_its_page() {
+        let mut cover = ::image::RgbaImage::from_pixel(40, 40, ::image::Rgba([0, 0, 0, 255]));
+        for (x, y) in (15..25).flat_map(|x| (15..25).map(move |y| (x, y))) {
+            cover.put_pixel(x, y, ::image::Rgba([255; 4]));
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        cover
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .expect("a PNG");
+        let shown = pixels(image::Handle::from_bytes(png.into_inner()));
+        let Some(image::Handle::Rgba { width, height, .. }) = shown else {
+            panic!("not pixels");
+        };
+        assert_eq!((width, height), (40, 40));
     }
 
     #[test]

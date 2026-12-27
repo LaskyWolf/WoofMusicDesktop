@@ -85,6 +85,7 @@ fn param(url: &Url, name: &str) -> Option<String> {
 
 fn query() -> LyricsQuery {
     LyricsQuery {
+        video_id: None,
         title: "Sample Song".into(),
         artist: "Sample Artist".into(),
         album: Some("Sample Album".into()),
@@ -707,7 +708,14 @@ fn saved_order_appends_missing_default_providers() {
         LyricsSettings::from_saved(vec!["genius".into(), "lrclib".into()], HashSet::new());
     assert_eq!(
         settings.provider_order,
-        ["genius", "lrclib", "musixmatch", "netease", "kugou"]
+        [
+            "genius",
+            "lrclib",
+            "musixmatch",
+            "youtubemusic",
+            "netease",
+            "kugou"
+        ]
     );
 }
 

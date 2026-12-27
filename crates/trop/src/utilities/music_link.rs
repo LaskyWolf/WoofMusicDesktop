@@ -2,6 +2,9 @@
 
 use reqwest::Url;
 
+/// More than any album's name: a play link with a longer text is ignored.
+const MAX_PLAY_CHARS: usize = 200;
+
 /// A YouTube or YouTube Music link, read from its text alone, with no network call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MusicLink {
@@ -25,8 +28,20 @@ impl MusicLink {
 
     /// The text of a `woofmusic://search?q=<text>` link.
     pub fn search_text(link: &str) -> Option<String> {
+        Self::text_of("search", link)
+    }
+
+    /// The text of a `woofmusic://play?q=<text>` link. Any app or web page can
+    /// send one, so the text is only ever words to search for.
+    pub fn play_text(link: &str) -> Option<String> {
+        Self::text_of("play", link).filter(|text| {
+            text.chars().count() <= MAX_PLAY_CHARS && !text.chars().any(char::is_control)
+        })
+    }
+
+    fn text_of(action: &str, link: &str) -> Option<String> {
         let url = Url::parse(link).ok()?;
-        if url.scheme() != "woofmusic" || url.host_str() != Some("search") {
+        if url.scheme() != "woofmusic" || url.host_str() != Some(action) {
             return None;
         }
         let (_, text) = url.query_pairs().find(|(name, _)| name == "q")?;
@@ -252,5 +267,27 @@ mod tests {
         assert_eq!(text("woofmusic://search?q=%20"), None);
         assert_eq!(text("woofmusic://open?q=Halo"), None);
         assert_eq!(text("https://search?q=Halo"), None);
+        assert_eq!(text("woofmusic://play?q=Halo"), None);
+    }
+
+    #[test]
+    fn reads_play_links() {
+        let text = |link: &str| MusicLink::play_text(link);
+        assert_eq!(
+            text("woofmusic://play?q=Hitman%3A%20Blood%20Money%20soundtrack").as_deref(),
+            Some("Hitman: Blood Money soundtrack")
+        );
+        assert_eq!(
+            text("woofmusic://play?q=Pok%C3%A9mon+%26+Friends").as_deref(),
+            Some("Pokémon & Friends")
+        );
+        assert_eq!(text("woofmusic://play"), None);
+        assert_eq!(text("woofmusic://play?q=%20"), None);
+        assert_eq!(text("woofmusic://search?q=Halo"), None);
+        assert_eq!(text("https://play?q=Halo"), None);
+        assert_eq!(text("woofmusic://play?q=Halo%00%0Aquit"), None);
+        let long = |n| format!("woofmusic://play?q={}", "a".repeat(n));
+        assert!(text(&long(MAX_PLAY_CHARS)).is_some());
+        assert_eq!(text(&long(MAX_PLAY_CHARS + 1)), None);
     }
 }

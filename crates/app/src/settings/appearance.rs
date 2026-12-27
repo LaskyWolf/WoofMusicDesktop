@@ -13,11 +13,35 @@ impl State {
             (
                 "Accent Color",
                 if cfg!(target_os = "linux") {
-                    "Applies to buttons, highlights and the app icon."
+                    "Applies to buttons, highlights and the app icon. Match Artwork takes the colour from the playing song's cover; the app icon keeps yours."
                 } else {
-                    "Applies to buttons and highlights."
+                    "Applies to buttons and highlights. Match Artwork takes the colour from the playing song's cover."
                 },
-                group(vec![self.accents()]),
+                group(vec![
+                    self.accents(),
+                    plain(
+                        "Match Artwork",
+                        self.toggle(self.prefs.match_artwork, |p, on| p.match_artwork = on),
+                    ),
+                ]),
+            ),
+            (
+                "Covers",
+                "Albums, playlists, artists, podcasts and Downloads take their colours from the cover. Title Fonts gives each page a font that fits its title and its music, and the playing song's title and lyrics too. Animated covers come from Apple Music, for albums that have one. Each is a download of about 8 MB.",
+                group(vec![
+                    plain(
+                        "Cover Colors on Pages",
+                        self.toggle(self.prefs.cover_pages, |p, on| p.cover_pages = on),
+                    ),
+                    plain(
+                        "Title Fonts",
+                        self.toggle(self.prefs.title_fonts, |p, on| p.title_fonts = on),
+                    ),
+                    plain(
+                        "Animated Covers",
+                        self.toggle(self.prefs.animated_covers, |p, on| p.animated_covers = on),
+                    ),
+                ]),
             ),
             (
                 "Glass",
@@ -53,7 +77,7 @@ impl State {
     /// The accent families, with the chosen one open.
     pub(super) fn accents(&self) -> Element<'_, crate::Message> {
         container(ui::accent_picker(
-            theme::accent(),
+            theme::accent_named(&self.prefs.accent_name),
             theme::ACCENT_FAMILIES.len(),
             |name| self.set(move |p| p.accent_name = name.to_owned()),
         ))

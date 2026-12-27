@@ -139,6 +139,75 @@ pub fn is_search_for_artist(query: &str, name: &str) -> bool {
     !query.is_empty() && comparable(name).contains(&query)
 }
 
+/// Words that don't tell one album from another.
+const COMMON_WORDS: [&str; 20] = [
+    "a",
+    "the",
+    "of",
+    "and",
+    "from",
+    "by",
+    "original",
+    "official",
+    "game",
+    "video",
+    "full",
+    "complete",
+    "special",
+    "deluxe",
+    "definitive",
+    "edition",
+    "remastered",
+    "playlist",
+    "in",
+    "to",
+];
+const SOUNDTRACK_WORDS: [&str; 5] = ["soundtrack", "soundtracks", "ost", "score", "music"];
+
+/// The album or playlist that `query` names, albums first. The title must have
+/// the query's words and no others, so "Halo 3 soundtrack" is "Halo 3
+/// (Original Soundtrack)" and not "Halo 3: ODST". The query can name the
+/// artist too. A soundtrack must say it is one: a game often shares its name
+/// with a song.
+// ponytail: exact words, so "GTA 5" isn't "Grand Theft Auto V"; such a link
+// opens Search instead.
+pub fn named_collection<'a>(results: &'a [SearchSection], query: &str) -> Option<&'a YTItem> {
+    let (wanted, wants_soundtrack) = naming_words(query);
+    let is_named = |title: &str, by: String| {
+        let (words, is_soundtrack) = naming_words(title);
+        let by = naming_words(&by).0;
+        !words.is_empty()
+            && words.is_subset(&wanted)
+            && wanted.iter().all(|w| words.contains(w) || by.contains(w))
+            && (is_soundtrack || !wants_soundtrack)
+    };
+    let items = || results.iter().flat_map(|section| &section.items);
+    let album = items().find(|item| match item {
+        YTItem::Album(album) => {
+            let names: Vec<&str> = album.artists.iter().map(|a| a.name.as_str()).collect();
+            is_named(&album.title, names.join(" "))
+        }
+        _ => false,
+    });
+    album.or_else(|| {
+        items().find(|item| match item {
+            YTItem::Playlist(playlist) => is_named(&playlist.title, String::new()),
+            _ => false,
+        })
+    })
+}
+
+/// The words that name something, and whether it's a soundtrack.
+fn naming_words(text: &str) -> (HashSet<String>, bool) {
+    let folded = fold(text);
+    let (soundtrack, words): (HashSet<&str>, HashSet<&str>) = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty() && !COMMON_WORDS.contains(word))
+        .partition(|word| SOUNDTRACK_WORDS.contains(word));
+    let words = words.into_iter().map(str::to_owned).collect();
+    (words, !soundtrack.is_empty())
+}
+
 fn comparable(text: &str) -> String {
     fold(text).chars().filter(|c| c.is_alphanumeric()).collect()
 }
@@ -295,6 +364,69 @@ mod tests {
             "The Weeknd"
         ));
         assert!(!is_search_for_artist("!!!", "Adele"));
+    }
+
+    #[test]
+    fn a_play_link_finds_only_what_it_names() {
+        use crate::network::models::yt_item::{AlbumItem, PlaylistItem, YTArtist};
+        let album = |title: &str, artist: &str| {
+            YTItem::Album(AlbumItem {
+                title: title.into(),
+                artists: vec![YTArtist {
+                    name: artist.into(),
+                    ..YTArtist::default()
+                }],
+                ..AlbumItem::default()
+            })
+        };
+        let playlist = |title: &str| {
+            YTItem::Playlist(PlaylistItem {
+                title: title.into(),
+                ..PlaylistItem::default()
+            })
+        };
+        // Titles that YouTube Music finds for these searches.
+        let results = [SearchSection::new(
+            "Albums",
+            vec![
+                playlist("Halo 3 Soundtrack"),
+                album("Halo 3: ODST (Original Soundtrack)", "Halo"),
+                album("Halo 3 (Original Soundtrack)", ""),
+                album("INSIDE", "Someone"),
+                album("The Elder Scrolls V: Skyrim (Original Game Soundtrack)", ""),
+                playlist("Portal 2 Beta Soundtrack"),
+                playlist("Portal 2 Soundtrack"),
+                album("Discovery", "Daft Punk"),
+                album("Original Soundtrack", "Hades"),
+            ],
+            None,
+        )];
+        let found = |query: &str| match named_collection(&results, query) {
+            Some(YTItem::Album(album)) => Some(album.title.as_str()),
+            Some(YTItem::Playlist(playlist)) => Some(playlist.title.as_str()),
+            _ => None,
+        };
+        assert_eq!(
+            found("HALO® 3 soundtrack"),
+            Some("Halo 3 (Original Soundtrack)")
+        );
+        assert_eq!(
+            found("The Elder Scrolls V: Skyrim Special Edition soundtrack"),
+            Some("The Elder Scrolls V: Skyrim (Original Game Soundtrack)")
+        );
+        assert_eq!(found("Portal 2 soundtrack"), Some("Portal 2 Soundtrack"));
+        assert_eq!(found("discovery daft punk"), Some("Discovery"));
+        assert_eq!(found("Inside"), Some("INSIDE"));
+        for query in [
+            "Halo soundtrack",
+            "Halo 4 soundtrack",
+            "Inside soundtrack",
+            "Hades soundtrack",
+            "soundtrack",
+            "/etc/passwd",
+        ] {
+            assert_eq!(found(query), None, "{query}");
+        }
     }
 
     #[test]

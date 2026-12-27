@@ -98,7 +98,7 @@ impl App {
                 self.stream_volume = (self.services.player.as_ref())
                     .and_then(|player| player.stream_volume())
                     .map(|it| it as f32);
-                integrations::integrations::tick(&self.player, self.settings.prefs.is_incognito);
+                integrations::integrations::tick(&self.player, !self.counts_plays());
                 let now = Instant::now();
                 self.song_end = predicted_end(
                     self.song_end,
@@ -119,6 +119,11 @@ impl App {
                 } else {
                     Task::none()
                 };
+                if let Some(share) = self.sleep.volume(now)
+                    && let Some(player) = &self.services.player
+                {
+                    player.set_volume(self.defaults.volume * share);
+                }
                 let transition = self.tick_transitions();
                 // A song that played to its end: on to the next one. A song
                 // whose stream failed: retry it (Swift `recoverFromPlaybackFailure`).

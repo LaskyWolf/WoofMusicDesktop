@@ -26,6 +26,7 @@ use trop::integrations::discord::discord_defaults::{DiscordDefaults, DiscordSett
 use trop::integrations::discord::discord_presence::ActivityType;
 use trop::integrations::last_fm::last_fm_defaults::LastFMSettings;
 use trop::network::models::yt_item::SongItem;
+use trop::player::block_list::BlockList;
 use trop::player::crossfade::TransitionSettings;
 use trop::player::lyrics::lyrics_manager::LyricsProviderRegistry;
 use trop::player::youtube_history_report::YouTubeHistoryReport;
@@ -358,6 +359,29 @@ impl SaveQueue {
             result.await.ok()
         }
     }
+}
+
+/// The blocked artists and songs, each with its Allow.
+fn blocked<'a>() -> Element<'a, crate::Message> {
+    let list = BlockList::shared();
+    if list.is_empty() {
+        return group(vec![setting(
+            "Nothing Blocked",
+            caption("To block a song or artist, open a song's menu and choose More."),
+            None,
+        )]);
+    }
+    let allow = |entry| Some(pill("Allow", Some(crate::Message::Allow(entry))));
+    let artists = list.artists.iter().map(|artist| {
+        let entry = crate::Blocked::Artist(artist.clone());
+        setting(artist.name.clone(), caption("Artist"), allow(entry))
+    });
+    let songs = list.songs.iter().map(|song| {
+        let entry = crate::Blocked::Song(song.id.clone());
+        let detail = caption(format!("Song · {}", song.artist));
+        setting(song.title.clone(), detail, allow(entry))
+    });
+    group(artists.chain(songs).collect())
 }
 
 /// The settings file, `None` when there is no data folder.
@@ -792,6 +816,15 @@ impl State {
                 ]),
             ),
             (
+                "Playlists",
+                "Songs you add go above the others, not at the end. Playlists that YouTube Music sorts, such as newest first, keep their order.",
+                group(vec![toggle_row(
+                    "Add Songs to Top",
+                    prefs.add_songs_to_top,
+                    |p, on| p.add_songs_to_top = on,
+                )]),
+            ),
+            (
                 "Region",
                 "The country YouTube Music answers for: charts, Explore and Home.",
                 group(vec![plain(
@@ -831,6 +864,11 @@ impl State {
                         p.sync_songs = on
                     }),
                 ]),
+            ),
+            (
+                "Blocked",
+                "These stay out of radios, suggestions and Home, and the queue passes over them. A click still plays them.",
+                blocked(),
             ),
         ])
     }
@@ -894,7 +932,7 @@ impl State {
     /// each source with its switch and arrows that move it in the order.
     fn lyrics(&self) -> Element<'_, crate::Message> {
         let lyrics = self.prefs.lyrics_settings();
-        let providers = LyricsProviderRegistry::all();
+        let providers = LyricsProviderRegistry::all(None);
         let last = lyrics.provider_order.len().saturating_sub(1);
         let rows = lyrics
             .provider_order

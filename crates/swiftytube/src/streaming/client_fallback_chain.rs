@@ -50,6 +50,12 @@ impl ClientFallbackChain {
     pub fn for_download() -> Vec<FallbackClient> {
         Self::preferred()
     }
+
+    /// Uploaded tracks only play for their signed-in owner, through the web
+    /// client.
+    pub fn uploads() -> Vec<FallbackClient> {
+        vec![FallbackClient::new(YouTubeClient::WEB_REMIX, true)]
+    }
 }
 
 /// Swift `[FallbackClient].needsVisitorData`: a direct (non-web) client is in

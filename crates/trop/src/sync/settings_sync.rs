@@ -11,6 +11,8 @@ use serde_json::Value;
 
 use crate::player::crossfade::TransitionSettings;
 use crate::player::lyrics::lyrics_manager::LyricsProviderRegistry;
+use crate::player::lyrics::providers::youtube_music_provider::YouTubeMusicLyricsProvider;
+use crate::player::lyrics::translator;
 use crate::player::now_playing::PlayerDefaults;
 use crate::settings::settings_store::{
     COUNTRIES, SettingsStore, load_keeping_valid_keys, write_whole,
@@ -20,14 +22,19 @@ const AUTO_MIX: &str = "settings.autoMixEnabled";
 const CROSSFADE: &str = "settings.crossfadeEnabled";
 const SKIP_NON_MUSIC: &str = "settings.skipNonMusic";
 const TIME_BENDER: &str = "settings.timeBender";
+const TRANSLATE_TO: &str = "settings.translateLanguage";
+const LYRICS_OFF: &str = "settings.disabledLyricsProviders";
+const LYRICS_ORDER: &str = "lyricsProviderOrder";
 
 /// The synced keys this app has a setting for. It keeps the other ones
-/// (translation, Wi-Fi Only downloads, the Appearance settings older versions
+/// (Wi-Fi Only downloads, the Appearance settings older versions
 /// synced...) as they are.
-const KEYS: [&str; 29] = [
+const KEYS: [&str; 32] = [
     "settings.lyricsOffsetSeconds",
     "settings.showIntervalIndicator",
     "settings.romanizeCurrentTrack",
+    "settings.translateLyrics",
+    TRANSLATE_TO,
     "settings.audioQuality",
     "settings.audioNormalization",
     "settings.persistentPlayPause",
@@ -46,14 +53,15 @@ const KEYS: [&str; 29] = [
     "settings.showQuickPicks",
     "settings.quickPicksSize",
     "settings.contentCountry",
-    "settings.disabledLyricsProviders",
+    "settings.addSongsToTop",
+    LYRICS_OFF,
     "settings.downloadQuality",
     "settings.autoDownloadOnLike",
     "settings.autoDownloadNewEpisodes",
     "settings.trackSearchHistory",
     "settings.trackPlayHistory",
     TIME_BENDER,
-    "lyricsProviderOrder",
+    LYRICS_ORDER,
 ];
 
 type Values = BTreeMap<String, Value>;
@@ -150,9 +158,30 @@ impl SyncedSettings {
         if !self.prefs.time_bender {
             all.remove(TIME_BENDER);
         }
+        for key in [LYRICS_ORDER, LYRICS_OFF] {
+            if let Some(Value::Array(ids)) = all.get_mut(key) {
+                ids.retain(is_synced_provider);
+            }
+        }
         KEYS.iter()
             .filter_map(|key| Some(((*key).to_owned(), all.remove(*key)?)))
             .collect()
+    }
+
+    /// `ids` from another device, with YouTube Music where it is here.
+    fn with_own_provider(&self, key: &str, ids: &Value) -> Value {
+        let mut ids = ids.as_array().cloned().unwrap_or_default();
+        let own = YouTubeMusicLyricsProvider::ID;
+        let here = match key {
+            LYRICS_OFF => self.prefs.disabled_lyrics_providers.clone(),
+            // An empty list is the default order.
+            _ if ids.is_empty() => Vec::new(),
+            _ => self.prefs.lyrics_settings().provider_order,
+        };
+        if let Some(at) = here.iter().position(|id| id == own) {
+            ids.insert(at.min(ids.len()), own.into());
+        }
+        ids.into()
     }
 
     /// Takes a value from another device; leaves the settings alone when its
@@ -161,6 +190,10 @@ impl SyncedSettings {
         if !KEYS.contains(&key) || !is_offered(key, value) {
             return;
         }
+        let merged = [LYRICS_ORDER, LYRICS_OFF]
+            .contains(&key)
+            .then(|| self.with_own_provider(key, value));
+        let value = merged.as_ref().unwrap_or(value);
         if key == SKIP_NON_MUSIC {
             self.skip_non_music = value.as_bool().unwrap_or(self.skip_non_music);
         } else if let Some(prefs) = with_field(&self.prefs, key, value) {
@@ -195,6 +228,12 @@ fn with_field<T: Serialize + DeserializeOwned>(
     same(fields(&changed).get(key)?, value).then_some(changed)
 }
 
+/// WoofMusic Desktop 2.2.1 and older reject a list with YouTube Music in it,
+/// so each device keeps that provider's place to itself.
+fn is_synced_provider(id: &Value) -> bool {
+    id != YouTubeMusicLyricsProvider::ID
+}
+
 /// Whether Settings can show `value`. Its type is checked when it's applied.
 fn is_offered(key: &str, value: &Value) -> bool {
     let within = |low, high| value.as_f64().is_some_and(|n| (low..=high).contains(&n));
@@ -204,15 +243,19 @@ fn is_offered(key: &str, value: &Value) -> bool {
         "settings.transitionEffects" => within(0.0, 1.0),
         TIME_BENDER => *value == Value::Bool(true),
         "settings.contentCountry" => value.as_str().is_some_and(|c| COUNTRIES.contains(&c)),
-        "settings.disabledLyricsProviders" | "lyricsProviderOrder" => {
-            value.as_array().is_some_and(|ids| {
-                ids.iter().enumerate().all(|(at, id)| {
-                    id.as_str()
+        // Empty is the device's language.
+        TRANSLATE_TO => value.as_str().is_some_and(|id| {
+            id.is_empty() || translator::LANGUAGES.iter().any(|(it, _)| *it == id)
+        }),
+        LYRICS_OFF | LYRICS_ORDER => value.as_array().is_some_and(|ids| {
+            ids.iter().enumerate().all(|(at, id)| {
+                is_synced_provider(id)
+                    && id
+                        .as_str()
                         .is_some_and(|id| LyricsProviderRegistry::DEFAULT_ORDER.contains(&id))
-                        && !ids[..at].contains(id)
-                })
+                    && !ids[..at].contains(id)
             })
-        }
+        }),
         _ => true,
     }
 }
@@ -423,6 +466,8 @@ mod tests {
             "settings.lyricsOffsetSeconds": {"v": -1, "t": 5},
             "lyricsProviderOrder": {"v": ["genius", "lrclib"], "t": 5},
             "settings.translateLyrics": {"v": true, "t": 7},
+            "settings.translateLanguage": {"v": "pt-BR", "t": 7},
+            "settings.wifiOnlyDownloads": {"v": true, "t": 7},
         }));
         let merged = merge(state.capture(&settings, 100), &remote);
         assert!(!state.finish(&mut settings, &merged, 100));
@@ -432,11 +477,20 @@ mod tests {
         assert!(settings.transitions.crossfade_enabled);
         assert_eq!(settings.transitions.crossfade_seconds, 4.0);
         assert_eq!(settings.prefs.lyrics_offset_seconds, -1.0);
-        assert_eq!(settings.prefs.lyrics_provider_order, ["genius", "lrclib"]);
-        assert_eq!(*state.capture(&settings, 200), merged);
         assert_eq!(
-            merged["settings.translateLyrics"],
-            remote["settings.translateLyrics"]
+            settings.prefs.lyrics_provider_order,
+            ["genius", "youtubemusic", "lrclib"]
+        );
+        assert_eq!(
+            settings.values()["lyricsProviderOrder"],
+            json!(["genius", "lrclib"])
+        );
+        assert_eq!(*state.capture(&settings, 200), merged);
+        assert!(settings.prefs.translate_lyrics);
+        assert_eq!(settings.prefs.translate_language, "pt-BR");
+        assert_eq!(
+            merged["settings.wifiOnlyDownloads"],
+            remote["settings.wifiOnlyDownloads"]
         );
     }
 
@@ -455,6 +509,7 @@ mod tests {
             ("settings.transitionEffects", json!(1.5)),
             ("settings.lyricsOffsetSeconds", json!(11)),
             ("settings.contentCountry", json!("XX")),
+            ("settings.translateLanguage", json!("tlh")),
             ("settings.quickPicksSize", json!("9x9")),
             ("settings.disabledLyricsProviders", json!("lrclib")),
             ("settings.disabledLyricsProviders", json!(["lrclib", 1])),

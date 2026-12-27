@@ -15,6 +15,7 @@ use swiftytube::auth::sapisid_auth::SAPISIDAuth;
 use swiftytube::networking::http_client::Session;
 use swiftytube::networking::inner_tube_decode::{InnerTubeDecode, JsonDict, as_string};
 use swiftytube::networking::inner_tube_json::InnerTubeJSON;
+use swiftytube::networking::playlist_edits::PlaylistEditAction;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 
 use super::playlist_song_edits::PlaylistSongEdits;
@@ -74,6 +75,25 @@ impl PlaylistCoverUploader {
         };
         let blob_id = Self::upload(&signed, jpeg).await?;
         Self::attach(bridge, playlist_id, &blob_id).await
+    }
+
+    /// Takes the custom cover off, back to YouTube Music's own.
+    pub async fn remove_cover(bridge: &SyncBridge, playlist_id: &str) -> Result<(), UploadError> {
+        let action = PlaylistEditAction::RemoveCustomThumbnail.dictionary();
+        let id = PlaylistSongEdits::bare_id(playlist_id);
+        let response = (bridge
+            .client
+            .edit_playlist(id, vec![action], None, None)
+            .await)
+            .map_err(|_| UploadError::Rejected("playlist update"))?;
+        if as_string(response.get("status")) != Some("STATUS_SUCCEEDED") {
+            return Err(UploadError::Rejected("playlist update"));
+        }
+        if let Ok(Some(mut saved)) = bridge.store.fetch_playlist(playlist_id) {
+            saved.thumbnail_url = None;
+            let _ = bridge.store.save_playlist(&saved);
+        }
+        Ok(())
     }
 
     /// Uploads `jpeg` with `signed` requests; returns the image's blob id.

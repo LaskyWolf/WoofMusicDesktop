@@ -319,6 +319,9 @@ pub fn playlist<'a>(
     let link = collections::share_url(&Route::Playlist(playlist.playlist_id.clone()), None);
     // No cover of its own: the first four song covers.
     let art = match playlist.thumbnail_url {
+        _ if ui::is_liked(&playlist.playlist_id) => {
+            ui::cover(covers, Some(crate::services::LIKED_COVER), 220.0, 14.0)
+        }
         Some(_) => ui::cover(covers, playlist.thumbnail_url.as_deref(), 220.0, 14.0),
         None => collections::mosaic(covers, songs, 220.0),
     };
@@ -679,10 +682,12 @@ pub fn songs<'a>(
     order: SongOrder,
     cx: Ctx<'a>,
 ) -> Element<'a, Message> {
-    let (title, empty) = match route {
-        Route::LikedSongs => ("Liked Songs", "Songs you like show up here."),
-        Route::Similar(_) => ("Similar Songs", "No similar tracks. Try again later."),
-        _ => ("My Top 100", "The songs you play most show up here."),
+    let title = own_list_title(route).unwrap_or("Similar Songs");
+    let empty = match route {
+        Route::LikedSongs => "Songs you like show up here.",
+        Route::Uploads => "Music files you upload to YouTube Music show up here.",
+        Route::Similar(_) => "No similar tracks. Try again later.",
+        _ => "The songs you play most show up here.",
     };
     let line = songs_line(songs);
     // Swift shows Similar Songs in a sheet without them.
@@ -695,7 +700,10 @@ pub fn songs<'a>(
     let mut page = vec![ui::header_with(
         ui::cover(
             covers,
-            songs.first().and_then(|song| song.thumbnail_url.as_deref()),
+            match route {
+                Route::LikedSongs => Some(crate::services::LIKED_COVER),
+                _ => songs.first().and_then(|song| song.thumbnail_url.as_deref()),
+            },
             ui::HEADER_COVER,
             14.0,
         ),
@@ -713,6 +721,9 @@ pub fn songs<'a>(
         )),
         key.and_then(|key| crate::downloads::downloads::confirm(&key, songs)),
     )];
+    if *route == Route::Uploads {
+        page.extend(crate::downloads::downloads::upload_controls());
+    }
     if is_saved {
         page.push(order_chips(route, order));
     }
@@ -733,6 +744,17 @@ pub fn songs<'a>(
     ui::scroll_page(page)
 }
 
+/// The title of the app's own lists of songs that look like a playlist.
+pub fn own_list_title(route: &Route) -> Option<&'static str> {
+    match route {
+        Route::LikedSongs => Some("Liked Songs"),
+        Route::TopSongs => Some("My Top 100"),
+        Route::Uploads => Some("Uploaded Songs"),
+        Route::Downloads => Some("Downloads"),
+        _ => None,
+    }
+}
+
 /// The song count and total length, joined.
 fn songs_line(songs: &[SongItem]) -> String {
     let length: i64 = songs.iter().map(|song| song.duration).sum();
@@ -743,9 +765,9 @@ fn songs_line(songs: &[SongItem]) -> String {
         .join(" • ")
 }
 
-/// Liked Songs' sort chips, or My Top 100's period chips.
+/// Liked Songs' and Uploaded Songs' sort chips, or My Top 100's period chips.
 fn order_chips<'a>(route: &Route, order: SongOrder) -> Element<'a, Message> {
-    let chips: Vec<Element<'a, Message>> = if *route == Route::LikedSongs {
+    let chips: Vec<Element<'a, Message>> = if *route != Route::TopSongs {
         let chip = |sort: LibrarySongSort| {
             let picked = SongOrder { sort, ..order };
             ui::chip(

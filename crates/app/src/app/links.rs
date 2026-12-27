@@ -1,5 +1,6 @@
 //! Music links from outside the app: `woofmusic <link>`, or the
-//! `woofmusic://open?url=<link>` and `woofmusic://search?q=<text>` the system hands over (the desktop file's
+//! `woofmusic://open?url=<link>`, `woofmusic://search?q=<text>` and
+//! `woofmusic://play?q=<text>` the system hands over (the desktop file's
 //! `MimeType` on Linux, the installer's registry keys on Windows). When the
 //! app is already open, the new process hands it the link and ends.
 
@@ -37,7 +38,10 @@ pub fn launched() -> Option<Opened> {
 
 fn link(arg: String) -> Option<String> {
     if arg.starts_with("woofmusic:") {
-        MusicLink::wrapped_link(&arg).or_else(|| MusicLink::search_text(&arg).map(|_| arg))
+        MusicLink::wrapped_link(&arg).or_else(|| {
+            let has_text = MusicLink::search_text(&arg).or_else(|| MusicLink::play_text(&arg));
+            has_text.map(|_| arg)
+        })
     } else {
         crate::is_music_link(&arg).then_some(arg)
     }
@@ -158,6 +162,11 @@ mod tests {
         let wrapped = "woofmusic://open?url=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ";
         assert_eq!(open(wrapped).as_deref(), Some(video));
         assert_eq!(open("woofmusic://open"), None);
+        for text in ["woofmusic://search?q=Halo", "woofmusic://play?q=Halo"] {
+            assert_eq!(open(text).as_deref(), Some(text));
+        }
+        assert_eq!(open("woofmusic://play?q="), None);
+        assert_eq!(open("woofmusic://quit?q=Halo"), None);
         assert_eq!(open("--help"), None);
     }
 }

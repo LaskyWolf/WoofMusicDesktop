@@ -1,6 +1,6 @@
 //! Trop/Services/TropLibraryStore.swift.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -91,6 +91,44 @@ impl TropLibraryStore {
             Ok(())
         })?;
         Ok(())
+    }
+
+    /// Saves a song as the last of a playlist, unless it's in there.
+    pub fn append_to_playlist(&self, song_id: &str, playlist_id: &str) -> Result<(), StoreError> {
+        self.execute(
+            "INSERT OR IGNORE INTO playlist_song_map (playlist_id, song_id, position) \
+             SELECT ?1, ?2, COALESCE(MAX(position) + 1, 0) FROM playlist_song_map \
+             WHERE playlist_id = ?1",
+            [playlist_id, song_id],
+        )
+    }
+
+    /// Saves a song as the first of a playlist, unless it's in there.
+    pub fn prepend_to_playlist(&self, song_id: &str, playlist_id: &str) -> Result<(), StoreError> {
+        self.execute(
+            "INSERT OR IGNORE INTO playlist_song_map (playlist_id, song_id, position) \
+             SELECT ?1, ?2, COALESCE(MIN(position) - 1, 0) FROM playlist_song_map \
+             WHERE playlist_id = ?1",
+            [playlist_id, song_id],
+        )
+    }
+
+    /// The playlists that hold every one of these songs, as saved here.
+    pub fn playlists_containing(&self, song_ids: &[String]) -> Result<HashSet<String>, StoreError> {
+        let ids: HashSet<&String> = song_ids.iter().collect();
+        let mut found: HashMap<String, usize> = HashMap::new();
+        self.db.read(|db| {
+            let mut query =
+                db.prepare("SELECT playlist_id FROM playlist_song_map WHERE song_id = ?")?;
+            for id in &ids {
+                for playlist in query.query_map([id], |row| row.get(0))? {
+                    *found.entry(playlist?).or_default() += 1;
+                }
+            }
+            Ok(())
+        })?;
+        found.retain(|_, count| *count == ids.len());
+        Ok(found.into_keys().collect())
     }
 
     fn execute(&self, sql: &str, arguments: impl rusqlite::Params) -> Result<(), StoreError> {

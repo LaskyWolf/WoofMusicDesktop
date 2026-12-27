@@ -64,7 +64,7 @@ enum Edge {
 
 const EDGES: usize = 3;
 /// `Uniforms` in `fade.wgsl`, in floats.
-const UNIFORMS: usize = 48;
+const UNIFORMS: usize = 56;
 
 #[derive(Debug, Clone)]
 struct Fade {
@@ -93,8 +93,9 @@ pub struct Pipeline {
     alpha: wgpu::RenderPipeline,
     /// The blurred covers, one layer for each of the wash's sides.
     covers: wgpu::Texture,
-    /// What's in them, and for which theme: light or not.
-    held: [Option<(Arc<Picture>, bool)>; 2],
+    /// What's in them, for which theme (light or not), and whether it's
+    /// toned for a page with colours of its own.
+    held: [Option<(Arc<Picture>, bool, bool)>; 2],
     /// By `Edge`.
     uniforms: [(wgpu::Buffer, wgpu::BindGroup); EDGES],
 }
@@ -292,7 +293,7 @@ impl shader::Primitive for Primitive {
         ];
         for (layer, side) in wash.sides.iter().enumerate() {
             let Some(side) = side else {
-                values.extend([[0.0; 4]; 4]);
+                values.extend([[0.0; 4]; 5]);
                 continue;
             };
             let spot = side.spot;
@@ -300,12 +301,15 @@ impl shader::Primitive for Primitive {
             values.extend([
                 [spot.center.x, spot.center.y, spot.half, spot.reach].map(|v| v * scale),
                 with(near, side.shown),
-                with(far, wash::GLOW),
+                with(far, if side.look.is_some() { 0.0 } else { wash::GLOW }),
                 [side.opacity, 0.0, 0.0, 0.0],
+                side.look
+                    .map_or([0.0; 4], |look| with(theme::from_rgb(look.ground), 1.0)),
             ]);
             let held = pipeline.held[layer].as_ref();
-            if held.is_some_and(|(held, for_light)| {
-                Arc::ptr_eq(held, &side.picture) && *for_light == light
+            let toned = side.look.is_some();
+            if held.is_some_and(|(held, for_light, for_page)| {
+                Arc::ptr_eq(held, &side.picture) && (*for_light, *for_page) == (light, toned)
             }) {
                 continue;
             }
@@ -320,7 +324,7 @@ impl shader::Primitive for Primitive {
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &side.picture.readable(light),
+                &side.pixels(light),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * Picture::SIDE),
@@ -332,7 +336,7 @@ impl shader::Primitive for Primitive {
                     depth_or_array_layers: 1,
                 },
             );
-            pipeline.held[layer] = Some((side.picture.clone(), light));
+            pipeline.held[layer] = Some((side.picture.clone(), light, toned));
         }
         let values = values.as_flattened();
         debug_assert_eq!(values.len(), UNIFORMS);
@@ -377,7 +381,14 @@ impl shader::Primitive for Primitive {
         }
         pass.set_pipeline(&pipeline.color);
         pass.draw(0..3, 0..1);
-        let clear = f64::from(backdrop::color().a);
+        // A page's own colour hides what's behind the window.
+        let sides = self.0.wash.sides.iter().flatten();
+        let ground: f32 = sides
+            .filter(|side| side.look.is_some())
+            .map(|side| side.shown)
+            .sum();
+        let see_through = 1.0 - backdrop::color().a;
+        let clear = f64::from(1.0 - see_through * (1.0 - ground.min(1.0)));
         pass.set_blend_constant(wgpu::Color {
             r: clear,
             g: clear,

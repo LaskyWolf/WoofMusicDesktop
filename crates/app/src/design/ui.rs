@@ -56,7 +56,12 @@ pub const PAGE_SCROLL: &str = "page";
 
 /// A page's scrolling column of sections.
 pub fn scroll_page<'a>(sections: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    scrollable(column(sections).spacing(40).padding(content_padding()))
+    let mut padding = content_padding();
+    if theme::page_cover().is_some() {
+        // `header_with` leaves room for the cover, which starts at the top.
+        padding.top = 0.0;
+    }
+    scrollable(column(sections).spacing(40).padding(padding))
         .id(PAGE_SCROLL)
         .on_scroll(|viewport| Message::PageScrolled(viewport.absolute_offset().y))
         .direction(theme::scrollbar())
@@ -794,8 +799,10 @@ pub fn header<'a>(
 }
 
 pub const HEADER_COVER: f32 = 220.0;
+pub const HEADER_TITLE: f32 = 34.0;
 
-/// `header` with its own cover element, the names it's `by`, which open their
+/// On a page with a big cover, the text is centred below that, without `art`.
+/// Else `header` with its own cover element, the names it's `by`, which open their
 /// pages, something beside Play, and a row of action pills under it.
 pub fn header_with<'a>(
     art: Element<'a, Message>,
@@ -806,7 +813,18 @@ pub fn header_with<'a>(
     beside_play: Option<Element<'a, Message>>,
     actions: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut info = column![text(title).size(34).font(theme::weight(Weight::Bold))].spacing(6);
+    let (font, size) = theme::page_title().unwrap_or((theme::weight(Weight::Bold), HEADER_TITLE));
+    let big_cover = theme::page_cover();
+    // Basic shaping spaces a variable font's letters as in its default weight.
+    let heading = text(title)
+        .size(size)
+        .font(font)
+        .shaping(text::Shaping::Advanced);
+    let mut info = match big_cover {
+        Some(_) => column![heading.align_x(Alignment::Center)].align_x(Alignment::Center),
+        None => column![heading],
+    }
+    .spacing(6);
     if !by.is_empty() {
         info = info.push(
             iced::widget::Row::with_children(by.iter().enumerate().map(|(index, artist)| {
@@ -851,6 +869,12 @@ pub fn header_with<'a>(
     }
     if let Some(actions) = actions {
         info = info.push(Space::new().height(0)).push(actions);
+    }
+    if let Some(height) = big_cover {
+        return container(info.max_width(720))
+            .center_x(Length::Fill)
+            .padding(Padding::ZERO.top(height * crate::page_cover::TEXT_TOP))
+            .into();
     }
     row![art, info.width(Length::Fill)]
         .spacing(28)

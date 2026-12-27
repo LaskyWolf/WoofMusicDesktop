@@ -17,6 +17,8 @@ use crate::player::lyrics::lyrics_service::{LyricLine, LyricWord};
 /// A normalized query used to look up lyrics across providers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LyricsQuery {
+    /// `None` when only a title and an artist are known.
+    pub video_id: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,

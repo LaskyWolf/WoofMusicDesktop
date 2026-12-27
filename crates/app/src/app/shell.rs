@@ -6,6 +6,7 @@ use iced::font::Weight;
 use iced::widget::{Row, Space, column, container, mouse_area, row, scrollable, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Point, Radians};
 use trop::network::models::yt_item::YTItem;
+use trop::settings::settings_store::LibrarySort;
 
 use crate::glide::Glide;
 use crate::pages::LibraryFilter;
@@ -31,6 +32,8 @@ const NAME_SIZE: f32 = 15.0;
 const BAR_GAP: f32 = 14.0;
 /// The filters' glass ids, one per chip from here up.
 const CHIP_GLASS: u64 = 200;
+/// The glass id of the Library's sort button.
+const SORT_GLASS: u64 = 199;
 /// Id of the filters' sideways scroll.
 pub(crate) const CHIPS_SCROLL: &str = "filters";
 /// The bell's count of unseen notifications shows no more than this.
@@ -157,11 +160,41 @@ impl App {
         // A mouse wheel only turns up and down: that moves the chips sideways.
         let chips = mouse_area(crate::design::drag::drag(chips))
             .on_scroll(|delta| Message::Home(home::Msg::ChipsWheel(delta)));
-        stack![
+        let chips = stack![
             chips,
             container(crate::fade::right(CHIPS_FADE, self.wash_look())).align_right(Length::Fill),
-        ]
-        .into()
+        ];
+        if *self.route() != Route::Library {
+            return chips.into();
+        }
+        // The filters take the room that is left, so they fade out before it.
+        row![container(chips).width(Length::Fill), self.sort_button()]
+            .align_y(Alignment::Center)
+            .into()
+    }
+
+    /// The order of every shelf in the Library: a click changes to the other
+    /// one. A round button that matches the filters.
+    fn sort_button(&self) -> Element<'_, Message> {
+        let (now, next) = match self.settings.prefs.library_sort {
+            LibrarySort::Saved => ("recently saved", LibrarySort::Name),
+            LibrarySort::Name => ("name", LibrarySort::Saved),
+        };
+        let sort = button(container(ui::icon(icons::SORT, 17.0)).center(Length::Fill))
+            .padding(0)
+            .width(CONTROL)
+            .height(CONTROL)
+            .on_press(Message::Library(crate::library::Msg::Sort(next)))
+            .style(|_, status| button::Style {
+                background: Some(Background::Color(match status {
+                    button::Status::Hovered => theme::pressed(),
+                    _ => theme::hover(),
+                })),
+                border: Border::default().rounded(CONTROL / 2.0),
+                ..button::Style::default()
+            });
+        let sort = ui::glass_hug(SORT_GLASS, CONTROL / 2.0, sort);
+        crate::downloads::downloads::hint(sort, format!("Sorted by {now}"))
     }
 
     /// New Playlist for an account, New Releases, History and the account.
@@ -539,6 +572,8 @@ pub(crate) mod icons {
     pub const LIBRARY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7.5 3.6h9M5.5 6.6h13" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path fill="#fff" fill-rule="evenodd" d="M6.6 9.2h10.8A2.6 2.6 0 0 1 20 11.8v6.4a2.6 2.6 0 0 1-2.6 2.6H6.6A2.6 2.6 0 0 1 4 18.2v-6.4a2.6 2.6 0 0 1 2.6-2.6zm7.9 2.3l-4.3 1v3.6a1.5 1.5 0 1 0 1.2 1.5v-3.2l1.9-.5v1.6a1.5 1.5 0 1 0 1.2 1.5z"/></svg>"##;
     /// Four tiles of different sizes: the board.
     pub const BOARD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#fff"><rect x="3.5" y="3.5" width="9.5" height="9.5" rx="2.6"/><rect x="15" y="3.5" width="5.5" height="9.5" rx="2.2"/><rect x="3.5" y="15" width="5.5" height="5.5" rx="2.2"/><rect x="11" y="15" width="9.5" height="5.5" rx="2.2"/></g></svg>"##;
+    /// `arrow.up.arrow.down`.
+    pub const SORT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 19V5M4 9l4-4 4 4M16 5v14M12 15l4 4 4-4" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
     /// Two arrows apart: the whole window.
     pub const EXPAND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5L13.5 10.5M10 19.5H4.5V14M4.5 19.5l6-6" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
     pub const UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 15l6.5-6.5 6.5 6.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;

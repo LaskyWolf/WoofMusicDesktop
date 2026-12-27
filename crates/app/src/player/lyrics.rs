@@ -21,6 +21,7 @@ use trop::player::lyrics::lyrics_view;
 use trop::player::lyrics::providers::lyrics_provider::LyricsParsing;
 use trop::settings::settings_store::SettingsStore;
 
+use super::translation::{self, Translation};
 use crate::services::{Artwork, Lyrics, Services};
 use crate::{theme, ui};
 
@@ -48,11 +49,12 @@ pub struct State {
     sheet: Option<Sheet>,
     /// "Copy Lyrics" was pressed for this song: its row shows "Copied".
     copied: Option<String>,
+    pub translation: Translation,
     /// The lyrics service's refresh token the shown lyrics belong to.
     refresh_token: u64,
     /// Dev aid WOOF_SHARE_CARD=pick or style: opens the share card once lyrics show.
     dev_share: Option<String>,
-    /// Dev aid WOOF_LYRICS_SHEET=edit or search: opens that sheet once lyrics show.
+    /// Dev aid WOOF_LYRICS_SHEET=edit, search or translate: opens that sheet once lyrics show.
     dev_sheet: Option<String>,
 }
 
@@ -88,6 +90,8 @@ enum Sheet {
         text: text_editor::Content,
     },
     Search(Search),
+    /// Swift `LyricsTranslationSheet`.
+    Translate,
 }
 
 /// Swift `SearchLyricsSheet`.
@@ -167,6 +171,13 @@ pub enum Message {
     Follow,
     /// What was typed as the offset, in seconds.
     Offset(String),
+    Translation(translation::Message),
+}
+
+impl From<Message> for Msg {
+    fn from(message: Message) -> Self {
+        crate::Message::Lyrics(message)
+    }
 }
 
 /// How long the play button takes to come back after a greeting, s.
@@ -276,6 +287,13 @@ impl State {
             | Message::CloseSheet
             | Message::Karaoke(..)
             | Message::Frame) => self.update_choose(message, cx),
+            Message::Translation(message) => {
+                if let translation::Message::Open = message {
+                    self.menu_open = false;
+                    self.sheet = Some(Sheet::Translate);
+                }
+                self.translation.update(message, cx.services)
+            }
             message @ Message::CheckRefresh => self.update_check_refresh(message, cx),
             message @ (Message::ShareCard(..) | Message::Pick(..)) => {
                 self.update_share_card(message, cx)
@@ -495,6 +513,7 @@ impl State {
                         let open = self.update(Message::SearchLyrics, cx);
                         Task::batch([open, Task::done(crate::Message::Lyrics(Message::Search))])
                     }
+                    Some("translate") => Task::done(translation::Message::Open.into()),
                     _ => self.update(Message::EditLyrics, cx),
                 }
             }
@@ -632,6 +651,12 @@ impl State {
                     .map(|_| crate::Message::Lyrics(Message::Frame)),
             );
         }
+        if self.translation.is_downloading() {
+            list.push(
+                iced::time::every(Duration::from_millis(250))
+                    .map(|_| translation::Message::Frame.into()),
+            );
+        }
         if showing && (self.karaoke || self.dev_share.is_some() || self.dev_sheet.is_some()) {
             list.push(
                 iced::time::every(Duration::from_secs(1))
@@ -693,13 +718,14 @@ impl State {
     }
 
     /// The share card composer or a lyrics sheet over the whole window, while one is open.
-    pub fn overlay(&self) -> Option<Element<'_, Msg>> {
+    pub fn overlay<'a>(&'a self, prefs: &'a SettingsStore) -> Option<Element<'a, Msg>> {
         let (body, close) = match (&self.composer, &self.sheet) {
             (Some(composer), _) => (picker(composer), Message::CloseComposer),
             (None, Some(Sheet::Edit { title, text, .. })) => {
                 (edit_sheet(title, text), Message::CloseSheet)
             }
             (None, Some(Sheet::Search(search))) => (search_sheet(search), Message::CloseSheet),
+            (None, Some(Sheet::Translate)) => (self.translation.sheet(prefs), Message::CloseSheet),
             (None, None) => return None,
         };
         let scrim = mouse_area(
@@ -731,6 +757,12 @@ impl State {
         prefs: &'a SettingsStore,
     ) -> Element<'a, Msg> {
         let mut layers = stack![lines];
+        if let Some(banner) = self.translation.banner() {
+            // Above Re-sync.
+            let below = if self.is_free(video_id) { 66.0 } else { 16.0 };
+            let place = container(banner).padding(Padding::new(16.0).bottom(below));
+            layers = layers.push(place.center_x(Length::Fill).align_bottom(Length::Fill));
+        }
         if self.menu_open {
             let catcher = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                 .on_press(crate::Message::Lyrics(Message::CloseMenu));
@@ -779,14 +811,19 @@ impl State {
             });
         let copied = self.copied.as_deref() == Some(video_id);
         let list = column![
-            menu_action("Edit Lyrics…", Some(Message::EditLyrics)),
-            menu_action("Search Lyrics…", Some(Message::SearchLyrics)),
-            menu_action("Refetch Lyrics", Some(Message::Refetch)),
+            menu_action("Edit Lyrics…", None, Some(Message::EditLyrics)),
+            menu_action("Search Lyrics…", None, Some(Message::SearchLyrics)),
+            menu_action("Refetch Lyrics", None, Some(Message::Refetch)),
             menu_action(
                 if copied { "Copied" } else { "Copy Lyrics" },
+                None,
                 has_lines.then_some(Message::Copy),
             ),
-            menu_action("Share Card…", has_lines.then_some(Message::ShareCard(None))),
+            menu_action(
+                "Share Card…",
+                None,
+                has_lines.then_some(Message::ShareCard(None))
+            ),
             divider(),
             offset,
             switch_row(
@@ -801,6 +838,7 @@ impl State {
                 prefs.romanize_current_track,
                 change(|p, on| p.romanize_current_track = on),
             ),
+            Translation::menu_row(prefs),
             switch_row("Karaoke", karaoke_note, self.karaoke, |on| {
                 crate::Message::Lyrics(Message::Karaoke(on))
             }),
@@ -877,12 +915,18 @@ impl State {
 }
 
 /// One row of the menu, dimmed when it has nothing to do.
-fn menu_action<'a>(label: &'a str, message: Option<Message>) -> Element<'a, Msg> {
+pub(super) fn menu_action<'a>(
+    label: &'a str,
+    state: Option<&'a str>,
+    message: Option<impl Into<Msg>>,
+) -> Element<'a, Msg> {
     let enabled = message.is_some();
-    button(text(label).size(14).font(theme::weight(Weight::Medium)))
+    let title = text(label).size(14).font(theme::weight(Weight::Medium));
+    let state = state.map(|state| text(state).size(13).color(theme::secondary()));
+    button(row![title.width(Length::Fill)].push(state).spacing(8))
         .width(Length::Fill)
         .padding([9, 14])
-        .on_press_maybe(message.map(crate::Message::Lyrics))
+        .on_press_maybe(message.map(Into::into))
         .style(move |_, status| button::Style {
             background: (status == button::Status::Hovered)
                 .then_some(Background::Color(theme::hover())),
@@ -921,7 +965,7 @@ fn menu_panel<'a>(list: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
 }
 
 /// A sheet's panel: solid, rounded, with a title row.
-fn sheet_panel<'a>(
+pub(super) fn sheet_panel<'a>(
     title: &str,
     trailing: Element<'a, Msg>,
     body: Element<'a, Msg>,
@@ -956,7 +1000,11 @@ fn sheet_panel<'a>(
 }
 
 /// A quiet text button of a sheet's header.
-fn sheet_button<'a>(label: &'a str, message: Option<Message>, strong: bool) -> Element<'a, Msg> {
+pub(super) fn sheet_button<'a>(
+    label: &'a str,
+    message: Option<impl Into<Msg>>,
+    strong: bool,
+) -> Element<'a, Msg> {
     let enabled = message.is_some();
     button(text(label).size(14).font(theme::weight(if strong {
         Weight::Bold
@@ -964,7 +1012,7 @@ fn sheet_button<'a>(label: &'a str, message: Option<Message>, strong: bool) -> E
         Weight::Medium
     })))
     .padding([7, 14])
-    .on_press_maybe(message.map(crate::Message::Lyrics))
+    .on_press_maybe(message.map(Into::into))
     .style(move |_, status| button::Style {
         background: Some(Background::Color(match (strong, status) {
             (true, _) if enabled => theme::accent(),
@@ -1136,7 +1184,7 @@ fn divider<'a>() -> Element<'a, Msg> {
     container(line).padding([6, 8]).into()
 }
 
-fn switch_row<'a>(
+pub(super) fn switch_row<'a>(
     label: &'a str,
     note: Option<text::Text<'a>>,
     on: bool,

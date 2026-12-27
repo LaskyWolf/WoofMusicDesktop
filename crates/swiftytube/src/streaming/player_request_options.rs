@@ -5,4 +5,7 @@ pub struct PlayerRequestOptions {
     pub signature_timestamp: Option<i64>,
     /// PoToken for web clients (`serviceIntegrityDimensions`).
     pub po_token: Option<String>,
+    /// A TV sign-in access token; the request then carries it instead of the
+    /// cookies.
+    pub tv_access_token: Option<String>,
 }

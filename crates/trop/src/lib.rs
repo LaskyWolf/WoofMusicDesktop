@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod comments;
+pub mod covers;
 pub mod data;
 pub mod detail;
 pub mod downloads;

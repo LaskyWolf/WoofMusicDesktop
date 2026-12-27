@@ -55,6 +55,15 @@ impl App {
                 }
                 Task::batch([finished, self.note_time_bent(), self.save_defaults()])
             }
+            Message::SetPitch(semitones) => {
+                let finished = self.finish_transition();
+                if self.speed.set_pitch(semitones)
+                    && let Some(player) = &self.services.player
+                {
+                    player.set_pitch(self.speed.pitch_factor());
+                }
+                finished
+            }
             _ => unreachable!("`handle` sends only these here"),
         }
     }
@@ -82,24 +91,62 @@ impl App {
                 }
                 Task::none()
             }
-            Message::MenuPlaylists(list) => {
-                let covers: Vec<_> = list
+            Message::MenuPlaylists(choices) => {
+                let covers: Vec<_> = (choices.playlists)
                     .iter()
                     .filter_map(|(playlist, _)| playlist.thumbnail_url.clone())
                     .collect();
                 if let Some(menu) = &mut self.menu
                     && matches!(menu.page, song_menu::Page::Playlists(None))
                 {
-                    menu.page = song_menu::Page::Playlists(Some(list));
+                    menu.page = song_menu::Page::Playlists(Some(choices.playlists));
+                    menu.having.extend(choices.having);
+                    let song = menu.song.video_id.clone();
+                    let check = self.check_playlists(song, choices.unknown);
+                    return Task::batch([check, self.fetch_covers(covers)]);
                 }
-                self.fetch_covers(covers)
+                Task::none()
+            }
+            Message::MenuPlaylistChecked(song, mut playlists, has) => {
+                let playlist = playlists.remove(0);
+                // The user didn't add or remove it meanwhile.
+                if let Some(menu) = &mut self.menu
+                    && has
+                    && menu.song.video_id == song
+                    && !menu.changing.contains(&playlist)
+                {
+                    menu.having.insert(playlist);
+                }
+                self.check_playlists(song, playlists)
             }
             Message::Likes(liked) => {
                 self.liked = liked;
                 Task::none()
             }
             Message::Like(song, liked) => self.like(*song, liked),
+            Message::SleepSongs(minutes, request, result) => {
+                self.start_sleep(minutes, request, result)
+            }
+            Message::Allow(blocked) => self.change_blocked(|list| match blocked {
+                Blocked::Song(id) => list.allow_song(&id),
+                Blocked::Artist(artist) => list.allow_artist(&artist),
+            }),
             _ => unreachable!("`handle` sends only these here"),
         }
+    }
+
+    /// Looks the song up in playlists never opened here, one at a time, while
+    /// the menu shows them.
+    fn check_playlists(&self, song: String, playlists: Vec<String>) -> Task<Message> {
+        let is_shown = self.menu.as_ref().is_some_and(|menu| {
+            menu.song.video_id == song && matches!(menu.page, song_menu::Page::Playlists(_))
+        });
+        let Some(next) = playlists.first().filter(|_| is_shown) else {
+            return Task::none();
+        };
+        let has = (self.services.clone()).is_in_playlist(next.clone(), song.clone());
+        Task::perform(has, move |has| {
+            Message::MenuPlaylistChecked(song, playlists, has)
+        })
     }
 }

@@ -11,3 +11,4 @@ pub mod sapisid_auth;
 pub mod secure_store;
 pub mod session_importer;
 pub mod session_token_refresher;
+pub mod tv_sign_in;

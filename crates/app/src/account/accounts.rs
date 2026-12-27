@@ -91,6 +91,8 @@ impl App {
                 };
                 Task::batch([
                     load_home(&self.services),
+                    // The Downloads page offers uploads to an account.
+                    self.update_download(downloads::downloads::Msg::Tick),
                     // Ready before its tab opens.
                     self.load_explore(),
                     self.enter(),

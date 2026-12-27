@@ -30,6 +30,11 @@ impl App {
         if let Some(studio) = &self.studio {
             subscriptions.push(studio.subscription());
         }
+        if self.animated.any() {
+            subscriptions.push(
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::AnimatedCoverTick),
+            );
+        }
         subscriptions.push(self.together.subscription());
         subscriptions.push(self.sync.subscription());
         subscriptions.push(self.devices_subscription());
@@ -101,6 +106,7 @@ impl App {
             self.offline_title.moving(),
             self.colors.moving(),
             self.wash.moving(),
+            self.animated.starting(),
             // The pup is never still.
             self.welcome.is_some(),
             self.speed_dial.is_some_and(|dial| dial.moving()),

@@ -243,7 +243,7 @@ pub(super) fn lyrics_report(
     services: &Services,
 ) -> Vec<(&'static str, String)> {
     let lyrics = prefs.lyrics_settings();
-    let providers = LyricsProviderRegistry::all();
+    let providers = LyricsProviderRegistry::all(None);
     let sources: Vec<&str> = lyrics
         .provider_order
         .iter()

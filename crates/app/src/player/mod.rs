@@ -12,8 +12,10 @@ mod panels;
 pub(crate) mod share_card;
 pub(crate) mod skip_glyph;
 pub(crate) mod sleep_glow;
+pub(crate) mod song_fonts;
 pub(crate) mod speed_dial;
 pub(crate) mod transitions;
+pub(crate) mod translation;
 mod transport;
 pub(crate) mod videos;
 pub(crate) mod virtual_list;
@@ -798,8 +800,10 @@ impl App {
         }
         // The dial unfolds downward under the times, keeping its size.
         if face.dial.height > 0.0 {
+            let has_pitch = (self.services.player.as_ref()).is_some_and(|it| it.has_pitch());
             let view = speed_dial::view(
                 self.speed.rate,
+                has_pitch.then_some(self.speed.pitch),
                 (duration > 0.0).then_some(duration - time),
                 u,
             );
@@ -826,12 +830,17 @@ impl App {
 
     /// The song's title, which opens the player, over its artists.
     fn song_words<'a>(&'a self, song: &'a SongItem, face: &Face) -> Element<'a, Message> {
+        let own = (theme::weight(Weight::Bold), face.title);
+        let (font, size) = self.song_title_font(face.title).unwrap_or(own);
+        // The room above the artists stays the same.
+        let size = size.min(face.title * 1.2);
         column![
             self.opens(marquee::marquee(
                 &song.title,
+                size,
                 face.title,
                 face.words.width,
-                theme::weight(Weight::Bold),
+                font,
                 theme::text(),
                 false,
             )),
@@ -963,7 +972,7 @@ impl App {
     /// the artwork or the video, and a note if the video fails.
     fn cover_image(&self, side: f32, corner: f32, fade: f32) -> Element<'_, Message> {
         let artwork = self.current_artwork().map(|artwork| &artwork.image);
-        let video = self.video(1.0);
+        let video = (self.video(1.0)).or_else(|| self.animated.player_video());
         let mut image = stack![].width(Length::Fill).height(Length::Fill);
         if artwork.is_none() && fade == 0.0 {
             let url = self
@@ -997,15 +1006,19 @@ impl App {
             return Space::new().into();
         };
         let size = (15.0 * face.u).max(13.0);
+        let shown = ui::fit(line, face.lyric.width, size);
+        let own = (theme::weight(Weight::Medium), size);
+        let (font, size) = self.lyrics_font(size).unwrap_or(own);
         let alignment = match prefs.lyrics_alignment {
             LyricsAlignment::Left => Alignment::Start,
             LyricsAlignment::Center => Alignment::Center,
             LyricsAlignment::Right => Alignment::End,
         };
         container(
-            text(ui::fit(line, face.lyric.width, size))
+            text(shown)
                 .size(size)
-                .font(theme::weight(Weight::Medium))
+                .font(font)
+                .shaping(text::Shaping::Advanced)
                 .color(Color {
                     a: 0.82,
                     ..theme::text()
@@ -1029,6 +1042,7 @@ impl App {
         // Swift's chip: accent-filled away from 1×; the open dial stands in for it.
         let rate = self.speed.rate;
         let changed = (rate - 1.0).abs() > 0.001;
+        let lit = changed || self.speed.pitch != 0;
         let dial = self.speed_dial.map_or(0.0, |dial| dial.amount());
         let shown = 1.0 - dial.clamp(0.0, 1.0);
         let speed = button(
@@ -1040,7 +1054,7 @@ impl App {
         .on_press_maybe((shown == 1.0).then_some(Message::SpeedDial(true)))
         .style(move |_, status| {
             let white = |a| Color::from_rgba(1.0, 1.0, 1.0, a);
-            let (fill, edge) = if changed {
+            let (fill, edge) = if lit {
                 (
                     Color {
                         a: 0.55,
@@ -1157,6 +1171,8 @@ impl App {
             .lyrics
             .as_ref()
             .filter(|(id, _)| *id == song.video_id)?;
+        let own = (theme::weight(Weight::Bold), size);
+        let (font, size) = self.lyrics_font(size).unwrap_or(own);
         Some(now_playing::LyricsPane {
             lyrics,
             time: self.player.seeking.unwrap_or(self.player.position) - self.lyrics_lag(),
@@ -1164,6 +1180,7 @@ impl App {
             extras: &self.lyrics_extras,
             video_id: &song.video_id,
             size,
+            font,
         })
     }
 
@@ -1560,7 +1577,7 @@ fn volume_row<'a>(volume: f32, u: f32) -> Element<'a, Message> {
     .into()
 }
 
-fn thick_seek(theme: &iced::Theme, status: slider::Status) -> slider::Style {
+pub(crate) fn thick_seek(theme: &iced::Theme, status: slider::Status) -> slider::Style {
     let mut style = crate::seek_style(theme, status);
     style.rail.width = 6.0;
     style.rail.border = Border::default().rounded(3);
