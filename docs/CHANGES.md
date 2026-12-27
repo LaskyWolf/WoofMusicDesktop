@@ -45,7 +45,7 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 ### Playlists
 
 - [x] 2026-11-30: Keep the page's order when a song is moved in a sorted playlist. Came from iOS `3bcd03d`; on desktop since 2026-12-03.
-- [ ] 2026-12-26: Settings → Content → Add Songs to Top (`settings.addSongsToTop`, off by default, synced). Songs added to a playlist in manual order go above the others, in the order they were picked, here and on YouTube Music. A playlist that YouTube Music shows sorted keeps its order. Port `add`, `add_all`, `raise` and `first_manual_row` of `crates/trop/src/library/playlist_song_edits.rs`. Swift files: `Trop/Core/Library/PlaylistSongEdits.swift`, `Trop/Core/Library/TropLibraryStore.swift` (`appendToPlaylist`), `Trop/Core/Settings/SettingsStore.swift`, `Trop/Core/Sync/SyncedSetting.swift`, `Trop/UI/Settings/ContentSettingsView.swift`, and the key in `docs/settings-sync.md`.
+- [x] 2026-12-26: Settings → Content → Add Songs to Top (`settings.addSongsToTop`, off by default, synced). Songs added to a playlist in manual order go above the others, in the order they were picked, here and on YouTube Music. A playlist that YouTube Music shows sorted keeps its order. Port `add`, `add_all`, `raise` and `first_manual_row` of `crates/trop/src/library/playlist_song_edits.rs`. Swift files: `Trop/Core/Library/PlaylistSongEdits.swift`, `Trop/Core/Library/TropLibraryStore.swift` (`appendToPlaylist`), `Trop/Core/Settings/SettingsStore.swift`, `Trop/Core/Sync/SyncedSetting.swift`, `Trop/UI/Settings/ContentSettingsView.swift`, and the key in `docs/settings-sync.md`. Ported in iOS `dc418ef`.
 
 ### Queue
 
@@ -116,7 +116,7 @@ One line per change, grouped by component. Tick it and add the iOS commit once i
 - A playlist that YouTube Music shows sorted, such as newest first, keeps its order.
 - When YouTube Music doesn't accept the move, the song stays at the end of the playlist.
 - Desktop: `crates/trop/src/library/playlist_song_edits.rs` (`raise`, `first_manual_row`), `crates/trop/src/library/trop_library_store.rs` (`prepend_to_playlist`), `crates/trop/src/settings/settings_store.rs`, `crates/trop/src/sync/settings_sync.rs`, `crates/app/src/settings/mod.rs`, `crates/app/src/library/playlist_edit.rs`, `crates/app/src/app/services.rs`.
-- iOS: `port` (see **To port**).
+- iOS: `ported` in `dc418ef`.
 
 ### 2026-12-25 · Keyboard in the full player
 - In the full player, → plays the next song, ← the previous one, and ↑ and ↓ change the volume. Space plays or pauses, as everywhere. Tab moves between the controls, and on a slider with the focus ← and → move it.
