@@ -24,8 +24,8 @@ mod together;
 pub(crate) use account::login;
 pub(crate) use app::{dock, links, services, shell, shortcuts, title_bar, welcome};
 pub(crate) use design::{
-    backdrop, corners, fade, frame, glass, glide, kinetic, liquid, picture, popover, pup,
-    song_menu, stickers, theme, tiles, ui, vote, wash, woof_look,
+    backdrop, corners, fade, frame, glass, glide, kinetic, liquid, page_cover, picture, popover,
+    pup, song_menu, stickers, theme, tiles, title_font, ui, vote, wash, woof_look,
 };
 pub(crate) use detail::{collections, pages};
 pub(crate) use explore::releases;
@@ -55,6 +55,7 @@ use iced::{
     window,
 };
 use swiftytube::streaming::stream_cache::StreamCache;
+use trop::covers::animated_cover_match::AnimatedCoverShape;
 use trop::data::entities::playlist_entity::PlaylistEntity;
 use trop::detail::detail_models::{
     AlbumDetailInfo, ArtistDetailInfo, PlaylistDetailInfo, PodcastDetailInfo,
@@ -396,6 +397,9 @@ struct App {
     /// The player's colours, from that cover.
     colors: now_playing::Colors,
     wash: wash::Wash,
+    song_fonts: player::song_fonts::SongFonts,
+    page_cover: page_cover::PageCover,
+    animated: page_cover::AnimatedCovers,
     /// The dock's platter, and what it marks.
     platter: Option<(liquid::Blob, dock::Spot)>,
     /// The last press on the dock's glass.
@@ -564,6 +568,15 @@ enum Load<T> {
     Failed(String),
 }
 
+impl<T> Load<T> {
+    fn loaded(&self) -> Option<&T> {
+        match self {
+            Self::Loaded(loaded) => Some(loaded),
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+}
+
 /// What Add to Playlist offers.
 #[derive(Debug, Clone, Default)]
 pub struct PlaylistChoices {
@@ -595,6 +608,19 @@ pub enum Message {
     Popover(Option<Popover>),
     /// This picture, blurred for behind its page.
     Wash(String, Option<Arc<wash::Picture>>),
+    /// The genres for the title font of the page with this key. `None` when
+    /// they take long: it gets a font without them until they come.
+    /// The large cover at this address, or `None` if it didn't load.
+    PageCover(String, Option<iced::widget::image::Handle>),
+    /// The video of the animated cover with this key, if there is one.
+    AnimatedCover(
+        page_cover::Place,
+        String,
+        AnimatedCoverShape,
+        Option<std::path::PathBuf>,
+    ),
+    /// Now and then while an animated cover plays.
+    AnimatedCoverTick,
     Resized(Size),
     /// The desktop switched between light and dark.
     SystemTheme(iced::theme::Mode),
@@ -820,7 +846,16 @@ impl App {
         self.follow_disc();
         self.follow_platter();
         let late = self.follow_devices();
-        Task::batch([task, self.follow_video(), changed, self.follow_wash(), late])
+        Task::batch([
+            task,
+            self.follow_video(),
+            changed,
+            self.follow_wash(),
+            self.follow_song_fonts(),
+            self.follow_translation(),
+            self.follow_covers(),
+            late,
+        ])
     }
 
     /// Match Artwork: the accent is the playing song's cover's. The last
@@ -941,6 +976,9 @@ impl App {
             message @ (Message::Search(..)
             | Message::Retry
             | Message::Wash(..)
+            | Message::PageCover(..)
+            | Message::AnimatedCover(..)
+            | Message::AnimatedCoverTick
             | Message::Cover(..)
             | Message::ConnectionChanged
             | Message::PlayQueue(..)
@@ -2140,7 +2178,7 @@ impl App {
             || self.playlist_edit.crop.is_some()
             || self.popovers.open.is_some()
             || self.menu.is_some()
-            || self.lyrics_extras.overlay().is_some()
+            || self.lyrics_extras.overlay(&self.settings.prefs).is_some()
             || collections::overlay(&self.collections, self.window).is_some()
     }
 
@@ -2710,6 +2748,9 @@ mod tests {
             artwork: None,
             colors: now_playing::Colors::default(),
             wash: wash::Wash::default(),
+            song_fonts: Default::default(),
+            page_cover: Default::default(),
+            animated: Default::default(),
             platter: None,
             touch: dock::Touch::REST,
             plays: PlaybackStateService::default(),
@@ -3248,6 +3289,62 @@ mod tests {
         assert_eq!(app.popovers.open, None);
     }
 
+    /// The real window: what the keys send reaches the player.
+    #[test]
+    fn in_the_full_player_the_arrows_change_song_and_space_pauses() {
+        use iced::keyboard::key::Named;
+        use iced_test::simulator::Simulator;
+        // SAFETY: tests set it alike; only the test renderer reads it.
+        unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
+        let mut app = app();
+        let press = |app: &mut App, named: Named| {
+            let event = key(named, false);
+            let (taken, messages) = {
+                let mut ui =
+                    Simulator::with_size(iced::Settings::default(), app.window, app.view());
+                let taken = ui.simulate([iced::Event::Keyboard(event.clone())]);
+                (taken, ui.into_messages().collect::<Vec<_>>())
+            };
+            for message in messages {
+                let _ = app.update(message);
+            }
+            // As `keyboard::listen` does: only what nothing took.
+            let sent = (taken == [iced::event::Status::Ignored])
+                .then(|| shortcuts::shortcut(event))
+                .flatten();
+            if let Some(message) = sent.clone() {
+                let _ = app.update(message);
+            }
+            sent
+        };
+        let songs = ["a", "b", "c"].map(song);
+        app.player.queue.replace_with_radio(&songs, 0);
+        app.stream_volume = Some(0.5);
+        // On a page the arrows move the focus.
+        press(&mut app, Named::ArrowRight);
+        assert_eq!(app.player.queue.index, 0);
+
+        let _ = app.update(Message::ToggleNowPlaying);
+        press(&mut app, Named::ArrowRight);
+        assert_eq!(app.player.queue.index, 1);
+        press(&mut app, Named::ArrowLeft);
+        assert_eq!(app.player.queue.index, 0);
+        press(&mut app, Named::ArrowUp);
+        assert_eq!(app.stream_volume, Some(0.55));
+        press(&mut app, Named::ArrowDown);
+        assert!((app.stream_volume.unwrap() - 0.5).abs() < 0.001);
+        // Tests have no audio to pause: what Space sends is enough.
+        assert!(matches!(
+            press(&mut app, Named::Space),
+            Some(Message::TogglePlay)
+        ));
+
+        // Under a card they move the focus again.
+        let _ = app.update(Message::Key(shortcuts::Key::Help));
+        press(&mut app, Named::ArrowRight);
+        assert_eq!(app.player.queue.index, 0);
+    }
+
     /// A press on an open menu lights the menu's glass, not what's under it.
     #[test]
     fn a_press_on_a_menu_lights_the_menu() {
@@ -3571,6 +3668,34 @@ mod tests {
         app.notice = None;
         let _ = app.update(Message::LinkOpened(first, Err("old".into())));
         assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn a_play_link_plays_what_it_found_or_searches() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let mut app = app();
+        let open = |app: &mut App, link: &str| {
+            let _ = app.update(Message::OpenLink(link.into()));
+            app.link_request
+        };
+        // Nothing has that name: Search, and nothing plays.
+        let request = open(&mut app, "woofmusic://play?q=Halo");
+        let nothing = services::LinkTarget::Search("Halo".into());
+        let _ = app.update(Message::LinkOpened(request, Ok(nothing)));
+        assert_eq!(app.search.submitted(), "Halo");
+        assert!(app.player.song().is_none());
+        // A search link sent meanwhile wins over the album found late.
+        let album = || services::LinkTarget::PlayAll(Arc::new(vec![song("A"), song("B")]));
+        let request = open(&mut app, "woofmusic://play?q=Portal");
+        open(&mut app, "woofmusic://search?q=Celeste");
+        let _ = app.update(Message::LinkOpened(request, Ok(album())));
+        assert!(app.player.song().is_none());
+        // The album plays from its first song, and ends where it ends.
+        let request = open(&mut app, "woofmusic://play?q=Portal");
+        let _ = app.update(Message::LinkOpened(request, Ok(album())));
+        assert_eq!(app.player.song().map(|s| s.video_id.as_str()), Some("A"));
+        assert!(!app.player.queue.is_radio && app.player.queue.songs.len() == 2);
     }
 
     #[test]

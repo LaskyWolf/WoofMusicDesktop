@@ -19,6 +19,9 @@ struct Side {
     far: vec4<f32>,
     // x: the blurred cover's opacity.
     cover: vec4<f32>,
+    // The page's own colour, straight, and 1 when it has one: it fills the
+    // window, under the cover.
+    ground: vec4<f32>,
 }
 
 struct Uniforms {
@@ -78,7 +81,8 @@ fn wash(p: vec2<f32>) -> vec4<f32> {
         let fall = 1.0 - smoothstep(0.0, 1.0, away);
         let glow = page.far.w * fall * fall;
         let tint = mix(page.near.rgb, page.far.rgb, clamp(away, 0.0, 1.0));
-        let both = vec4<f32>(picture * under, under) * (1.0 - glow) + vec4<f32>(tint * glow, glow);
+        let top = vec4<f32>(picture * under, under) * (1.0 - glow) + vec4<f32>(tint * glow, glow);
+        let both = top + vec4<f32>(page.ground.rgb, 1.0) * page.ground.a * (1.0 - top.a);
         sum += both * page.near.w;
     }
     if (sum.a <= 0.0) {

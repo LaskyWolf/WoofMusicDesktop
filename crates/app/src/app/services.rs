@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::SystemTime;
 
 use iced::widget::image;
@@ -26,6 +27,8 @@ use swiftytube::streaming::stream_resolver::{StreamResolveOptions, StreamResolve
 use swiftytube::sync::incremental_sync_service::IncrementalSyncService;
 use swiftytube::sync::library_sync_store::LibrarySyncStore;
 use swiftytube::sync::playlist_detail_service::PlaylistDetailService;
+use trop::covers::animated_cover_match::{AnimatedCoverQuery, AnimatedCoverShape};
+use trop::covers::animated_covers::AnimatedCovers;
 use trop::data::database_service::{DatabaseService, LibrarySongSort, TopPeriod};
 use trop::data::entities::format_entity::FormatEntity;
 use trop::data::entities::playlist_entity::PlaylistEntity;
@@ -49,6 +52,7 @@ use trop::player::lyrics::lyrics_service::{LyricLine, LyricsService, LyricsSong}
 use trop::player::lyrics::lyrics_view::{self, InstrumentalGap};
 use trop::player::lyrics::providers::lyrics_provider::LyricsQuery;
 use trop::player::lyrics::romanizer::lyrics_romanizer::LyricsRomanizer;
+use trop::player::lyrics::translator::{self, Outcome};
 use trop::player::music_videos::VIDEO_FILTER;
 use trop::player::now_playing::Queue;
 use trop::player::playback_state_service::{PlayRecord, save};
@@ -61,6 +65,8 @@ use trop::search::search_view_model;
 use trop::comments::comments_service::CommentsService;
 use trop::data::cover_cache::CoverCache;
 use trop::detail::artist_kind_service;
+use trop::detail::page_fonts;
+use trop::detail::title_font::PageFacts;
 use trop::downloads::download_covers::LocalSong;
 use trop::downloads::download_manager::{DownloadManager, Resolved};
 use trop::downloads::downloaded_collections::{DownloadedCollections, SavedPlaylist};
@@ -77,6 +83,7 @@ use crate::account::tv;
 use crate::crate_dig::Record;
 use crate::wash::Picture;
 use crate::{Detail, PlaylistChoices, Route, ui};
+use trop::detail::page_look::CoverTones;
 use trop::integrations::odesli::odesli::Odesli;
 use trop::utilities::music_link::{self, MusicLink};
 
@@ -94,6 +101,10 @@ pub enum LinkTarget {
     Route(Route),
     /// A radio that starts on the linked song.
     Play(Arc<Vec<SongItem>>, usize),
+    /// An album or playlist, from its first song.
+    PlayAll(Arc<Vec<SongItem>>),
+    /// Nothing to play has this name: Search shows what there is.
+    Search(String),
 }
 
 /// What the Song Details page adds to the song row.
@@ -117,6 +128,7 @@ pub struct Services {
     providers: StreamResolveProviders,
     http: reqwest::Client,
     covers: CoverCache,
+    animated_covers: AnimatedCovers,
     /// A song's YouTube comments.
     pub comments: Arc<CommentsService>,
     /// The app's copy, for the requests that read a setting.
@@ -220,6 +232,13 @@ impl Services {
             },
             http: Session::client(),
             covers: CoverCache(dirs::cache_dir().map(|dir| dir.join("WoofMusic").join("Covers"))),
+            animated_covers: AnimatedCovers::new(
+                dirs::cache_dir()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("WoofMusic")
+                    .join("AnimatedCovers"),
+                Session::client(),
+            ),
             settings: Default::default(),
             song_order: Default::default(),
         })
@@ -283,6 +302,27 @@ impl Services {
         })
         .await
         .ok_or_else(|| "Romanizing the lyrics failed".to_owned())
+    }
+
+    /// The lines in the language `to`, translated on this computer.
+    pub async fn translate(
+        self: Arc<Self>,
+        lyrics: Arc<Lyrics>,
+        to: &'static str,
+    ) -> Result<Outcome, String> {
+        let lines: Vec<String> = lyrics.lines.iter().map(|it| it.text.clone()).collect();
+        blocking(move || translator::translate(&lines, to))
+            .await
+            .unwrap_or_else(|| Err("The translator stopped.".to_owned()))
+    }
+
+    /// Counts the bytes it gets in `done`.
+    pub async fn download_languages(
+        self: Arc<Self>,
+        route: translator::Route,
+        done: Arc<AtomicU64>,
+    ) -> Result<(), String> {
+        translator::download(&self.http, route, &done).await
     }
 
     /// Asks the providers again, replacing an edited or picked copy.
@@ -474,6 +514,9 @@ impl Services {
     /// A picture from the web, or saved from it. A song from the user's files
     /// has none there.
     async fn picture(&self, url: String, px: i64) -> Option<Vec<u8>> {
+        if url == LIKED_COVER {
+            return Some(include_bytes!("../../assets/liked-cover.png").to_vec());
+        }
         if LocalSong::is_local(&url) {
             return None;
         }
@@ -753,6 +796,24 @@ impl Services {
         })
         .await
         .flatten()
+    }
+
+    /// A page's big cover, whole: `artwork` crops the black of a dark one. Its
+    /// pixels, as `bleed` needs.
+    pub async fn page_artwork(self: Arc<Self>, url: String) -> Option<image::Handle> {
+        const PX: i64 = 1000;
+        let cover = self.cover(url, PX).await?;
+        blocking(move || pixels(cover)).await.flatten()
+    }
+
+    /// The video of an album's official animated cover, if it has one.
+    pub async fn animated_cover(
+        self: Arc<Self>,
+        query: AnimatedCoverQuery,
+        shape: AnimatedCoverShape,
+    ) -> Option<std::path::PathBuf> {
+        let (country, _) = self.settings().locale();
+        self.animated_covers.video(&query, shape, &country).await
     }
 
     /// Swift `LibraryView.loadContent`: what the library tab shows, from the database.
@@ -1266,6 +1327,11 @@ impl Services {
         artist_kind_service::kind(&self.http, &name).await
     }
 
+    /// Saves the font picked for a title and looks up its artists' genres.
+    pub async fn settle_title_font(self: Arc<Self>, facts: PageFacts) {
+        page_fonts::settle(&self.http, facts).await;
+    }
+
     /// A podcast page was read: remembers its episodes and, with Auto-Download
     /// New Episodes on, returns the newest ten never seen before.
     pub async fn new_episodes(
@@ -1361,6 +1427,25 @@ impl Services {
                 Ok(LinkTarget::Play(Arc::new(songs), index))
             }
             _ => Err(unavailable().to_owned()),
+        }
+    }
+
+    /// What a `woofmusic://play` link opens: the album or playlist `text`
+    /// names, or Search, which also says what went wrong and can try again.
+    pub async fn play_named(self: Arc<Self>, text: String) -> LinkTarget {
+        let sections = self.web_search(&text, None).await.unwrap_or_default();
+        let route = match search_view_model::named_collection(&sections, &text) {
+            Some(YTItem::Album(album)) => Route::Album(album.browse_id.clone()),
+            Some(YTItem::Playlist(playlist)) => Route::Playlist(playlist.id.clone()),
+            _ => return LinkTarget::Search(text),
+        };
+        match self.load_detail(route).await {
+            Ok(Detail::Album { songs, .. } | Detail::Playlist { songs, .. })
+                if songs.iter().any(SongItem::is_available) =>
+            {
+                LinkTarget::PlayAll(songs)
+            }
+            _ => LinkTarget::Search(text),
         }
     }
 
@@ -1472,7 +1557,10 @@ impl Services {
         adds: bool,
     ) -> Result<(), String> {
         let result = if adds {
-            PlaylistSongEdits::add_all(&self.sync, &songs, &playlist_id).await
+            {
+                let on_top = self.settings().add_songs_to_top;
+                PlaylistSongEdits::add_all(&self.sync, &songs, &playlist_id, on_top).await
+            }
         } else {
             let mut result = Ok(());
             for song in &songs {
@@ -1752,6 +1840,19 @@ fn lyrics_song(song: &SongItem) -> LyricsSong {
     }
 }
 
+/// The address of the app's own cover of Liked Songs, a heart sticker on pink.
+pub const LIKED_COVER: &str = "woofmusic:liked-cover";
+
+/// A picture decoded, all of it.
+fn pixels(cover: image::Handle) -> Option<image::Handle> {
+    let image::Handle::Bytes(_, bytes) = &cover else {
+        return Some(cover);
+    };
+    let picture = ::image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = picture.dimensions();
+    Some(image::Handle::from_rgba(width, height, picture.into_raw()))
+}
+
 /// The middle of a picture, without its black bars.
 fn square(bytes: &[u8]) -> Option<::image::RgbaImage> {
     let picture = ::image::load_from_memory(bytes).ok()?.into_rgba8();
@@ -1762,8 +1863,12 @@ fn square(bytes: &[u8]) -> Option<::image::RgbaImage> {
 
 /// Primary and secondary colours of a cover.
 fn colors_of(cover: &::image::RgbaImage) -> [Rgb; 2] {
-    let tiny = ::image::imageops::resize(cover, 8, 8, ::image::imageops::FilterType::Triangle);
-    colors::extract_dominant_colors(&tiny)
+    colors::extract_dominant_colors(&tiny(cover))
+}
+
+/// `cover` scaled down to its few colours.
+fn tiny(cover: &::image::RgbaImage) -> ::image::RgbaImage {
+    ::image::imageops::resize(cover, 8, 8, ::image::imageops::FilterType::Triangle)
 }
 
 /// The colours of a cover that's on a list.
@@ -1798,8 +1903,8 @@ pub async fn wash_picture(cover: image::Handle) -> Option<Arc<Picture>> {
         );
         Some(Arc::new(Picture {
             pixels: imageops::blur(&small, Picture::BLUR).into_raw(),
-            colors: colors_of(&cover)
-                .map(|[r, g, b]| iced::Color::from_rgb(r as f32, g as f32, b as f32)),
+            colors: colors_of(&cover).map(crate::theme::from_rgb),
+            tones: CoverTones::new(&tiny(&cover)),
         }))
     });
     found.await.flatten()
@@ -2136,6 +2241,7 @@ impl Services {
             providers: StreamResolveProviders::none(),
             http: Session::client(),
             covers: CoverCache(None),
+            animated_covers: AnimatedCovers::new(dir.join("AnimatedCovers"), Session::client()),
             settings: Default::default(),
             song_order: Default::default(),
         })
@@ -2157,6 +2263,23 @@ mod tests {
         let bot = refused("Sign in to confirm you\u{2019}re not a bot");
         assert!(bot.is_network && bot.message.starts_with("YouTube is blocking"));
         assert!(!refused("Video unavailable").is_network);
+    }
+
+    #[test]
+    fn a_dark_covers_black_stays_on_its_page() {
+        let mut cover = ::image::RgbaImage::from_pixel(40, 40, ::image::Rgba([0, 0, 0, 255]));
+        for (x, y) in (15..25).flat_map(|x| (15..25).map(move |y| (x, y))) {
+            cover.put_pixel(x, y, ::image::Rgba([255; 4]));
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        cover
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .expect("a PNG");
+        let shown = pixels(image::Handle::from_bytes(png.into_inner()));
+        let Some(image::Handle::Rgba { width, height, .. }) = shown else {
+            panic!("not pixels");
+        };
+        assert_eq!((width, height), (40, 40));
     }
 
     #[test]

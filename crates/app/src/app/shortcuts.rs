@@ -5,6 +5,7 @@ use iced::keyboard::{self, key::Named};
 use iced::widget::{column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Element, Length, Padding, Task};
 
+use crate::design::focus;
 use crate::popover::Popover;
 use crate::*;
 
@@ -21,6 +22,8 @@ pub enum Key {
     NowPlaying,
     /// Opens it, or closes it when it's open.
     Panel(Panel),
+    /// On its own: another song or the volume, in the full player.
+    Arrow(Named),
     Help,
 }
 
@@ -29,7 +32,7 @@ const VOLUME: f32 = 0.05;
 
 /// Every shortcut, as the card shows them. Keys joined by a space are pressed
 /// together.
-const LIST: [(&str, &[(&str, &str)]); 3] = [
+const LIST: [(&str, &[(&str, &str)]); 4] = [
     (
         "Playback",
         &[
@@ -47,6 +50,16 @@ const LIST: [(&str, &[(&str, &str)]); 3] = [
         ],
     ),
     (
+        "In the full player",
+        &[
+            ("Next song", "→"),
+            ("Previous song", "←"),
+            ("Volume up", "↑"),
+            ("Volume down", "↓"),
+            ("Full-screen cover", "F"),
+        ],
+    ),
+    (
         "Go to",
         &[
             ("Home", "Ctrl 1"),
@@ -59,7 +72,6 @@ const LIST: [(&str, &[(&str, &str)]); 3] = [
             ("Now Playing", "N"),
             ("Lyrics", "Y"),
             ("Up Next", "Q"),
-            ("Full-screen cover", "F11"),
         ],
     ),
     (
@@ -101,6 +113,11 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
             (Named::ArrowLeft, false, true) => Some(Key::SeekBy(-SEEK)),
             (Named::ArrowUp, true, false) => Some(Key::VolumeBy(VOLUME)),
             (Named::ArrowDown, true, false) => Some(Key::VolumeBy(-VOLUME)),
+            (Named::ArrowUp | Named::ArrowDown, false, false) => Some(Key::Arrow(named)),
+            // Held, it would run through the songs.
+            (Named::ArrowLeft | Named::ArrowRight, false, false) if !repeat => {
+                Some(Key::Arrow(named))
+            }
             _ => None,
         };
         if key.is_some() && !modifiers.alt() {
@@ -142,6 +159,7 @@ pub fn shortcut(event: keyboard::Event) -> Option<Message> {
                 "y" => Message::Key(Key::Lyrics),
                 "q" => Message::Key(Key::Queue),
                 "n" => Message::Key(Key::NowPlaying),
+                "f" => Message::FullscreenCover(true),
                 "b" => Message::Key(Key::Panel(Panel::Board)),
                 "h" => Message::Key(Key::Panel(Panel::Recent)),
                 _ => return None,
@@ -165,10 +183,24 @@ fn named_shortcut(named: Named, modifiers: keyboard::Modifiers) -> Option<Messag
 }
 
 impl App {
-    /// Whether Tab and the arrows move the focus. On the board being edited
-    /// they move its tiles.
-    pub(crate) fn keys_move_focus(&self) -> bool {
-        !self.board.editing() || self.now_playing || self.popup_open()
+    /// Which keys move the focus. On the board being edited they move its
+    /// tiles; in the full player the arrows control the music.
+    pub(crate) fn focus_keys(&self) -> focus::Keys {
+        if self.in_full_player() {
+            focus::Keys::Tab
+        } else if self.board.editing() && !self.now_playing && !self.popup_open() {
+            focus::Keys::Off
+        } else {
+            focus::Keys::All
+        }
+    }
+
+    /// The full player is open, with nothing over it.
+    fn in_full_player(&self) -> bool {
+        self.now_playing
+            && !self.popup_open()
+            && self.welcome.is_none()
+            && !self.speed_dial.is_some_and(|dial| dial.open)
     }
 
     pub(crate) fn press_key(&mut self, key: Key) -> Task<Message> {
@@ -181,6 +213,12 @@ impl App {
                 let to = (from + by).clamp(0.0, self.player.duration);
                 self.update(Message::SeekTo(to))
             }
+            Key::Arrow(arrow) if self.in_full_player() => self.update(match arrow {
+                Named::ArrowRight => Message::Next,
+                Named::ArrowLeft => Message::Previous,
+                Named::ArrowUp => Message::Key(Key::VolumeBy(VOLUME)),
+                _ => Message::Key(Key::VolumeBy(-VOLUME)),
+            }),
             Key::VolumeBy(by) => match self.stream_volume {
                 Some(volume) => {
                     self.update(Message::SetStreamVolume((volume + by).clamp(0.0, 1.0)))
@@ -357,6 +395,8 @@ mod tests {
         ));
         assert!(press("s", "s", none, true).is_none());
         assert!(press("→", "→", Modifiers::COMMAND, true).is_none());
+        assert!(press("→", "→", none, true).is_none());
+        assert!(press("↑", "↑", none, true).is_some());
         assert!(press("→", "→", Modifiers::SHIFT, true).is_some());
         assert!(press("↑", "↑", Modifiers::COMMAND, true).is_some());
         assert!(press("s", "s", Modifiers::ALT, false).is_none());

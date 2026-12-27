@@ -328,7 +328,11 @@ impl State {
                             .map(|s| ui::songs_of(&s.items))
                             .find(|songs| !songs.is_empty())
                     {
-                        tasks.push(Task::done(Message::PlayQueue(songs, 0)));
+                        let play = Task::done(Message::PlayQueue(songs, 0));
+                        tasks.push(match std::env::var("WOOF_NOW_PLAYING") {
+                            Ok(_) => play.chain(Task::done(Message::ToggleNowPlaying)),
+                            Err(_) => play,
+                        });
                     }
                 }
                 self.results = Some(crate::loaded(result));

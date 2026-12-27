@@ -10,6 +10,7 @@ base64 = "0.22.1"
 fastrand = "2"
 flate2 = "1.1.11"
 form_urlencoded = "1.2.2"
+fxtranslate = { version = "0.5.1", features = ["discovery"] }
 hkdf = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jiff = "0.2.46"
@@ -26,10 +27,16 @@ sha2 = "0.11"
 # float_roundtrip: a synced number is saved again exactly as it came.
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 swiftytube = { path = "../swiftytube" }
+sys-locale = "0.3.2"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+whatlang = "0.18.0"
+
+# Without a C++ compiler's help: slower, and the same translations.
+[target.'cfg(windows)'.dependencies]
+fxtranslate = { version = "0.5.1", features = ["portable"] }
 
 [dev-dependencies]
 keyring-core = "1.0.1"

@@ -103,6 +103,16 @@ impl TropLibraryStore {
         )
     }
 
+    /// Saves a song as the first of a playlist, unless it's in there.
+    pub fn prepend_to_playlist(&self, song_id: &str, playlist_id: &str) -> Result<(), StoreError> {
+        self.execute(
+            "INSERT OR IGNORE INTO playlist_song_map (playlist_id, song_id, position) \
+             SELECT ?1, ?2, COALESCE(MIN(position) - 1, 0) FROM playlist_song_map \
+             WHERE playlist_id = ?1",
+            [playlist_id, song_id],
+        )
+    }
+
     /// The playlists that hold every one of these songs, as saved here.
     pub fn playlists_containing(&self, song_ids: &[String]) -> Result<HashSet<String>, StoreError> {
         let ids: HashSet<&String> = song_ids.iter().collect();

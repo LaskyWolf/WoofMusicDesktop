@@ -26,6 +26,24 @@ impl State {
                 ]),
             ),
             (
+                "Covers",
+                "Albums, playlists, artists, podcasts and Downloads take their colours from the cover. Title Fonts gives each page a font that fits its title and its music, and the playing song's title and lyrics too. Animated covers come from Apple Music, for albums that have one. Each is a download of about 8 MB.",
+                group(vec![
+                    plain(
+                        "Cover Colors on Pages",
+                        self.toggle(self.prefs.cover_pages, |p, on| p.cover_pages = on),
+                    ),
+                    plain(
+                        "Title Fonts",
+                        self.toggle(self.prefs.title_fonts, |p, on| p.title_fonts = on),
+                    ),
+                    plain(
+                        "Animated Covers",
+                        self.toggle(self.prefs.animated_covers, |p, on| p.animated_covers = on),
+                    ),
+                ]),
+            ),
+            (
                 "Glass",
                 "Clear shows more of what's behind the glass. Tinted makes it frostier and easier to read.",
                 group(vec![self.glass_frost()]),

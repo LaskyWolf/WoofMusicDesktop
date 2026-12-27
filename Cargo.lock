@@ -1951,6 +1951,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fxtranslate"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6685923b31c98917c0033e92a0a8f37bda5a7dfb8b55a6bf75e43f9bca044da8"
+dependencies = [
+ "cc",
+ "memmap2",
+ "ruzstd",
+ "sha2 0.10.9",
+ "tinyjson",
+]
+
+[[package]]
 name = "gdk"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2421,6 +2434,8 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -5455,6 +5470,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzstd"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fad02996bfc73da3e301efe90b1837be9ed8f4a462b6ed410aa35d00381de89f"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6014,7 +6038,7 @@ dependencies = [
 
 [[package]]
 name = "swiftytube"
-version = "2.2.1"
+version = "2.3.0"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -6349,6 +6373,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyjson"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ab95735ea2c8fd51154d01e39cf13912a78071c2d89abc49a7ef102a7dd725a"
+
+[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6576,7 +6606,7 @@ dependencies = [
 
 [[package]]
 name = "trop"
-version = "2.2.1"
+version = "2.3.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -6584,6 +6614,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-util",
+ "fxtranslate",
  "hkdf",
  "image",
  "jiff",
@@ -6600,9 +6631,11 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "swiftytube",
+ "sys-locale",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "whatlang",
 ]
 
 [[package]]
@@ -6636,6 +6669,16 @@ dependencies = [
  "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "twox-hash"
+version = "1.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97fee6b57c6a41524a810daee9286c02d7752c4253064d0b05472833a438f675"
+dependencies = [
+ "cfg-if",
+ "static_assertions",
 ]
 
 [[package]]
@@ -7368,6 +7411,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "whatlang"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e8f38b596e2a359b755342473520a99421e43658548c79489ee221b728c107"
+dependencies = [
+ "hashbrown 0.15.5",
+]
+
+[[package]]
 name = "widestring"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7886,7 +7938,7 @@ dependencies = [
 
 [[package]]
 name = "woofmusic"
-version = "2.2.1"
+version = "2.3.0"
 dependencies = [
  "arboard",
  "dirs",

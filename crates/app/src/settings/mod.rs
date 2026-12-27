@@ -816,6 +816,15 @@ impl State {
                 ]),
             ),
             (
+                "Playlists",
+                "Songs you add go above the others, not at the end. Playlists that YouTube Music sorts, such as newest first, keep their order.",
+                group(vec![toggle_row(
+                    "Add Songs to Top",
+                    prefs.add_songs_to_top,
+                    |p, on| p.add_songs_to_top = on,
+                )]),
+            ),
+            (
                 "Region",
                 "The country YouTube Music answers for: charts, Explore and Home.",
                 group(vec![plain(

@@ -4,13 +4,18 @@
 //! pages only have the glow, around its photo. Pages without a picture keep
 //! the plain backdrop. `fade` draws it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iced::{Color, Point, Task};
+use trop::detail::page_fonts;
+use trop::detail::page_look::{CoverTones, PageLook};
+use trop::detail::title_font::{PageFacts, TitleStyle};
+use trop::network::models::yt_item::SongItem;
 
 use crate::glide::Glide;
-use crate::{App, Detail, Load, Message, Route, services, title_bar, ui};
+use crate::{App, Detail, Message, Route, pages, services, theme, title_bar, title_font, ui};
 
 const FADE: Duration = Duration::from_millis(700);
 
@@ -34,6 +39,8 @@ pub struct Picture {
     pub pixels: Vec<u8>,
     /// The two colours that stand out.
     pub colors: [Color; 2],
+    /// What its page is painted from.
+    pub tones: Option<CoverTones>,
 }
 
 impl Picture {
@@ -79,6 +86,8 @@ pub fn readable(color: Color, light: bool) -> Color {
 pub enum Face {
     /// The one in the page's header.
     Header,
+    /// The one in the header of a page painted in the cover's colours.
+    Page,
     /// The account's photo in the top bar.
     Badge,
 }
@@ -115,6 +124,22 @@ pub struct Side {
     pub shown: f32,
     /// The blurred cover's.
     pub opacity: f32,
+    /// The page's colours: they fill the window, and there's no glow.
+    pub look: Option<PageLook>,
+}
+
+impl Side {
+    /// The blurred cover for the theme, toned down as far as its text needs.
+    pub fn pixels(&self, light: bool) -> Vec<u8> {
+        let Some(look) = self.look else {
+            return self.picture.readable(light);
+        };
+        let toned = |part: u8| (f64::from(part) * look.backdrop_brightness).round() as u8;
+        let pixels = self.picture.pixels.as_chunks::<4>().0.iter();
+        pixels
+            .flat_map(|&[r, g, b, a]| [toned(r), toned(g), toned(b), a])
+            .collect()
+    }
 }
 
 /// What one frame shows.
@@ -135,6 +160,10 @@ pub struct Wash {
     /// From the first side to the second.
     turn: Glide,
     shown: Glide,
+    /// The colours of the covers seen since the app opened, by address.
+    tones: HashMap<String, CoverTones>,
+    /// The title's font of each page opened, by the page's key.
+    fonts: HashMap<String, TitleStyle>,
 }
 
 impl Default for Wash {
@@ -145,6 +174,8 @@ impl Default for Wash {
             sides: [None, None],
             turn: Glide::at(0.0),
             shown: Glide::at(0.0),
+            tones: HashMap::new(),
+            fonts: HashMap::new(),
         }
     }
 }
@@ -174,14 +205,20 @@ impl Wash {
         let (shown, turn) = (self.shown.value(), self.turn.value());
         [(0, 1.0 - turn), (1, turn)].map(|(index, part)| {
             let (picture, face) = self.sides[index].as_ref()?;
-            (shown * part > 0.0).then(|| Side {
-                picture: picture.clone(),
-                spot: spot(*face),
-                shown: shown * part,
-                opacity: match face {
-                    Face::Header => OPACITY,
-                    Face::Badge => 0.0,
-                },
+            (shown * part > 0.0).then(|| {
+                let tones = picture.tones.filter(|_| *face == Face::Page);
+                let look = tones.map(|tones| PageLook::new(&tones, !theme::light()));
+                Side {
+                    picture: picture.clone(),
+                    spot: spot(*face),
+                    shown: shown * part,
+                    opacity: match (face, look) {
+                        (Face::Badge, _) => 0.0,
+                        (_, Some(look)) => look.backdrop_opacity as f32,
+                        (_, None) => OPACITY,
+                    },
+                    look,
+                }
             })
         })
     }
@@ -199,7 +236,7 @@ impl App {
         Look {
             sides: self.wash.sides(|face| match face {
                 // Every header's is in the same place.
-                Face::Header => on_page(
+                Face::Header | Face::Page => on_page(
                     ui::CONTENT_PADDING.left + ui::HEADER_COVER / 2.0,
                     ui::HEADER_COVER,
                     240.0,
@@ -216,6 +253,29 @@ impl App {
 
     /// After every message: it follows the page.
     pub(crate) fn follow_wash(&mut self) -> Task<Message> {
+        Task::batch([self.follow_cover(), self.follow_font()])
+    }
+
+    /// Gives the open page's title its font, once the page is there.
+    fn follow_font(&mut self) -> Task<Message> {
+        let route = self.route();
+        let page = route.key().filter(|key| !self.wash.fonts.contains_key(key));
+        let found = page.and_then(|key| {
+            let facts = self.page_facts(route, self.details.get(&key)?.loaded()?)?;
+            Some((key, facts))
+        });
+        let Some((key, facts)) = found else {
+            return Task::none();
+        };
+        let (style, is_new) = page_fonts::font(&key, &facts);
+        self.wash.fonts.insert(key, style);
+        if !is_new {
+            return Task::none();
+        }
+        Task::future(self.services.clone().settle_title_font(facts)).discard()
+    }
+
+    fn follow_cover(&mut self) -> Task<Message> {
         let cover = self.wash_cover().map(str::to_owned);
         let mut fetch = Task::none();
         if cover != self.wash.cover {
@@ -241,27 +301,129 @@ impl App {
     pub(crate) fn wash_found(&mut self, url: &str, picture: Option<Arc<Picture>>) {
         let face = match self.route() {
             Route::SettingsTab(_) | Route::Equalizer => Face::Badge,
+            Route::Album(_)
+            | Route::Podcast(_)
+            | Route::Playlist(_)
+            | Route::Artist(_)
+            | Route::LikedSongs
+            | Route::TopSongs
+            | Route::Uploads
+            | Route::Downloads
+                if self.settings.prefs.cover_pages =>
+            {
+                Face::Page
+            }
             _ => Face::Header,
         };
+        if let Some(tones) = picture.as_ref().and_then(|picture| picture.tones) {
+            self.wash.tones.insert(url.to_owned(), tones);
+        }
         self.wash.found(url, picture, face);
+    }
+
+    /// What the page says about its music, for its title's font. `None` for a
+    /// page that keeps the app's own font.
+    fn page_facts(&self, route: &Route, detail: &Detail) -> Option<PageFacts> {
+        if !self.settings.prefs.title_fonts {
+            return None;
+        }
+        let tones = cover_of(route, detail).and_then(|url| self.wash.tones.get(url));
+        let title = title_of(route, detail)?;
+        let titles = |songs: &[SongItem]| -> Vec<String> {
+            songs.iter().map(|song| song.title.clone()).collect()
+        };
+        let singers = |songs: &[SongItem]| -> Vec<String> {
+            let first = songs.iter().filter_map(|song| song.artists.first());
+            first.map(|artist| artist.name.clone()).collect()
+        };
+        let (id, artists, songs) = match detail {
+            Detail::Album { info, songs } => {
+                let own = info.artists.iter().map(|artist| artist.name.clone());
+                (info.browse_id.as_str(), own.collect(), titles(songs))
+            }
+            Detail::Playlist { info, songs } => {
+                (info.playlist_id.as_str(), singers(songs), titles(songs))
+            }
+            // A listener's name could match an unrelated MusicBrainz artist.
+            Detail::Artist { info, .. } => {
+                let own = info.has_music().then(|| info.name.clone());
+                let songs = info.songs.iter().map(|song| song.title.clone());
+                (
+                    info.browse_id.as_str(),
+                    own.into_iter().collect(),
+                    songs.collect(),
+                )
+            }
+            // So could a show's.
+            Detail::Podcast { info, .. } => (info.browse_id.as_str(), Vec::new(), Vec::new()),
+            // Without an id, as on iOS, so both apps pick the same font.
+            Detail::Songs(songs) => ("", singers(songs), titles(songs)),
+            Detail::Mood(_) => return None,
+        };
+        Some(PageFacts::new(
+            id,
+            title,
+            artists.iter().map(String::as_str),
+            songs.iter().map(String::as_str),
+            tones,
+        ))
+    }
+
+    /// The colours and title font of a page.
+    pub(crate) fn page_style(&self, route: &Route, detail: &Detail) -> theme::PageStyle {
+        let Some(title) = title_of(route, detail) else {
+            return theme::PageStyle::default();
+        };
+        let prefs = &self.settings.prefs;
+        let tones = cover_of(route, detail).and_then(|url| self.wash.tones.get(url));
+        let font = (route.key()).and_then(|key| self.wash.fonts.get(&key).copied());
+        theme::PageStyle {
+            cover: self.big_cover(route, detail),
+            colors: (tones.filter(|_| prefs.cover_pages))
+                .map(|tones| PageLook::new(tones, !theme::light()).into()),
+            title: (font.filter(|_| prefs.title_fonts))
+                .and_then(|font| title_font::styled(font, title, ui::HEADER_TITLE)),
+        }
     }
 
     fn wash_cover(&self) -> Option<&str> {
         match self.route() {
             // No page glows with the profile photo.
             Route::Profile | Route::SettingsTab(_) | Route::Equalizer => None,
-            route => match self.details.get(&route.key()?)? {
-                Load::Loaded(detail) => match detail.as_ref() {
-                    Detail::Album { info, .. } => info.thumbnail_url.as_deref(),
-                    Detail::Artist { info, .. } => info.thumbnail_url.as_deref(),
-                    Detail::Podcast { info, .. } => info.thumbnail_url.as_deref(),
-                    Detail::Playlist { info, songs } => (info.thumbnail_url.as_deref())
-                        .or_else(|| songs.first()?.thumbnail_url.as_deref()),
-                    Detail::Mood(_) | Detail::Songs(_) => None,
-                },
-                _ => None,
-            },
+            route => cover_of(route, self.details.get(&route.key()?)?.loaded()?),
         }
+    }
+}
+
+pub(crate) fn cover_of<'a>(route: &Route, detail: &'a Detail) -> Option<&'a str> {
+    match detail {
+        Detail::Playlist { info, .. } if ui::is_liked(&info.playlist_id) => {
+            Some(services::LIKED_COVER)
+        }
+        Detail::Songs(_) if *route == Route::LikedSongs => Some(services::LIKED_COVER),
+        Detail::Songs(songs) if pages::own_list_title(route).is_some() => {
+            songs.first()?.thumbnail_url.as_deref()
+        }
+        Detail::Album { info, .. } => info.thumbnail_url.as_deref(),
+        Detail::Artist { info, .. } => info.thumbnail_url.as_deref(),
+        Detail::Podcast { info, .. } => info.thumbnail_url.as_deref(),
+        Detail::Playlist { info, songs } => {
+            (info.thumbnail_url.as_deref()).or_else(|| songs.first()?.thumbnail_url.as_deref())
+        }
+        Detail::Mood(_) | Detail::Songs(_) => None,
+    }
+}
+
+/// The title of a page that takes its style from its cover and its music;
+/// `None` for the others.
+fn title_of<'a>(route: &Route, detail: &'a Detail) -> Option<&'a str> {
+    match detail {
+        Detail::Album { info, .. } => Some(&info.title),
+        Detail::Playlist { info, .. } => Some(&info.title),
+        Detail::Artist { info, .. } => Some(&info.name),
+        Detail::Podcast { info, .. } => Some(&info.title),
+        Detail::Songs(_) => pages::own_list_title(route),
+        Detail::Mood(_) => None,
     }
 }
 
@@ -273,6 +435,7 @@ mod tests {
         Arc::new(Picture {
             pixels: Vec::new(),
             colors: [Color::WHITE; 2],
+            tones: None,
         })
     }
 

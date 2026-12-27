@@ -109,8 +109,8 @@ impl App {
                 self.skip.start(false);
                 self.next()
             }
-            // F11 opens it, with the video when one plays; a click, Escape or
-            // F11 again close it. It covers the whole screen while it's open.
+            // F or F11 opens it, with the video when one plays; a click, Escape
+            // or the key again close it. It covers the whole screen while it's open.
             Message::FullscreenCover(open) => {
                 // The cover zooms first, then `LooksFrame` makes the window
                 // full screen; closing leaves full screen, then zooms back.

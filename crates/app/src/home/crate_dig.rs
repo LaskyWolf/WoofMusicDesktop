@@ -751,7 +751,7 @@ impl Dig {
     fn dragged(&self, press: &Press) -> Option<f32> {
         let distance = press.moved.x.hypot(press.moved.y);
         (distance >= Self::CLICK_DISTANCE * self.scale)
-            .then(|| press.place + press.moved.y / (Self::FLIP_DISTANCE * self.scale))
+            .then_some(press.place + press.moved.y / (Self::FLIP_DISTANCE * self.scale))
     }
 }
 

@@ -216,6 +216,7 @@ pub struct LyricsPane<'a> {
     pub video_id: &'a str,
     /// The current line's size; the others are a little smaller.
     pub size: f32,
+    pub font: iced::Font,
 }
 
 /// Swift `PlayerLyricPreview`: the line being sung at `time`, or the first
@@ -269,11 +270,11 @@ fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
     let hidden = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
     let style = LineStyle {
         alignment: pane.prefs.lyrics_alignment,
-        romanize: pane.prefs.romanize_current_track,
         karaoke: pane.extras.karaoke,
         intervals: pane.prefs.show_interval_indicator,
         time,
         size: pane.size,
+        font: pane.font,
     };
     // The credit comes before the lines.
     let first = usize::from(credit.is_some());
@@ -289,8 +290,12 @@ fn lines_of(pane: LyricsPane<'_>) -> Element<'_, Message> {
         .map(|t| move |index: usize| cascade_at(t, index, current.unwrap_or(0)));
     let shown = |index: usize| cascade.map_or((0.0, 1.0), |at| at(index));
     let lines = |distance: &dyn Fn(usize) -> usize| -> Vec<Element<'_, Message>> {
-        let lines = (0..lyrics.lines.len())
-            .map(|index| lyric_line(lyrics, index, distance(index), style, shown(index).1));
+        let lines = (0..lyrics.lines.len()).map(|index| {
+            let romanized = lyrics.romanized[index].as_deref();
+            let under = (pane.extras.translation.line(lyrics, index))
+                .or(romanized.filter(|_| pane.prefs.romanize_current_track));
+            lyric_line(lyrics, index, under, distance(index), style, shown(index).1)
+        });
         credit.into_iter().chain(lines).collect()
     };
     if !lyrics.synced() {
@@ -407,26 +412,27 @@ fn aligned(alignment: LyricsAlignment) -> Alignment {
 #[derive(Clone, Copy)]
 struct LineStyle {
     alignment: LyricsAlignment,
-    romanize: bool,
     karaoke: bool,
     intervals: bool,
     /// Playback position plus the lyrics offset.
     time: f64,
     /// The current line's size.
     size: f32,
+    font: iced::Font,
 }
 
-/// One line, white at `distance` 0 and fading further away (Swift
+/// One line with its translation or romanization under it, white at `distance` 0 and fading further away (Swift
 /// `opacityForDistance` / `scaleForDistance`); a timed one seeks there on click.
 /// In karaoke the current line lights its words as they are sung, and an
 /// instrumental break after a line shows how long it has left.
-fn lyric_line(
-    lyrics: &Lyrics,
+fn lyric_line<'a>(
+    lyrics: &'a Lyrics,
     index: usize,
+    under: Option<&'a str>,
     distance: usize,
     style: LineStyle,
     shown: f32,
-) -> Element<'_, Message> {
+) -> Element<'a, Message> {
     let (alpha, scale) = distance_look(distance);
     let size = style.size * scale;
     let white = |a: f32| Color {
@@ -446,7 +452,7 @@ fn lyric_line(
                 .collect();
             rich_text(spans)
                 .size(size)
-                .font(theme::weight(Weight::Bold))
+                .font(style.font)
                 .line_height(1.2)
                 .width(Length::Fill)
                 .align_x(align)
@@ -454,7 +460,8 @@ fn lyric_line(
         }
         None => text(line.text.as_str())
             .size(size)
-            .font(theme::weight(Weight::Bold))
+            .font(style.font)
+            .shaping(text::Shaping::Advanced)
             .line_height(1.2)
             .color(white(alpha))
             .width(Length::Fill)
@@ -462,10 +469,11 @@ fn lyric_line(
             .into(),
     };
     let mut body = column![main].spacing(2).align_x(align);
-    if let Some(romanized) = lyrics.romanized[index].as_ref().filter(|_| style.romanize) {
+    if let Some(under) = under {
         body = body.push(
-            text(romanized.as_str())
+            text(under)
                 .size(size * 0.55)
+                .shaping(text::Shaping::Advanced)
                 .color(white(alpha * 0.75))
                 .width(Length::Fill)
                 .align_x(align),

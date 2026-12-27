@@ -7,8 +7,10 @@
 
 use std::ffi::{c_int, c_void};
 use std::fmt;
+use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 use libmpv2::events::Event;
 use libmpv2::{Mpv, mpv_end_file_reason};
@@ -169,6 +171,8 @@ pub struct Frames {
     latest: Mutex<Frame>,
     signal: Mutex<Signal>,
     changed: Condvar,
+    /// When a frame was last put on screen.
+    shown: Mutex<Option<Instant>>,
 }
 
 impl fmt::Debug for Frames {
@@ -181,6 +185,16 @@ impl Frames {
     /// Reads the latest frame. Drawing waits meanwhile.
     pub fn latest<T>(&self, read: impl FnOnce(&Frame) -> T) -> T {
         read(&lock(&self.latest))
+    }
+
+    /// `latest`, to put it on screen.
+    pub fn show<T>(&self, read: impl FnOnce(&Frame) -> T) -> T {
+        *lock(&self.shown) = Some(Instant::now());
+        self.latest(read)
+    }
+
+    pub fn last_shown(&self) -> Option<Instant> {
+        *lock(&self.shown)
     }
 
     fn tell(&self, change: impl FnOnce(&mut Signal)) {
@@ -342,6 +356,28 @@ pub struct MusicVideoPicture {
 impl MusicVideoPicture {
     /// Loads the picture at `time`, paused. `follow` plays it.
     pub fn new(stream: &VideoStream, time: f64) -> Result<Self, libmpv2::Error> {
+        let start = time.max(0.0).to_string();
+        // The last frame stays when the sound is longer.
+        let options = [
+            ("start", start.as_str()),
+            ("keep-open", "yes"),
+            ("keep-open-pause", "no"),
+        ];
+        Self::open(&stream.url, (stream.width, stream.height), &options)
+    }
+
+    /// Loads a silent video that plays over and over, paused. It fills
+    /// `size`. `set_playing` plays it.
+    pub fn looping(file: &Path, size: (u32, u32)) -> Result<Self, libmpv2::Error> {
+        let options = [("loop-file", "inf"), ("keepaspect", "no")];
+        Self::open(&file.to_string_lossy(), size, &options)
+    }
+
+    fn open(
+        address: &str,
+        (width, height): (u32, u32),
+        options: &[(&str, &str)],
+    ) -> Result<Self, libmpv2::Error> {
         let mpv = Arc::new(Mpv::with_initializer(|init| {
             for (name, value) in [
                 ("vo", "libmpv"),
@@ -352,25 +388,26 @@ impl MusicVideoPicture {
                 ("osd-level", "0"),
                 ("msg-level", "all=error"),
                 ("pause", "yes"),
-                // The last frame stays when the sound is longer.
-                ("keep-open", "yes"),
-                ("keep-open-pause", "no"),
                 // Little is wasted when the video is hidden again.
                 ("cache-secs", "20"),
                 ("user-agent", PlayerController::USER_AGENT),
             ] {
                 init.set_option(name, value)?;
             }
-            init.set_option("start", time.max(0.0).to_string().as_str())
+            for (name, value) in options {
+                init.set_option(name, *value)?;
+            }
+            Ok(())
         })?);
         let frames = Arc::new(Frames {
-            latest: Mutex::new(Frame::new(stream.width, stream.height)),
+            latest: Mutex::new(Frame::new(width, height)),
             signal: Mutex::default(),
             changed: Condvar::new(),
+            shown: Mutex::default(),
         });
         // mpv needs it before the file, or it opens without a picture.
         let renderer = Renderer::new(mpv.clone(), frames.clone())?;
-        let back = Frame::new(stream.width, stream.height);
+        let back = Frame::new(width, height);
         std::thread::Builder::new()
             .name("MusicVideoPicture".into())
             .spawn(move || renderer.run(back))
@@ -385,7 +422,7 @@ impl MusicVideoPicture {
             is_seeking: false,
             lead: 0.0,
         };
-        picture.mpv.command("loadfile", &[&stream.url])?;
+        picture.mpv.command("loadfile", &[address])?;
         Ok(picture)
     }
 
@@ -476,6 +513,12 @@ impl MusicVideoPicture {
         if (self.speed - speed).abs() > 0.005 && self.mpv.set_property("speed", speed).is_ok() {
             self.speed = speed;
         }
+    }
+
+    /// Plays or pauses a `looping` picture, and notices when it can't.
+    pub fn set_playing(&mut self, is_playing: bool) {
+        self.read_events();
+        self.set_paused(!is_playing);
     }
 
     /// Stops the picture where it is.

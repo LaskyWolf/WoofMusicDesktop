@@ -28,6 +28,18 @@ fn bridge_answering(
     status: impl Fn(&str) -> u16 + Send + Sync + 'static,
     data: &'static [u8],
 ) -> (SyncBridge, Sent) {
+    bridge_sending(move |endpoint, _| (status(endpoint), data.to_vec()))
+}
+
+fn bridge_replying(
+    reply: impl Fn(&str, &Value) -> Value + Send + Sync + 'static,
+) -> (SyncBridge, Sent) {
+    bridge_sending(move |endpoint, body| (200, reply(endpoint, body).to_string().into_bytes()))
+}
+
+fn bridge_sending(
+    reply: impl Fn(&str, &Value) -> (u16, Vec<u8>) + Send + Sync + 'static,
+) -> (SyncBridge, Sent) {
     let sent: Sent = Arc::default();
     let log = sent.clone();
     let session = Session::mock(move |request| {
@@ -36,12 +48,13 @@ fn bridge_answering(
             .path()
             .trim_start_matches("/youtubei/v1/")
             .to_owned();
-        let body = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
-        let status = status(&endpoint);
+        let body: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        let (status, data) = reply(&endpoint, &body);
         log.lock().unwrap().push((endpoint, body));
         HttpResponse {
             status,
-            data: data.to_vec(),
+            data,
             ..HttpResponse::default()
         }
     });
@@ -96,7 +109,7 @@ async fn synced_edits_send_the_bare_id() {
     let (bridge, sent) = bridge(|_| 200);
     save(&bridge, "VLPLx", Some("VLPLx"));
 
-    PlaylistSongEdits::add(&bridge, "song", "VLPLx")
+    PlaylistSongEdits::add(&bridge, "song", "VLPLx", false)
         .await
         .unwrap();
     PlaylistSongEdits::rename(&bridge, "VLPLx", "New")
@@ -226,7 +239,7 @@ async fn a_refused_move_fails_and_keeps_the_saved_order() {
         .await
         .unwrap_err();
     assert_eq!(order(), ["song-a", "song-b"]);
-    PlaylistSongEdits::add(&bridge, "song-a", "VLPLx")
+    PlaylistSongEdits::add(&bridge, "song-a", "VLPLx", false)
         .await
         .unwrap();
 
@@ -255,7 +268,7 @@ async fn many_songs_join_a_synced_playlist_in_few_edits() {
     songs.push("song-0".into());
     songs.push("local-file".into());
 
-    let result = PlaylistSongEdits::add_all(&bridge, &songs, "VLPLx").await;
+    let result = PlaylistSongEdits::add_all(&bridge, &songs, "VLPLx", false).await;
 
     assert!(result.is_err(), "a song from a file can't join");
     assert_eq!(edits(&sent), [50, 10], "the others do, each once");
@@ -270,7 +283,9 @@ async fn many_songs_join_a_synced_playlist_in_few_edits() {
 async fn a_song_added_to_a_playlist_never_opened_is_not_its_whole_list() {
     let (bridge, _) = bridge(|_| 200);
     save(&bridge, "VLPLx", Some("VLPLx"));
-    PlaylistSongEdits::add(&bridge, "a", "VLPLx").await.unwrap();
+    PlaylistSongEdits::add(&bridge, "a", "VLPLx", false)
+        .await
+        .unwrap();
     let saved = bridge.store.liked_playlist_song_ids_ordered("VLPLx");
     assert!(saved.unwrap().is_empty());
 }
@@ -312,4 +327,96 @@ async fn removing_a_cover_forgets_it_here_too() {
     assert_eq!(action, "ACTION_REMOVE_CUSTOM_THUMBNAIL");
     let saved = bridge.store.fetch_playlist("VLPLx").unwrap().unwrap();
     assert_eq!(saved.thumbnail_url, None);
+}
+
+/// A signed-in bridge over a playlist on YouTube that holds `rows` and shows
+/// them in the order called `sort`. The row id of an added song is `row-` and its id.
+fn bridge_over(sort: &'static str, rows: &'static [&'static str]) -> (SyncBridge, Sent) {
+    use base64::prelude::{BASE64_URL_SAFE, Engine};
+    let key = BASE64_URL_SAFE.encode(format!("\u{12}<key_VLPLx_{sort} "));
+    let page = json!({ "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": {
+        "sectionListRenderer": { "contents": [{ "musicPlaylistShelfRenderer": {
+            "header": { "musicSideAlignedItemRenderer": { "startItems": [{
+                "sortFilterSubMenuRenderer": { "subMenuItems": [
+                    { "selected": false },
+                    { "selected": true, "navigationEndpoint": { "executeEntityCommand": {
+                        "commandEntityKey": key.replace('=', "%3D") } } },
+                ] } }] } },
+            "contents": rows.iter().map(|id| json!({ "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": id, "playlistSetVideoId": format!("row-{id}") }
+            } })).collect::<Vec<_>>(),
+        } }] } } } } });
+    bridge_replying(move |endpoint, body| {
+        if endpoint == "browse" {
+            return page.clone();
+        }
+        let added: Vec<Value> = (body["actions"].as_array().into_iter().flatten())
+            .filter_map(|action| action["addedVideoId"].as_str())
+            .map(|id| {
+                json!({ "playlistEditVideoAddedResultData": {
+                "videoId": id, "setVideoId": format!("row-{id}") } })
+            })
+            .collect();
+        json!({ "status": "STATUS_SUCCEEDED", "playlistEditResults": added })
+    })
+}
+
+/// YouTube's order after the edits that were sent, by row id.
+fn online_order(sent: &Sent, rows: &[&str]) -> Vec<String> {
+    let mut order: Vec<String> = rows.iter().map(|id| format!("row-{id}")).collect();
+    for (_, body) in sent.lock().unwrap().iter() {
+        for action in body["actions"].as_array().into_iter().flatten() {
+            if let Some(id) = action["addedVideoId"].as_str() {
+                order.push(format!("row-{id}"));
+            } else {
+                let moved = action["setVideoId"].as_str().unwrap();
+                let below = action["movedSetVideoIdSuccessor"].as_str().unwrap();
+                order.retain(|id| id != moved);
+                let at = order.iter().position(|id| id == below).unwrap();
+                order.insert(at, moved.to_owned());
+            }
+        }
+    }
+    order
+}
+
+#[tokio::test]
+async fn added_songs_go_to_the_top_of_a_playlist_in_manual_order() {
+    let songs: Vec<String> = (0..60).map(|n| format!("new-{n}")).collect();
+    for count in [1, 60] {
+        let (bridge, sent) = bridge_over("NO_SORT", &["a", "b"]);
+        save(&bridge, "VLPLx", Some("VLPLx"));
+        save(&bridge, "local", None);
+        for playlist in ["VLPLx", "local"] {
+            bridge.store.append_to_playlist("a", playlist).unwrap();
+            bridge.store.append_to_playlist("b", playlist).unwrap();
+            PlaylistSongEdits::add_all(&bridge, &songs[..count], playlist, true)
+                .await
+                .unwrap();
+            let mut wanted = songs[..count].to_vec();
+            wanted.extend(["a".to_owned(), "b".to_owned()]);
+            let saved = bridge.store.liked_playlist_song_ids_ordered(playlist);
+            assert_eq!(saved.unwrap(), wanted);
+            let wanted: Vec<_> = wanted.iter().map(|id| format!("row-{id}")).collect();
+            assert_eq!(online_order(&sent, &["a", "b"]), wanted);
+        }
+    }
+}
+
+#[tokio::test]
+async fn added_songs_leave_a_sorted_playlist_sorted() {
+    for (sort, on_top) in [("NEWEST_ADDED", true), ("NO_SORT", false)] {
+        let (bridge, sent) = bridge_over(sort, &["a", "b"]);
+        save(&bridge, "VLPLx", Some("VLPLx"));
+        bridge.store.append_to_playlist("a", "VLPLx").unwrap();
+        PlaylistSongEdits::add(&bridge, "new", "VLPLx", on_top)
+            .await
+            .unwrap();
+        assert_eq!(
+            online_order(&sent, &["a", "b"]),
+            ["row-a", "row-b", "row-new"]
+        );
+        let saved = bridge.store.liked_playlist_song_ids_ordered("VLPLx");
+        assert_eq!(saved.unwrap(), ["a", "new"]);
+    }
 }

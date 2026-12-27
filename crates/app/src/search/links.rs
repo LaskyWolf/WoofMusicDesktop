@@ -1,5 +1,7 @@
 //! `App::handle`: search, links, covers and the connection.
 
+use trop::utilities::music_link::MusicLink;
+
 use crate::*;
 
 impl App {
@@ -25,6 +27,16 @@ impl App {
                 self.wash_found(&url, picture);
                 Task::none()
             }
+            Message::PageCover(url, image) => {
+                self.page_cover_loaded(&url, image);
+                Task::none()
+            }
+            Message::AnimatedCover(place, key, shape, file) => {
+                self.animated.loaded(place, &key, shape, file);
+                Task::none()
+            }
+            // `follow_covers` runs after every message.
+            Message::AnimatedCoverTick => Task::none(),
             Message::Cover(url, Some(handle)) => {
                 self.loading_covers.remove(&url);
                 self.missing_covers.remove(&url);
@@ -57,10 +69,20 @@ impl App {
 
     pub(crate) fn handle_open_link(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::OpenLink(link)
-                if let Some(text) = trop::utilities::music_link::MusicLink::search_text(&link) =>
-            {
+            Message::OpenLink(link) if let Some(text) = MusicLink::search_text(&link) => {
+                // A play link still looking must not start over this search.
+                self.link_request += 1;
                 self.update(Message::Search(search::Msg::Linked(text)))
+            }
+            Message::OpenLink(link) if let Some(text) = MusicLink::play_text(&link) => {
+                self.link_request += 1;
+                let request = self.link_request;
+                Task::batch([
+                    self.notify(&format!("Looking for “{text}”…")),
+                    Task::perform(self.services.clone().play_named(text), move |target| {
+                        Message::LinkOpened(request, Ok(target))
+                    }),
+                ])
             }
             Message::OpenLink(link) => {
                 self.link_request += 1;
@@ -81,6 +103,13 @@ impl App {
                 self.player.queue.is_radio = true;
                 let more = self.extend_if_ending();
                 Task::batch([play, more, self.open_now_playing()])
+            }
+            Message::LinkOpened(_, Ok(services::LinkTarget::PlayAll(songs))) => {
+                let play = self.play(songs, 0);
+                Task::batch([play, self.open_now_playing()])
+            }
+            Message::LinkOpened(_, Ok(services::LinkTarget::Search(text))) => {
+                self.update(Message::Search(search::Msg::Linked(text)))
             }
             Message::LinkOpened(_, Err(problem)) => self.notify(&problem),
             _ => unreachable!("`handle` sends only these here"),

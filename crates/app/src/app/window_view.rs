@@ -55,7 +55,7 @@ impl App {
         layers = self.overlay_layers(layers);
         layers = layers.extend(dock::left_behind(self.glow()));
         crate::design::focus::root(
-            self.keys_move_focus(),
+            self.focus_keys(),
             crate::design::press::press(
                 glass::under,
                 Message::GlassPress,
@@ -71,6 +71,7 @@ impl App {
         let scrolled = self.stack.last().is_some_and(|entry| entry.offset > 0.0);
         layers
             .push(fade::under(self.wash_look()))
+            .push(frame::kept(self.page_cover_layer()))
             .push(self.page_or_slide())
             .push(frame::kept(scrolled.then(|| {
                 fade::layer(
@@ -133,7 +134,7 @@ impl App {
     fn overlay_layers<'a>(&'a self, layers: Stack<'a, Message>) -> Stack<'a, Message> {
         let composer = self
             .lyrics_extras
-            .overlay()
+            .overlay(&self.settings.prefs)
             .filter(|_| self.studio.is_none());
         layers
             .extend(collections::overlay(&self.collections, self.window))
@@ -208,7 +209,9 @@ impl App {
     /// An album, artist, playlist, show, mood or song list, once loaded.
     fn detail_page<'a>(&'a self, route: &'a Route) -> Element<'a, Message> {
         match route.key().and_then(|key| self.details.get(&key)) {
-            Some(Load::Loaded(detail)) => self.loaded_detail(route, detail),
+            Some(Load::Loaded(detail)) => theme::page(self.page_style(route, detail), || {
+                self.loaded_detail(route, detail)
+            }),
             Some(Load::Failed(error)) => ui::status(Some(error), Message::Retry),
             _ => ui::status(None, Message::Retry),
         }

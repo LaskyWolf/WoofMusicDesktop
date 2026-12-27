@@ -313,6 +313,17 @@ pub struct SettingsStore {
     /// The accent follows the playing song's cover. Not synced, like the accent.
     #[serde(rename = "settings.matchArtwork")]
     pub match_artwork: bool,
+    /// Pages with a cover take their colours from it, and albums and artists
+    /// show it big. Not synced, like the accent.
+    #[serde(rename = "settings.coverPages")]
+    pub cover_pages: bool,
+    /// Those pages' titles get a font that suits their music. Not synced.
+    #[serde(rename = "settings.titleFonts")]
+    pub title_fonts: bool,
+    /// The official animated cover, in the player and on album pages. Not
+    /// synced.
+    #[serde(rename = "settings.animatedCovers")]
+    pub animated_covers: bool,
     #[serde(rename = "settings.libraryLayout")]
     pub library_layout: LibraryLayout,
     #[serde(rename = "settings.librarySort")]
@@ -336,6 +347,12 @@ pub struct SettingsStore {
     pub show_interval_indicator: bool,
     #[serde(rename = "settings.romanizeCurrentTrack")]
     pub romanize_current_track: bool,
+    /// Shows each lyric line translated, in the place of the romanized line.
+    #[serde(rename = "settings.translateLyrics")]
+    pub translate_lyrics: bool,
+    /// One of `translator::LANGUAGES`; empty means the computer's language.
+    #[serde(rename = "settings.translateLanguage")]
+    pub translate_language: String,
     /// Karaoke starts so far; every third one brings the wolf.
     #[serde(rename = "karaoke.greetingCount")]
     pub karaoke_greeting_count: u64,
@@ -393,6 +410,9 @@ pub struct SettingsStore {
     pub quick_picks_size: QuickPicksSize,
     #[serde(rename = "settings.contentCountry")]
     pub content_country: String,
+    /// Songs added to a playlist in manual order go to its top.
+    #[serde(rename = "settings.addSongsToTop")]
+    pub add_songs_to_top: bool,
 
     // Lyrics providers
     #[serde(rename = "settings.disabledLyricsProviders")]
@@ -455,6 +475,9 @@ impl Default for SettingsStore {
             accent_name: "Default".to_owned(),
             glass_frost: 0.5,
             match_artwork: false,
+            cover_pages: true,
+            title_fonts: true,
+            animated_covers: true,
             library_layout: LibraryLayout::Grid,
             library_sort: LibrarySort::Saved,
             player_style: PlayerStyle::Immersive,
@@ -464,6 +487,8 @@ impl Default for SettingsStore {
             lyrics_offset_seconds: 0.0,
             show_interval_indicator: true,
             romanize_current_track: true,
+            translate_lyrics: false,
+            translate_language: String::new(),
             karaoke_greeting_count: 0,
             audio_quality: AudioQuality::Auto,
             audio_normalization: false,
@@ -484,6 +509,7 @@ impl Default for SettingsStore {
             show_quick_picks: true,
             quick_picks_size: QuickPicksSize::Grid3x3,
             content_country: "US".to_owned(),
+            add_songs_to_top: false,
             disabled_lyrics_providers: Vec::new(),
             lyrics_provider_order: Vec::new(),
             time_bender: false,

@@ -682,6 +682,7 @@ impl App {
         };
         let panel = info.collaborators_panel_params.clone();
         let services = self.services.clone();
+        let on_top = self.settings.prefs.add_songs_to_top;
         let page = self.playlist_edit.page_mut(&id);
         let done = {
             let id = id.clone();
@@ -709,7 +710,7 @@ impl App {
                 page.error = None;
                 return Task::perform(
                     async move {
-                        PlaylistSongEdits::add(&services.sync, &song, &id)
+                        PlaylistSongEdits::add(&services.sync, &song, &id, on_top)
                             .await
                             .map_err(|error| error.to_string())
                     },

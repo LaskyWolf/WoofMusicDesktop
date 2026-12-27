@@ -16,10 +16,12 @@ const FADE: f32 = 12.0;
 /// Overflow below this stays static, like Swift's `overflowThreshold`.
 const THRESHOLD: f32 = 15.0;
 
-/// `text` in a box `width` wide; `center` centres it while it fits.
+/// `text` in a box `width` wide and as tall as Inter needs at `line`, whatever
+/// the font and its size; `center` centres it while it fits.
 pub fn marquee<'a, Message: 'a>(
     content: &str,
     size: f32,
+    line: f32,
     width: f32,
     font: Font,
     color: Color,
@@ -28,6 +30,7 @@ pub fn marquee<'a, Message: 'a>(
     Element::new(Marquee {
         content: content.to_owned(),
         size,
+        line,
         width,
         font,
         color,
@@ -38,6 +41,7 @@ pub fn marquee<'a, Message: 'a>(
 struct Marquee {
     content: String,
     size: f32,
+    line: f32,
     width: f32,
     font: Font,
     color: Color,
@@ -92,7 +96,7 @@ impl Marquee {
     }
 
     fn height(&self) -> f32 {
-        (self.size * 1.4).ceil()
+        (self.line * 1.4).ceil()
     }
 }
 

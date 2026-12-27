@@ -383,6 +383,7 @@ impl App {
             since: shown.since?,
             is_playing: self.player.state == PlayState::Playing,
             is_whole: !shown.is_cropped,
+            is_calm: false,
             opacity,
         })
     }
