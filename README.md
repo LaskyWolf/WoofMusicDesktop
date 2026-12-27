@@ -152,11 +152,11 @@ Packages are built by CI (`.github/workflows/build.yml`) when a `v*` tag is push
 | [WoofPlay](https://github.com/LaskyWolf/WoofPlay) | Video player for iPhone: YouTube, Twitch, your own files and torrents |
 | [WoofPhoto](https://github.com/LaskyWolf/WoofPhoto) | iPhone client for your Immich photo server |
 | [Flarestore](https://github.com/LaskyWolf/flarestore) | SideStore and AltStore source that installs and updates the Woof apps |
-| [HowlStore](https://github.com/LaskyWolf/howlstore) | Software store and system updater for CachyOS and Arch Linux |
+| [HowlStore](https://github.com/LaskyWolf/howlstore) | Software store and system updater for Arch Linux, CachyOS, Fedora and Debian |
 | [HowlPeek](https://github.com/LaskyWolf/howlpeek) | Quick file previews for KDE Plasma: select a file in Dolphin and press Space |
-| [Yiff 'Em All](https://github.com/LaskyWolf/yiff-em-all) | Finds the pictures you saved on Telegram, Twitter and Bluesky on e621, and favourites them |
-| [KDE Connect for iOS](https://github.com/LaskyWolf/kdeconnect-ios) | Fork of KDE Connect for iPhone |
-| [Telegram for iOS](https://github.com/LaskyWolf/Telegram-iOS) | Fork of Swiftgram, a Telegram client for iPhone |
+| [Yiff 'Em All](https://github.com/LaskyWolf/yiff-em-all) | Finds the pictures you saved on Telegram, Twitter and Bluesky on e621 and favorites them |
+| [KDE Connect fork](https://github.com/LaskyWolf/kdeconnect-ios) | KDE Connect for iPhone, with media control, PC volume and screen lock |
+| [Swiftgram fork](https://github.com/LaskyWolf/Telegram-iOS) | Unofficial Telegram client for iPhone, without ads and without Swiftgram's own server |
 
 ## License
 
